@@ -1,0 +1,727 @@
+import Foundation
+
+// MARK: - Color Representation
+
+public struct ColorRGBA: Codable, Hashable, Sendable {
+    public var r: Double
+    public var g: Double
+    public var b: Double
+    public var a: Double
+
+    public init(r: Double, g: Double, b: Double, a: Double = 1.0) {
+        self.r = min(max(r, 0), 1)
+        self.g = min(max(g, 0), 1)
+        self.b = min(max(b, 0), 1)
+        self.a = min(max(a, 0), 1)
+    }
+
+    public init(hex: String, alpha: Double = 1.0) {
+        let cleaned = hex.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "#", with: "")
+        var value: UInt64 = 0
+        Scanner(string: cleaned).scanHexInt64(&value)
+        if cleaned.count == 8 {
+            self.r = Double((value >> 24) & 0xFF) / 255.0
+            self.g = Double((value >> 16) & 0xFF) / 255.0
+            self.b = Double((value >> 8) & 0xFF) / 255.0
+            self.a = Double(value & 0xFF) / 255.0
+        } else {
+            self.r = Double((value >> 16) & 0xFF) / 255.0
+            self.g = Double((value >> 8) & 0xFF) / 255.0
+            self.b = Double(value & 0xFF) / 255.0
+            self.a = alpha
+        }
+    }
+
+    /// Unpacks Notability Model.Color little-endian UInt32 (0xAABBGGRR).
+    public init(notabilityABGR packed: UInt32) {
+        self.r = Double(packed & 0xFF) / 255.0
+        self.g = Double((packed >> 8) & 0xFF) / 255.0
+        self.b = Double((packed >> 16) & 0xFF) / 255.0
+        self.a = Double((packed >> 24) & 0xFF) / 255.0
+    }
+
+    public var notabilityABGR: UInt32 {
+        let rr = UInt32((min(max(r, 0), 1) * 255.0).rounded()) & 0xFF
+        let gg = UInt32((min(max(g, 0), 1) * 255.0).rounded()) & 0xFF
+        let bb = UInt32((min(max(b, 0), 1) * 255.0).rounded()) & 0xFF
+        let aa = UInt32((min(max(a, 0), 1) * 255.0).rounded()) & 0xFF
+        return (aa << 24) | (bb << 16) | (gg << 8) | rr
+    }
+
+    /// Dark-mode "Content matches theme" hue-preserving luminosity inversion
+    /// (pure black flips to crisp off-white while chromatic ink preserves hue).
+    public func invertedForDarkPaper() -> ColorRGBA {
+        let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        if luminance < 0.08 {
+            return ColorRGBA(r: 0.96, g: 0.96, b: 0.97, a: a)
+        }
+        if luminance > 0.92 {
+            return ColorRGBA(r: 0.06, g: 0.06, b: 0.08, a: a)
+        }
+        // Invert lightness slightly while preserving chromatic saturation
+        let maxC = max(r, max(g, b))
+        let minC = min(r, min(g, b))
+        if maxC - minC < 0.06 {
+            let v = 1.0 - luminance
+            return ColorRGBA(r: v, g: v, b: v, a: a)
+        }
+        return self
+    }
+
+    public static let black = ColorRGBA(r: 0, g: 0, b: 0, a: 1)
+    public static let white = ColorRGBA(r: 1, g: 1, b: 1, a: 1)
+    public static let notabilityBlue = ColorRGBA(hex: "#006FFF")
+    public static let notabilityRed = ColorRGBA(hex: "#F05F50")
+    public static let notabilityGreen = ColorRGBA(hex: "#5FB945")
+    public static let highlighterYellow = ColorRGBA(r: 1.0, g: 0.96, b: 0.15, a: 0.42)
+}
+
+// MARK: - Geometry Primitives
+
+public struct Vec2: Codable, Hashable, Sendable {
+    public var x: Double
+    public var y: Double
+
+    public init(_ x: Double = 0, _ y: Double = 0) {
+        self.x = x
+        self.y = y
+    }
+
+    public static let zero = Vec2(0, 0)
+
+    public static func + (lhs: Vec2, rhs: Vec2) -> Vec2 { Vec2(lhs.x + rhs.x, lhs.y + rhs.y) }
+    public static func - (lhs: Vec2, rhs: Vec2) -> Vec2 { Vec2(lhs.x - rhs.x, lhs.y - rhs.y) }
+    public static func * (lhs: Vec2, s: Double) -> Vec2 { Vec2(lhs.x * s, lhs.y * s) }
+
+    public var lengthSquared: Double { x * x + y * y }
+    public var length: Double { hypot(x, y) }
+
+    public func normalized() -> Vec2 {
+        let len = length
+        return len > 1e-8 ? Vec2(x / len, y / len) : Vec2(1, 0)
+    }
+
+    public func distance(to other: Vec2) -> Double {
+        hypot(x - other.x, y - other.y)
+    }
+}
+
+public struct RectD: Codable, Hashable, Sendable {
+    public var x: Double
+    public var y: Double
+    public var width: Double
+    public var height: Double
+
+    public init(x: Double, y: Double, width: Double, height: Double) {
+        self.x = x
+        self.y = y
+        self.width = max(0, width)
+        self.height = max(0, height)
+    }
+
+    public static let zero = RectD(x: 0, y: 0, width: 0, height: 0)
+
+    public var minX: Double { x }
+    public var minY: Double { y }
+    public var maxX: Double { x + width }
+    public var maxY: Double { y + height }
+    public var midX: Double { x + width * 0.5 }
+    public var midY: Double { y + height * 0.5 }
+
+    public func insetBy(dx: Double, dy: Double) -> RectD {
+        RectD(x: x + dx, y: y + dy, width: max(0, width - dx * 2), height: max(0, height - dy * 2))
+    }
+
+    public func intersects(_ other: RectD) -> Bool {
+        minX <= other.maxX && maxX >= other.minX && minY <= other.maxY && maxY >= other.minY
+    }
+
+    public func contains(_ p: Vec2) -> Bool {
+        p.x >= minX && p.x <= maxX && p.y >= minY && p.y <= maxY
+    }
+
+    public func union(_ other: RectD) -> RectD {
+        let nx = min(minX, other.minX)
+        let ny = min(minY, other.minY)
+        let mx = max(maxX, other.maxX)
+        let my = max(maxY, other.maxY)
+        return RectD(x: nx, y: ny, width: mx - nx, height: my - ny)
+    }
+
+    public static func bounding(points: [Vec2], padding: Double = 0) -> RectD {
+        guard let first = points.first else { return .zero }
+        var minX = first.x, minY = first.y, maxX = first.x, maxY = first.y
+        for p in points {
+            minX = min(minX, p.x)
+            minY = min(minY, p.y)
+            maxX = max(maxX, p.x)
+            maxY = max(maxY, p.y)
+        }
+        return RectD(
+            x: minX - padding,
+            y: minY - padding,
+            width: (maxX - minX) + padding * 2,
+            height: (maxY - minY) + padding * 2
+        )
+    }
+}
+
+// MARK: - Ink Tools & Stroke Data Model
+
+public enum InkToolKind: String, Codable, CaseIterable, Sendable {
+    case pen
+    case fountain
+    case pencil
+    case calligraphy
+    case highlighter
+}
+
+public enum InkDashPattern: String, Codable, CaseIterable, Sendable {
+    case solid
+    case dashed
+    case dotted
+}
+
+public struct StrokeInputSample: Codable, Hashable, Sendable {
+    public var position: Vec2
+    public var timestamp: TimeInterval
+    public var force: Double          // Normalized pressure (typical Pencil ~0.0...4.0, default 1.0)
+    public var altitude: Double       // Radians [0 ... pi/2] (pi/2 = perpendicular)
+    public var azimuth: Double        // Radians [-pi ... pi]
+    public var isPredicted: Bool
+    public var estimationIndex: Int?
+
+    public init(
+        position: Vec2,
+        timestamp: TimeInterval,
+        force: Double = 1.0,
+        altitude: Double = .pi / 2.0,
+        azimuth: Double = 0.0,
+        isPredicted: Bool = false,
+        estimationIndex: Int? = nil
+    ) {
+        self.position = position
+        self.timestamp = timestamp
+        self.force = force
+        self.altitude = altitude
+        self.azimuth = azimuth
+        self.isPredicted = isPredicted
+        self.estimationIndex = estimationIndex
+    }
+}
+
+public struct CubicInkSegment: Codable, Hashable, Sendable {
+    public var p0: Vec2
+    public var cp1: Vec2
+    public var cp2: Vec2
+    public var p1: Vec2
+    public var width0: Double
+    public var width1: Double
+    public var force0: Double
+    public var force1: Double
+    public var altitude0: Double
+    public var altitude1: Double
+    public var azimuth0: Double
+    public var azimuth1: Double
+
+    public init(
+        p0: Vec2,
+        cp1: Vec2,
+        cp2: Vec2,
+        p1: Vec2,
+        width0: Double,
+        width1: Double,
+        force0: Double = 1.0,
+        force1: Double = 1.0,
+        altitude0: Double = .pi / 2.0,
+        altitude1: Double = .pi / 2.0,
+        azimuth0: Double = 0.0,
+        azimuth1: Double = 0.0
+    ) {
+        self.p0 = p0
+        self.cp1 = cp1
+        self.cp2 = cp2
+        self.p1 = p1
+        self.width0 = width0
+        self.width1 = width1
+        self.force0 = force0
+        self.force1 = force1
+        self.altitude0 = altitude0
+        self.altitude1 = altitude1
+        self.azimuth0 = azimuth0
+        self.azimuth1 = azimuth1
+    }
+}
+
+public struct InkStroke: Identifiable, Codable, Hashable, Sendable {
+    public var id: UUID
+    public var tool: InkToolKind
+    public var dashPattern: InkDashPattern
+    public var color: ColorRGBA
+    public var fillColor: ColorRGBA?
+    public var baseWidth: Double
+    public var nibAngle: Double
+    public var pageIndex: Int
+    public var createdAtMs: UInt64
+    public var audioOffsetSeconds: Double?
+    public var segments: [CubicInkSegment]
+    public var bounds: RectD
+
+    public init(
+        id: UUID = UUID(),
+        tool: InkToolKind = .pen,
+        dashPattern: InkDashPattern = .solid,
+        color: ColorRGBA = .black,
+        fillColor: ColorRGBA? = nil,
+        baseWidth: Double = 3.1875,
+        nibAngle: Double = .pi / 4.0,
+        pageIndex: Int = 0,
+        createdAtMs: UInt64 = UInt64(Date().timeIntervalSince1970 * 1000.0),
+        audioOffsetSeconds: Double? = nil,
+        segments: [CubicInkSegment]
+    ) {
+        self.id = id
+        self.tool = tool
+        self.dashPattern = dashPattern
+        self.color = color
+        self.fillColor = fillColor
+        self.baseWidth = baseWidth
+        self.nibAngle = nibAngle
+        self.pageIndex = pageIndex
+        self.createdAtMs = createdAtMs
+        self.audioOffsetSeconds = audioOffsetSeconds
+        self.segments = segments
+        self.bounds = Self.computeBounds(segments: segments, baseWidth: baseWidth)
+    }
+
+    public mutating func recomputeBounds() {
+        self.bounds = Self.computeBounds(segments: segments, baseWidth: baseWidth)
+    }
+
+    public static func computeBounds(segments: [CubicInkSegment], baseWidth: Double) -> RectD {
+        guard let first = segments.first else { return .zero }
+        var minX = first.p0.x, minY = first.p0.y, maxX = first.p0.x, maxY = first.p0.y
+        var maxW = baseWidth
+        for seg in segments {
+            for pt in [seg.p0, seg.cp1, seg.cp2, seg.p1] {
+                minX = min(minX, pt.x)
+                minY = min(minY, pt.y)
+                maxX = max(maxX, pt.x)
+                maxY = max(maxY, pt.y)
+            }
+            maxW = max(maxW, max(seg.width0, seg.width1))
+        }
+        let pad = maxW * 1.5
+        return RectD(x: minX - pad, y: minY - pad, width: (maxX - minX) + pad * 2, height: (maxY - minY) + pad * 2)
+    }
+}
+
+// MARK: - Secondary Canvas Items (Shapes, Tape, Text)
+
+public enum GeometricShapeKind: String, Codable, CaseIterable, Sendable {
+    case connector
+    case rectangle
+    case circle
+    case triangle
+    case star
+    case diamond
+    case hexagon
+}
+
+public struct ShapeObject: Identifiable, Codable, Hashable, Sendable {
+    public var id: UUID
+    public var kind: GeometricShapeKind
+    public var rect: RectD
+    public var rotation: Double
+    public var strokeColor: ColorRGBA
+    public var fillColor: ColorRGBA?
+    public var strokeWidth: Double
+    public var dashPattern: InkDashPattern
+    public var pageIndex: Int
+
+    public init(
+        id: UUID = UUID(),
+        kind: GeometricShapeKind,
+        rect: RectD,
+        rotation: Double = 0,
+        strokeColor: ColorRGBA,
+        fillColor: ColorRGBA? = nil,
+        strokeWidth: Double = 3.1875,
+        dashPattern: InkDashPattern = .solid,
+        pageIndex: Int = 0
+    ) {
+        self.id = id
+        self.kind = kind
+        self.rect = rect
+        self.rotation = rotation
+        self.strokeColor = strokeColor
+        self.fillColor = fillColor
+        self.strokeWidth = strokeWidth
+        self.dashPattern = dashPattern
+        self.pageIndex = pageIndex
+    }
+}
+
+public struct TapeStrip: Identifiable, Codable, Hashable, Sendable {
+    public var id: UUID
+    public var start: Vec2
+    public var end: Vec2
+    public var thickness: Double
+    public var color: ColorRGBA
+    public var isRevealed: Bool
+    public var pageIndex: Int
+
+    public init(
+        id: UUID = UUID(),
+        start: Vec2,
+        end: Vec2,
+        thickness: Double = 28.0,
+        color: ColorRGBA = ColorRGBA(hex: "#414754"),
+        isRevealed: Bool = false,
+        pageIndex: Int = 0
+    ) {
+        self.id = id
+        self.start = start
+        self.end = end
+        self.thickness = thickness
+        self.color = color
+        self.isRevealed = isRevealed
+        self.pageIndex = pageIndex
+    }
+}
+
+public struct NoteTextBox: Identifiable, Codable, Hashable, Sendable {
+    public var id: UUID
+    public var rect: RectD
+    public var text: String
+    public var fontSize: Double
+    public var color: ColorRGBA
+    public var isRTL: Bool
+    public var narrowMargins: Bool
+    public var pageIndex: Int
+
+    public init(
+        id: UUID = UUID(),
+        rect: RectD,
+        text: String,
+        fontSize: Double = 14.0,
+        color: ColorRGBA = .black,
+        isRTL: Bool = false,
+        narrowMargins: Bool = false,
+        pageIndex: Int = 0
+    ) {
+        self.id = id
+        self.rect = rect
+        self.text = text
+        self.fontSize = fontSize
+        self.color = color
+        self.isRTL = isRTL
+        self.narrowMargins = narrowMargins
+        self.pageIndex = pageIndex
+    }
+}
+
+// MARK: - Paper & Page Specifications (Verified from Notability PaperTemplates)
+
+public enum PaperSizePreset: String, Codable, CaseIterable, Sendable {
+    case letter
+    case legal
+    case tabloid
+    case a5
+    case a4
+    case a3
+    case whiteboard
+
+    /// Exact dimensions in points from Notability PaperTemplates PDF MediaBoxes.
+    public var pointSize: (width: Double, height: Double) {
+        switch self {
+        case .letter: return (612.0, 792.0)
+        case .legal: return (612.0, 1008.0)
+        case .tabloid: return (792.0, 1224.0)
+        case .a5: return (419.528, 595.276)
+        case .a4: return (595.276, 841.89)
+        case .a3: return (841.89, 1190.55)
+        case .whiteboard: return (4096.0, 4096.0)
+        }
+    }
+}
+
+public enum PaperTemplatePattern: String, Codable, CaseIterable, Sendable {
+    case blank
+    case dotsSmall
+    case dotsMedium
+    case linesCollege
+    case linesNarrow
+    case linesWide
+    case gridSmall
+    case gridEngineering
+    case cornell
+    case isometric
+}
+
+public enum PaperThemeColor: String, Codable, CaseIterable, Sendable {
+    case white
+    case cream
+    case dark
+
+    public var lightColor: ColorRGBA {
+        switch self {
+        case .white: return ColorRGBA(hex: "#FFFFFF")
+        case .cream: return ColorRGBA(hex: "#F8F1BF")
+        case .dark: return ColorRGBA(hex: "#000000")
+        }
+    }
+}
+
+public enum CanvasLayoutMode: String, Codable, CaseIterable, Sendable {
+    case seamless
+    case singlePage
+    case whiteboard
+}
+
+public struct VeritasPage: Identifiable, Codable, Hashable, Sendable {
+    public var id: UUID
+    public var index: Int
+    public var width: Double
+    public var height: Double
+    public var isBookmarked: Bool
+    public var pdfAssetFilename: String?
+    public var pdfPageIndex: Int?
+    public var rotationDegrees: Int
+
+    public init(
+        id: UUID = UUID(),
+        index: Int,
+        width: Double = 612.0,
+        height: Double = 792.0,
+        isBookmarked: Bool = false,
+        pdfAssetFilename: String? = nil,
+        pdfPageIndex: Int? = nil,
+        rotationDegrees: Int = 0
+    ) {
+        self.id = id
+        self.index = index
+        self.width = width
+        self.height = height
+        self.isBookmarked = isBookmarked
+        self.pdfAssetFilename = pdfAssetFilename
+        self.pdfPageIndex = pdfPageIndex
+        self.rotationDegrees = rotationDegrees
+    }
+}
+
+public struct VeritasAudioTrack: Identifiable, Codable, Hashable, Sendable {
+    public var id: UUID
+    public var filename: String
+    public var durationSeconds: Double
+    public var recordedAt: Date
+    public var transcriptSegments: [AudioTranscriptSegment]
+
+    public init(
+        id: UUID = UUID(),
+        filename: String,
+        durationSeconds: Double = 0,
+        recordedAt: Date = Date(),
+        transcriptSegments: [AudioTranscriptSegment] = []
+    ) {
+        self.id = id
+        self.filename = filename
+        self.durationSeconds = durationSeconds
+        self.recordedAt = recordedAt
+        self.transcriptSegments = transcriptSegments
+    }
+}
+
+public struct AudioTranscriptSegment: Codable, Hashable, Sendable {
+    public var startSeconds: Double
+    public var endSeconds: Double
+    public var text: String
+
+    public init(startSeconds: Double, endSeconds: Double, text: String) {
+        self.startSeconds = startSeconds
+        self.endSeconds = endSeconds
+        self.text = text
+    }
+}
+
+// MARK: - Complete Offline Document Model
+
+public struct VeritasDocument: Identifiable, Codable, Hashable, Sendable {
+    public var id: UUID
+    public var title: String
+    public var subjectId: UUID?
+    public var isFavorite: Bool
+    public var createdAt: Date
+    public var modifiedAt: Date
+    public var deletedAt: Date?
+
+    public var layoutMode: CanvasLayoutMode
+    public var paperSize: PaperSizePreset
+    public var paperPattern: PaperTemplatePattern
+    public var paperColor: PaperThemeColor
+    public var defaultFontFamily: String
+    public var defaultFontSize: Double
+    public var handwritingLanguage: String
+    public var isHighlighterBehindText: Bool
+    public var narrowMargins: Bool
+
+    public var pages: [VeritasPage]
+    public var strokes: [InkStroke]
+    public var shapes: [ShapeObject]
+    public var tapes: [TapeStrip]
+    public var textBoxes: [NoteTextBox]
+    public var audioTracks: [VeritasAudioTrack]
+
+    public init(
+        id: UUID = UUID(),
+        title: String = "Note",
+        subjectId: UUID? = nil,
+        isFavorite: Bool = false,
+        createdAt: Date = Date(),
+        modifiedAt: Date = Date(),
+        deletedAt: Date? = nil,
+        layoutMode: CanvasLayoutMode = .seamless,
+        paperSize: PaperSizePreset = .letter,
+        paperPattern: PaperTemplatePattern = .dotsMedium,
+        paperColor: PaperThemeColor = .white,
+        defaultFontFamily: String = "Inter",
+        defaultFontSize: Double = 14.0,
+        handwritingLanguage: String = "en_US",
+        isHighlighterBehindText: Bool = true,
+        narrowMargins: Bool = false,
+        pages: [VeritasPage]? = nil,
+        strokes: [InkStroke] = [],
+        shapes: [ShapeObject] = [],
+        tapes: [TapeStrip] = [],
+        textBoxes: [NoteTextBox] = [],
+        audioTracks: [VeritasAudioTrack] = []
+    ) {
+        self.id = id
+        self.title = title
+        self.subjectId = subjectId
+        self.isFavorite = isFavorite
+        self.createdAt = createdAt
+        self.modifiedAt = modifiedAt
+        self.deletedAt = deletedAt
+        self.layoutMode = layoutMode
+        self.paperSize = paperSize
+        self.paperPattern = paperPattern
+        self.paperColor = paperColor
+        self.defaultFontFamily = defaultFontFamily
+        self.defaultFontSize = defaultFontSize
+        self.handwritingLanguage = handwritingLanguage
+        self.isHighlighterBehindText = isHighlighterBehindText
+        self.narrowMargins = narrowMargins
+        let sz = paperSize.pointSize
+        self.pages = pages ?? [VeritasPage(index: 0, width: sz.width, height: sz.height)]
+        self.strokes = strokes
+        self.shapes = shapes
+        self.tapes = tapes
+        self.textBoxes = textBoxes
+        self.audioTracks = audioTracks
+    }
+}
+
+// MARK: - Library Organization, Themes & Editor Preferences
+
+public struct LibraryDivider: Identifiable, Codable, Hashable, Sendable {
+    public var id: UUID
+    public var name: String
+    public var isCollapsed: Bool
+    public var sortOrder: Int
+
+    public init(id: UUID = UUID(), name: String, isCollapsed: Bool = false, sortOrder: Int = 0) {
+        self.id = id
+        self.name = name
+        self.isCollapsed = isCollapsed
+        self.sortOrder = sortOrder
+    }
+}
+
+public struct LibrarySubject: Identifiable, Codable, Hashable, Sendable {
+    public var id: UUID
+    public var name: String
+    public var colorHex: String
+    public var dividerId: UUID?
+    public var sortOrder: Int
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        colorHex: String = "#D33157",
+        dividerId: UUID? = nil,
+        sortOrder: Int = 0
+    ) {
+        self.id = id
+        self.name = name
+        self.colorHex = colorHex
+        self.dividerId = dividerId
+        self.sortOrder = sortOrder
+    }
+}
+
+public struct NoteCardSummary: Identifiable, Codable, Hashable, Sendable {
+    public var id: UUID
+    public var title: String
+    public var subjectId: UUID?
+    public var isFavorite: Bool
+    public var isWhiteboard: Bool
+    public var pageCount: Int
+    public var strokeCount: Int
+    public var createdAt: Date
+    public var modifiedAt: Date
+    public var deletedAt: Date?
+
+    public init(from doc: VeritasDocument) {
+        self.id = doc.id
+        self.title = doc.title
+        self.subjectId = doc.subjectId
+        self.isFavorite = doc.isFavorite
+        self.isWhiteboard = doc.layoutMode == .whiteboard
+        self.pageCount = doc.pages.count
+        self.strokeCount = doc.strokes.count
+        self.createdAt = doc.createdAt
+        self.modifiedAt = doc.modifiedAt
+        self.deletedAt = doc.deletedAt
+    }
+}
+
+public enum VeritasThemeID: String, Codable, CaseIterable, Sendable {
+    case coreLight = "Core Light"
+    case coreDark = "Core Dark"
+    case darkBlue = "Dark Blue"
+    case jetBlack = "Jet Black"
+    case sepia = "Sepia"
+
+    public var isDark: Bool {
+        switch self {
+        case .coreLight, .sepia: return false
+        case .coreDark, .darkBlue, .jetBlack: return true
+        }
+    }
+}
+
+public enum ToolbarDockEdge: String, Codable, CaseIterable, Sendable {
+    case top
+    case left
+    case right
+}
+
+public struct VeritasSettings: Codable, Hashable, Sendable {
+    public var theme: VeritasThemeID = .coreLight
+    public var matchSystemAppearance: Bool = false
+    public var contentMatchesTheme: Bool = true
+    public var colorfulFolders: Bool = true
+    public var keepScreenAwake: Bool = false
+    public var toolbarDock: ToolbarDockEdge = .top
+    public var defaultLayoutMode: CanvasLayoutMode = .seamless
+    public var narrowMargins: Bool = false
+    public var sharpMediaCorners: Bool = true
+    public var showStatusBarInEditor: Bool = false
+    public var twoFingerTapUndoEnabled: Bool = true
+    public var threeFingerTapRedoEnabled: Bool = true
+    public var applePencilHoverEnabled: Bool = true
+    public var pencilDoubleTapTogglesEraser: Bool = true
+
+    public init() {}
+}

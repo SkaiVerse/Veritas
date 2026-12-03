@@ -1,0 +1,96 @@
+import XCTest
+import DocumentModel
+@testable import InkEngineMath
+
+final class InkPhysicsTests: XCTestCase {
+
+    func testOneEuroFilterReducesJitterWhilePreservingDirection() {
+        var filter = StrokePointFilter2D(minCutoff: 3.2, beta: 0.025)
+        var t = 100.0
+        var lastX = -1.0
+        for step in 0..<40 {
+            let jitter = (step % 2 == 0) ? 0.6 : -0.6
+            let sample = StrokeInputSample(
+                position: Vec2(Double(step) * 4.0, 50.0 + jitter),
+                timestamp: t,
+                force: 1.0
+            )
+            let out = filter.filter(sample: sample, stabilizationStrength: 0.5)
+            XCTAssertGreaterThan(out.position.x, lastX)
+            XCTAssertLessThan(abs(out.position.y - 50.0), 0.55)
+            lastX = out.position.x
+            t += 1.0 / 240.0
+        }
+    }
+
+    func testNotabilityFountainPenVelocityThinningCurve() {
+        let preset = InkCalibrationPreset.notabilityDefault
+        let slowW = InkWidthPhysics.computeWidth(
+            tool: .fountain,
+            baseWidth: 3.1875,
+            velocity: 10.0,
+            force: 1.0,
+            altitude: .pi / 2,
+            azimuth: 0,
+            tangentAngle: 0,
+            nibAngle: .pi / 4,
+            preset: preset
+        )
+        let fastW = InkWidthPhysics.computeWidth(
+            tool: .fountain,
+            baseWidth: 3.1875,
+            velocity: 700.0,
+            force: 1.0,
+            altitude: .pi / 2,
+            azimuth: 0,
+            tangentAngle: 0,
+            nibAngle: .pi / 4,
+            preset: preset
+        )
+        XCTAssertGreaterThan(slowW, fastW)
+        XCTAssertGreaterThan(fastW, 0.5)
+    }
+
+    func testBallpointUniformAndLiftOffTaper() {
+        let builder = LiveInkStrokeBuilder(
+            tool: .pen,
+            color: .black,
+            baseWidth: 3.1875,
+            preset: .notabilityDefault
+        )
+        var t = 0.0
+        var samples: [StrokeInputSample] = []
+        for i in 0..<25 {
+            samples.append(StrokeInputSample(position: Vec2(Double(i) * 5.0, 20.0), timestamp: t, force: 1.0))
+            t += 1.0 / 240.0
+        }
+        builder.appendCoalesced(samples)
+        let stroke = builder.finalizeStroke()
+
+        XCTAssertGreaterThan(stroke.segments.count, 5)
+        // Taper should narrow start & end compared to middle width (~3.1875)
+        let midW = stroke.segments[stroke.segments.count / 2].width0
+        let endW = stroke.segments.last!.width1
+        XCTAssertEqual(midW, 3.1875, accuracy: 0.05)
+        XCTAssertLessThan(endW, midW * 0.6)
+    }
+
+    func testQuadTreePartialEraserSplitsStroke() {
+        let index = SpatialStrokeIndex()
+        let segs = (0..<10).map { i in
+            let x0 = Double(i) * 20.0
+            let x1 = x0 + 20.0
+            return CubicInkSegment(
+                p0: Vec2(x0, 50), cp1: Vec2(x0 + 6, 50), cp2: Vec2(x1 - 6, 50), p1: Vec2(x1, 50),
+                width0: 3.0, width1: 3.0
+            )
+        }
+        let stroke = InkStroke(tool: .pen, color: .black, baseWidth: 3.0, pageIndex: 0, segments: segs)
+        index.insert(stroke)
+
+        // Erase right through the middle at x=100, y=50
+        let res = index.erasePartial(from: Vec2(100, 40), to: Vec2(100, 60), radius: 8.0, pageIndex: 0)
+        XCTAssertEqual(res.removedStrokeIDs, [stroke.id])
+        XCTAssertEqual(res.replacementStrokes.count, 2)
+    }
+}

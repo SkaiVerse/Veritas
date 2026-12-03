@@ -1,0 +1,41 @@
+workflows:
+  veritas-unsigned-ipa:
+    name: Veritas iPadOS (Unsigned Sideloadly IPA)
+    max_build_duration: 30
+    instance_type: mac_mini_m2
+    environment:
+      xcode: latest
+    scripts:
+      - name: Run VeritasKit Unit Tests
+        script: |
+          swift test --package-path Packages/VeritasKit
+      - name: Install XcodeGen & Generate Project
+        script: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen generate
+      - name: Build Unsigned iPadOS App
+        script: |
+          xcodebuild \
+            -project Veritas.xcodeproj \
+            -scheme Veritas \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            EXPANDED_CODE_SIGN_IDENTITY="" \
+            ENABLE_BITCODE=NO \
+            build
+      - name: Package Unsigned IPA
+        script: |
+          mkdir -p build/ipa-staging/Payload
+          cp -R build/DerivedData/Build/Products/Release-iphoneos/Veritas.app build/ipa-staging/Payload/
+          rm -rf build/ipa-staging/Payload/Veritas.app/_CodeSignature
+          cd build/ipa-staging
+          zip -r -y ../Veritas-unsigned.ipa Payload
+    artifacts:
+      - build/Veritas-unsigned.ipa

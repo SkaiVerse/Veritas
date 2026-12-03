@@ -1,0 +1,372 @@
+import SwiftUI
+import DocumentModel
+
+public enum SettingsSection: String, CaseIterable, Identifiable {
+    case connectedServices = "Connected Services"
+    case appearance = "Appearance"
+    case noteEditor = "Note Editor"
+    case about = "About"
+    case recentlyDeleted = "Recently Deleted"
+
+    public var id: String { rawValue }
+
+    public var iconName: String {
+        switch self {
+        case .connectedServices: return "externaldrive.badge.icloud"
+        case .appearance: return "paintbrush"
+        case .noteEditor: return "square.and.pencil"
+        case .about: return "info.circle"
+        case .recentlyDeleted: return "trash"
+        }
+    }
+}
+
+/// Split-modal Settings sheet matching Notability 16.15 (`IMG_0241`, `0244`–`0247`)
+/// including Sideloadly-safe Files/iCloud Drive/Google Drive folder backup, themes, gestures & 30-day Trash recovery.
+public struct SettingsSheetView: View {
+    @Binding public var manifest: VeritasLibraryStore.LibraryManifest
+    public let store: VeritasLibraryStore
+    @ObservedObject public var backupManager: FilesFolderBackupManager
+    public let palette: VeritasThemePalette
+    public let onSaveManifest: () -> Void
+    public let onRestoreCompleted: (Int) -> Void
+    public let onRecoverDeleted: ([UUID]) -> Void
+    public let onPermanentDelete: ([UUID]) -> Void
+
+    @State private var selectedSection: SettingsSection = .appearance
+    @State private var showFolderPicker = false
+    @State private var selectedTrashIDs: Set<UUID> = []
+    @Environment(\.dismiss) private var dismiss
+
+    public init(
+        manifest: Binding<VeritasLibraryStore.LibraryManifest>,
+        store: VeritasLibraryStore,
+        backupManager: FilesFolderBackupManager,
+        palette: VeritasThemePalette,
+        onSaveManifest: @escaping () -> Void,
+        onRestoreCompleted: @escaping (Int) -> Void,
+        onRecoverDeleted: @escaping ([UUID]) -> Void,
+        onPermanentDelete: @escaping ([UUID]) -> Void
+    ) {
+        self._manifest = manifest
+        self.store = store
+        self.backupManager = backupManager
+        self.palette = palette
+        self.onSaveManifest = onSaveManifest
+        self.onRestoreCompleted = onRestoreCompleted
+        self.onRecoverDeleted = onRecoverDeleted
+        self.onPermanentDelete = onPermanentDelete
+    }
+
+    private var deletedSummaries: [NoteCardSummary] {
+        manifest.summaries.filter { $0.deletedAt != nil }.sorted { ($0.deletedAt ?? .distantPast) > ($1.deletedAt ?? .distantPast) }
+    }
+
+    public var body: some View {
+        NavigationSplitView {
+            List(SettingsSection.allCases, selection: $selectedSection) { section in
+                HStack(spacing: 10) {
+                    Image(systemName: section.iconName)
+                        .foregroundStyle(section == .recentlyDeleted ? .red : palette.accentBlue)
+                        .frame(width: 22)
+                    Text(section.rawValue)
+                        .foregroundStyle(palette.primaryText)
+                    Spacer()
+                    if section == .recentlyDeleted && !deletedSummaries.isEmpty {
+                        Text("\(deletedSummaries.count)")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.secondaryText)
+                    }
+                }
+                .tag(section)
+            }
+            .navigationTitle("Settings")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") {
+                        onSaveManifest()
+                        dismiss()
+                    }
+                }
+            }
+        } detail: {
+            detailContent
+                .navigationTitle(selectedSection.rawValue)
+                .navigationBarTitleDisplayMode(.inline)
+        }
+        .sheet(isPresented: $showFolderPicker) {
+            FolderPickerView { pickedURL in
+                backupManager.savePickedFolderBookmark(url: pickedURL)
+            }
+        }
+        .onChange(of: manifest.settings) { _, _ in
+            onSaveManifest()
+        }
+    }
+
+    @ViewBuilder
+    private var detailContent: some View {
+        switch selectedSection {
+        case .connectedServices:
+            connectedServicesPane
+        case .appearance:
+            appearancePane
+        case .noteEditor:
+            noteEditorPane
+        case .about:
+            aboutPane
+        case .recentlyDeleted:
+            recentlyDeletedPane
+        }
+    }
+
+    // MARK: - Connected Services (Sideloadly-Safe Files Folder Backup)
+
+    private var connectedServicesPane: some View {
+        Form {
+            Section {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Image(systemName: "folder.badge.person.crop")
+                            .font(.title2)
+                            .foregroundStyle(palette.accentBlue)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Files / iCloud Drive / Google Drive")
+                                .font(.headline)
+                            Text(backupManager.destinationName.map { "Selected Folder: \($0)" } ?? "Choose any folder in the iPadOS Files app")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    Text(backupManager.statusMessage)
+                        .font(.caption)
+                        .foregroundStyle(palette.accentBlue)
+
+                    if let lastDate = backupManager.lastBackupDate {
+                        Text("Last backup: \(lastDate.formatted(date: .abbreviated, time: .shortened))")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, 4)
+
+                Button {
+                    showFolderPicker = true
+                } label: {
+                    Label(
+                        backupManager.destinationName == nil ? "Connect Backup Folder..." : "Change Backup Folder...",
+                        systemImage: "folder.badge.plus"
+                    )
+                }
+
+                if backupManager.destinationName != nil {
+                    Button {
+                        backupManager.backupLibrary(store: store)
+                    } label: {
+                        Label("Back Up All Notes Now", systemImage: "arrow.clockwise.icloud")
+                    }
+
+                    Button {
+                        let count = backupManager.restoreFromBackup(into: store)
+                        onRestoreCompleted(count)
+                    } label: {
+                        Label("Restore Notes from Backup Folder", systemImage: "square.and.arrow.down")
+                    }
+
+                    Button("Disconnect Folder", role: .destructive) {
+                        backupManager.clearBookmark()
+                    }
+                }
+            } header: {
+                Text("Offline & Sideload-Safe Backup")
+            } footer: {
+                Text("Uses native iPadOS Files Security-Scoped Bookmarks so you can back up to iCloud Drive, Google Drive, OneDrive, or local storage even on free-account Sideloadly builds—no paid entitlements required.")
+            }
+        }
+    }
+
+    // MARK: - Appearance (IMG_0244)
+
+    private var appearancePane: some View {
+        Form {
+            Section("Theme Presets") {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 14) {
+                        ForEach(VeritasThemeID.allCases, id: \.self) { themeID in
+                            let previewPalette = VeritasThemePalette.palette(for: themeID)
+                            let isSelected = manifest.settings.theme == themeID && !manifest.settings.matchSystemAppearance
+                            Button {
+                                manifest.settings.matchSystemAppearance = false
+                                manifest.settings.theme = themeID
+                            } label: {
+                                VStack(spacing: 8) {
+                                    ZStack(alignment: .bottomTrailing) {
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .fill(previewPalette.libraryBackground)
+                                            .frame(width: 108, height: 76)
+                                            .overlay(
+                                                HStack(spacing: 0) {
+                                                    previewPalette.sidebarBackground
+                                                        .frame(width: 28)
+                                                    Spacer()
+                                                }
+                                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                            )
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                    .stroke(isSelected ? palette.accentBlue : previewPalette.cardBorder, lineWidth: isSelected ? 2.5 : 1)
+                                            )
+
+                                        if isSelected {
+                                            Image(systemName: "checkmark.circle.fill")
+                                                .foregroundStyle(palette.accentBlue)
+                                                .padding(6)
+                                        }
+                                    }
+                                    Text(themeID.rawValue)
+                                        .font(.caption.weight(isSelected ? .semibold : .regular))
+                                        .foregroundStyle(palette.primaryText)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.vertical, 8)
+                }
+            }
+
+            Section("Behavior") {
+                Toggle("Match system appearance", isOn: $manifest.settings.matchSystemAppearance)
+                Toggle("Content matches theme", isOn: $manifest.settings.contentMatchesTheme)
+                Toggle("Colorful folders", isOn: $manifest.settings.colorfulFolders)
+                Toggle("Keep iPad awake", isOn: $manifest.settings.keepScreenAwake)
+            }
+        }
+    }
+
+    // MARK: - Note Editor & Shortcuts (IMG_0245)
+
+    private var noteEditorPane: some View {
+        Form {
+            Section("Canvas & Toolbar") {
+                Picker("Default note view", selection: $manifest.settings.defaultLayoutMode) {
+                    Text("Seamless").tag(CanvasLayoutMode.seamless)
+                    Text("Single Page").tag(CanvasLayoutMode.singlePage)
+                    Text("Whiteboard").tag(CanvasLayoutMode.whiteboard)
+                }
+
+                Picker("Toolbar dock position", selection: $manifest.settings.toolbarDock) {
+                    Text("Top Center").tag(ToolbarDockEdge.top)
+                    Text("Left Edge").tag(ToolbarDockEdge.left)
+                    Text("Right Edge").tag(ToolbarDockEdge.right)
+                }
+
+                Toggle("Narrow margins", isOn: $manifest.settings.narrowMargins)
+                Toggle("Sharp media object corners", isOn: $manifest.settings.sharpMediaCorners)
+                Toggle("Show status bar in editor", isOn: $manifest.settings.showStatusBarInEditor)
+            }
+
+            Section("Apple Pencil & Multi-Finger Gestures") {
+                Toggle("Two-finger tap to Undo", isOn: $manifest.settings.twoFingerTapUndoEnabled)
+                Toggle("Three-finger tap to Redo", isOn: $manifest.settings.threeFingerTapRedoEnabled)
+                Toggle("Apple Pencil hover nib preview", isOn: $manifest.settings.applePencilHoverEnabled)
+                Toggle("Pencil barrel double-tap switches to Eraser", isOn: $manifest.settings.pencilDoubleTapTogglesEraser)
+            }
+        }
+    }
+
+    // MARK: - About
+
+    private var aboutPane: some View {
+        Form {
+            Section("Veritas Note-Taking Engine") {
+                LabeledContent("Version", value: "1.0.0 (Offline Local-First)")
+                LabeledContent("Ink Pipeline", value: "Custom UIKit 240Hz + Metal Vector")
+                LabeledContent("Handwriting Search", value: "On-Device Vision OCR + SQLite FTS5")
+                LabeledContent("Archive Formats", value: ".veritas, .ntb, .note, .pdf")
+                LabeledContent("Build Entitlements", value: "Zero Paid Entitlements (Sideloadly Ready)")
+            }
+
+            Section {
+                Text("Veritas runs 100% locally on your iPad. No cloud servers, user accounts, tracking SDKs, or network calls leave your device.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    // MARK: - Recently Deleted (30-Day Recovery Matching IMG_0246)
+
+    private var recentlyDeletedPane: some View {
+        VStack(spacing: 0) {
+            if deletedSummaries.isEmpty {
+                ContentUnavailableView(
+                    "No Recently Deleted Notes",
+                    systemImage: "trash",
+                    description: Text("Deleted notes stay recoverable here for 30 days.")
+                )
+            } else {
+                HStack(spacing: 12) {
+                    Button(selectedTrashIDs.count == deletedSummaries.count ? "Deselect All" : "Select All") {
+                        if selectedTrashIDs.count == deletedSummaries.count {
+                            selectedTrashIDs.removeAll()
+                        } else {
+                            selectedTrashIDs = Set(deletedSummaries.map(\.id))
+                        }
+                    }
+                    .font(.caption.weight(.semibold))
+
+                    Spacer()
+
+                    Button("Recover") {
+                        let targets = selectedTrashIDs.isEmpty ? deletedSummaries.map(\.id) : Array(selectedTrashIDs)
+                        onRecoverDeleted(targets)
+                        selectedTrashIDs.removeAll()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+
+                    Button("Delete", role: .destructive) {
+                        let targets = selectedTrashIDs.isEmpty ? deletedSummaries.map(\.id) : Array(selectedTrashIDs)
+                        onPermanentDelete(targets)
+                        selectedTrashIDs.removeAll()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(.bar)
+
+                List(deletedSummaries, selection: $selectedTrashIDs) { card in
+                    HStack {
+                        Button {
+                            if selectedTrashIDs.contains(card.id) {
+                                selectedTrashIDs.remove(card.id)
+                            } else {
+                                selectedTrashIDs.insert(card.id)
+                            }
+                        } label: {
+                            Image(systemName: selectedTrashIDs.contains(card.id) ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(selectedTrashIDs.contains(card.id) ? palette.accentBlue : .secondary)
+                        }
+                        .buttonStyle(.plain)
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(card.title)
+                                .font(.subheadline.weight(.medium))
+                            if let deleted = card.deletedAt {
+                                let daysLeft = max(0, 30 - Int(Date().timeIntervalSince(deleted) / 86400))
+                                Text("\(daysLeft) days remaining • \(card.pageCount) pages")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer()
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,1289 @@
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+import DocumentModel
+import InkEngineMath
+import NotabilityParser
+import SearchCore
+
+public enum LibrarySidebarDestination: Hashable {
+    case home
+    case allNotes
+    case templates
+    case subject(UUID)
+}
+
+public enum NotesFilterTab: String, CaseIterable {
+    case all = "All Notes"
+    case recents = "Recents"
+    case favorites = "Favorites"
+    case unfiled = "Unfiled"
+}
+
+public enum NotesSortOption: String, CaseIterable {
+    case modifiedNewest = "Modified Date"
+    case createdNewest = "Created Date"
+    case titleAscending = "Title (A–Z)"
+    case titleDescending = "Title (Z–A)"
+}
+
+/// Complete offline Notability-matched Library View (`IMG_0239`–`0240`, `0242`–`0243`) with collapsible Dividers,
+/// color-coded Subjects, drag-and-drop organization, global Vision/FTS5 handwriting search, and live thumbnails.
+public struct LibraryRootView: View {
+    @Binding public var manifest: VeritasLibraryStore.LibraryManifest
+    @Binding public var calibrationPreset: InkCalibrationPreset
+    public let store: VeritasLibraryStore
+    public let ocrIndexer: VisionOCRIndexer
+    @ObservedObject public var audioManager: AudioSyncManager
+    @ObservedObject public var backupManager: FilesFolderBackupManager
+    @Binding public var activeDocument: VeritasDocument?
+    @Binding public var pendingSearchJump: (pageIndex: Int, normRect: RectD)?
+
+    @State private var sidebarDestination: LibrarySidebarDestination = .allNotes
+    @State private var filterTab: NotesFilterTab = .all
+    @State private var sortOption: NotesSortOption = .modifiedNewest
+    @State private var isGridView = true
+    @State private var globalSearchQuery = ""
+    @State private var globalSearchHits: [HandwritingSearchHit] = []
+
+    @State private var isSelectingNotes = false
+    @State private var selectedNoteIDs: Set<UUID> = []
+
+    @State private var showSettingsSheet = false
+    @State private var showNewSubjectAlert = false
+    @State private var newSubjectName = ""
+    @State private var newSubjectColorHex = VeritasThemePalette.subjectColorsHex[0]
+    @State private var newSubjectDividerID: UUID?
+
+    @State private var showNewDividerAlert = false
+    @State private var newDividerName = ""
+
+    @State private var renameTargetID: UUID?
+    @State private var renameTitleDraft = ""
+
+    @State private var showUniversalImportPicker = false
+    @State private var importErrorAlertMessage: String?
+
+    @Environment(\.colorScheme) private var systemColorScheme
+
+    public init(
+        manifest: Binding<VeritasLibraryStore.LibraryManifest>,
+        calibrationPreset: Binding<InkCalibrationPreset>,
+        store: VeritasLibraryStore,
+        ocrIndexer: VisionOCRIndexer,
+        audioManager: AudioSyncManager,
+        backupManager: FilesFolderBackupManager,
+        activeDocument: Binding<VeritasDocument?>,
+        pendingSearchJump: Binding<(pageIndex: Int, normRect: RectD)?>
+    ) {
+        self._manifest = manifest
+        self._calibrationPreset = calibrationPreset
+        self.store = store
+        self.ocrIndexer = ocrIndexer
+        self.audioManager = audioManager
+        self.backupManager = backupManager
+        self._activeDocument = activeDocument
+        self._pendingSearchJump = pendingSearchJump
+    }
+
+    private var palette: VeritasThemePalette {
+        let id = manifest.settings.matchSystemAppearance
+            ? (systemColorScheme == .dark ? VeritasThemeID.coreDark : VeritasThemeID.coreLight)
+            : manifest.settings.theme
+        return VeritasThemePalette.palette(for: id)
+    }
+
+    private var activeNotes: [NoteCardSummary] {
+        manifest.summaries.filter { $0.deletedAt == nil }
+    }
+
+    private var filteredNotes: [NoteCardSummary] {
+        var list = activeNotes
+
+        // 1. Sidebar filter
+        switch sidebarDestination {
+        case .home:
+            break
+        case .allNotes:
+            switch filterTab {
+            case .all: break
+            case .recents:
+                let weekAgo = Date().addingTimeInterval(-7 * 24 * 3600)
+                list = list.filter { $0.modifiedAt >= weekAgo }
+            case .favorites:
+                list = list.filter { $0.isFavorite }
+            case .unfiled:
+                list = list.filter { $0.subjectId == nil }
+            }
+        case .templates:
+            break
+        case .subject(let subjID):
+            list = list.filter { $0.subjectId == subjID }
+        }
+
+        // 2. Search filter on titles
+        let q = globalSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !q.isEmpty {
+            list = list.filter { $0.title.localizedCaseInsensitiveContains(q) }
+        }
+
+        // 3. Sort
+        switch sortOption {
+        case .modifiedNewest:
+            list.sort { $0.modifiedAt > $1.modifiedAt }
+        case .createdNewest:
+            list.sort { $0.createdAt > $1.createdAt }
+        case .titleAscending:
+            list.sort { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        case .titleDescending:
+            list.sort { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedDescending }
+        }
+        return list
+    }
+
+    private var currentHeaderTitle: String {
+        if !globalSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "Search Results"
+        }
+        switch sidebarDestination {
+        case .home: return "Home"
+        case .allNotes: return "Notes"
+        case .templates: return "Templates"
+        case .subject(let id):
+            return manifest.subjects.first(where: { $0.id == id })?.name ?? "Subject"
+        }
+    }
+
+    public var body: some View {
+        HStack(spacing: 0) {
+            sidebarColumn
+                .frame(width: 276)
+                .background(palette.sidebarBackground.ignoresSafeArea())
+
+            Divider().overlay(palette.cardBorder)
+
+            mainContentColumn
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(palette.libraryBackground.ignoresSafeArea())
+        }
+        .sheet(isPresented: $showSettingsSheet) {
+            SettingsSheetView(
+                manifest: $manifest,
+                store: store,
+                backupManager: backupManager,
+                palette: palette,
+                onSaveManifest: persistManifest,
+                onRestoreCompleted: { _ in
+                    reloadNotesAfterRestore()
+                },
+                onRecoverDeleted: { ids in
+                    let idSet = Set(ids)
+                    for i in manifest.summaries.indices where idSet.contains(manifest.summaries[i].id) {
+                        manifest.summaries[i].deletedAt = nil
+                    }
+                    persistManifest()
+                },
+                onPermanentDelete: { ids in
+                    let idSet = Set(ids)
+                    for id in idSet {
+                        try? store.deleteDocumentPermanently(id: id)
+                        ocrIndexer.removeNoteIndex(noteID: id)
+                    }
+                    manifest.summaries.removeAll { idSet.contains($0.id) }
+                    persistManifest()
+                }
+            )
+            .frame(minWidth: 700, minHeight: 520)
+        }
+        .sheet(isPresented: $showUniversalImportPicker) {
+            UniversalFileImportPicker { urls in
+                importExternalURLs(urls)
+            }
+        }
+        .alert("New Subject", isPresented: $showNewSubjectAlert) {
+            TextField("Subject Name", text: $newSubjectName)
+            Button("Cancel", role: .cancel) {
+                newSubjectName = ""
+                newSubjectDividerID = nil
+            }
+            Button("Create") {
+                createSubject()
+            }
+        } message: {
+            Text("Create a color-coded subject folder to organize notes offline.")
+        }
+        .alert("New Divider", isPresented: $showNewDividerAlert) {
+            TextField("Divider Name", text: $newDividerName)
+            Button("Cancel", role: .cancel) { newDividerName = "" }
+            Button("Create") {
+                createDivider()
+            }
+        } message: {
+            Text("Group subjects inside a collapsible sidebar divider.")
+        }
+        .alert("Rename Note", isPresented: Binding(
+            get: { renameTargetID != nil },
+            set: { if !$0 { renameTargetID = nil } }
+        )) {
+            TextField("Title", text: $renameTitleDraft)
+            Button("Cancel", role: .cancel) { renameTargetID = nil }
+            Button("Save") {
+                applyRename()
+            }
+        }
+        .alert("Import Notice", isPresented: Binding(
+            get: { importErrorAlertMessage != nil },
+            set: { if !$0 { importErrorAlertMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) { importErrorAlertMessage = nil }
+        } message: {
+            Text(importErrorAlertMessage ?? "")
+        }
+    }
+
+    // MARK: - Left Sidebar (Notability 16.15 Hierarchy)
+
+    private var sidebarColumn: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            // Top bar: Title + Settings Gear
+            HStack {
+                Text("Veritas")
+                    .font(.system(size: 22, weight: .bold, design: .rounded))
+                    .foregroundStyle(palette.primaryText)
+                Spacer()
+                Button {
+                    showSettingsSheet = true
+                } label: {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(palette.secondaryText)
+                        .frame(width: 34, height: 34)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 18)
+
+            // Persistent Top Search Pill
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 14))
+                    .foregroundStyle(palette.secondaryText)
+                TextField("Search notes & handwriting", text: $globalSearchQuery)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 14))
+                    .foregroundStyle(palette.primaryText)
+                    .onChange(of: globalSearchQuery) { _, q in
+                        let trimmed = q.trimmingCharacters(in: .whitespacesAndNewlines)
+                        globalSearchHits = trimmed.isEmpty ? [] : ocrIndexer.search(query: trimmed)
+                    }
+                if !globalSearchQuery.isEmpty {
+                    Button {
+                        globalSearchQuery = ""
+                        globalSearchHits = []
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 13))
+                            .foregroundStyle(palette.secondaryText)
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(palette.cardBackground.opacity(palette.isDark ? 0.85 : 1.0), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(palette.cardBorder, lineWidth: 1))
+            .padding(.horizontal, 14)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 4) {
+                    sidebarNavRow(title: "Home", icon: "house", count: nil, dest: .home)
+                    sidebarNavRow(title: "Notes", icon: "doc.text", count: activeNotes.count, dest: .allNotes)
+                    sidebarNavRow(title: "Templates", icon: "square.grid.2x2", count: nil, dest: .templates)
+
+                    // Folders header + Create Subject / Divider menu
+                    HStack {
+                        Text("Folders")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(palette.secondaryText)
+                            .textCase(.uppercase)
+                        Spacer()
+                        Menu {
+                            Button {
+                                newSubjectDividerID = nil
+                                newSubjectColorHex = VeritasThemePalette.subjectColorsHex.randomElement() ?? "#D33157"
+                                showNewSubjectAlert = true
+                            } label: {
+                                Label("New Subject", systemImage: "folder.badge.plus")
+                            }
+                            Button {
+                                showNewDividerAlert = true
+                            } label: {
+                                Label("New Divider", systemImage: "rectangle.stack.badge.plus")
+                            }
+                        } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(palette.secondaryText)
+                                .frame(width: 26, height: 26)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 16)
+                    .padding(.bottom, 4)
+
+                    // Unassigned Top-level Subjects
+                    ForEach(manifest.subjects.filter { $0.dividerId == nil }.sorted { $0.sortOrder < $1.sortOrder }) { subject in
+                        subjectSidebarRow(subject)
+                    }
+
+                    // Collapsible Dividers with nested Subjects
+                    ForEach($manifest.dividers) { $divider in
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Button {
+                                    withAnimation(.easeInOut(duration: 0.18)) {
+                                        divider.isCollapsed.toggle()
+                                        persistManifest()
+                                    }
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: divider.isCollapsed ? "chevron.right" : "chevron.down")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundStyle(palette.secondaryText)
+                                        Text(divider.name)
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundStyle(palette.primaryText)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+
+                                Spacer()
+
+                                Button {
+                                    newSubjectDividerID = divider.id
+                                    newSubjectColorHex = VeritasThemePalette.subjectColorsHex.randomElement() ?? "#006FFF"
+                                    showNewSubjectAlert = true
+                                } label: {
+                                    Image(systemName: "plus.circle")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(palette.secondaryText)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 6)
+                            .contextMenu {
+                                Button("Delete Divider", role: .destructive) {
+                                    deleteDivider(id: divider.id)
+                                }
+                            }
+
+                            if !divider.isCollapsed {
+                                ForEach(manifest.subjects.filter { $0.dividerId == divider.id }.sorted { $0.sortOrder < $1.sortOrder }) { sub in
+                                    subjectSidebarRow(sub)
+                                        .padding(.leading, 12)
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(.bottom, 20)
+            }
+        }
+    }
+
+    private func sidebarNavRow(title: String, icon: String, count: Int?, dest: LibrarySidebarDestination) -> some View {
+        let selected = (sidebarDestination == dest) && globalSearchQuery.isEmpty
+        return Button {
+            globalSearchQuery = ""
+            globalSearchHits = []
+            sidebarDestination = dest
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: icon)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(selected ? palette.accentBlue : palette.secondaryText)
+                    .frame(width: 22)
+                Text(title)
+                    .font(.system(size: 15, weight: selected ? .semibold : .medium))
+                    .foregroundStyle(palette.primaryText)
+                Spacer()
+                if let count {
+                    Text("\(count)")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(palette.secondaryText)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(selected ? palette.sidebarSelectedRow : Color.clear)
+            )
+            .padding(.horizontal, 10)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func subjectSidebarRow(_ subject: LibrarySubject) -> some View {
+        let selected = (sidebarDestination == .subject(subject.id)) && globalSearchQuery.isEmpty
+        let noteCount = activeNotes.filter { $0.subjectId == subject.id }.count
+        let subjectColor = Color(hex: subject.colorHex)
+        let rowFill: Color = {
+            guard selected else { return .clear }
+            return manifest.settings.colorfulFolders ? subjectColor.opacity(palette.isDark ? 0.34 : 0.16) : palette.sidebarSelectedRow
+        }()
+
+        return Button {
+            globalSearchQuery = ""
+            globalSearchHits = []
+            sidebarDestination = .subject(subject.id)
+        } label: {
+            HStack(spacing: 10) {
+                Circle()
+                    .fill(subjectColor)
+                    .frame(width: 9, height: 9)
+                Text(subject.name)
+                    .font(.system(size: 14, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(palette.primaryText)
+                    .lineLimit(1)
+                Spacer()
+                Text("\(noteCount)")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(palette.secondaryText)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(rowFill)
+            )
+            .padding(.horizontal, 10)
+        }
+        .buttonStyle(.plain)
+        .dropDestination(for: String.self) { droppedIDs, _ in
+            guard let idString = droppedIDs.first, let noteUUID = UUID(uuidString: idString) else { return false }
+            assignNote(noteID: noteUUID, toSubject: subject.id)
+            return true
+        }
+        .contextMenu {
+            Menu("Subject Color") {
+                ForEach(VeritasThemePalette.subjectColorsHex, id: \.self) { hex in
+                    Button(hex) {
+                        if let i = manifest.subjects.firstIndex(where: { $0.id == subject.id }) {
+                            manifest.subjects[i].colorHex = hex
+                            persistManifest()
+                        }
+                    }
+                }
+            }
+            Button("Delete Subject", role: .destructive) {
+                deleteSubject(id: subject.id)
+            }
+        }
+    }
+
+    // MARK: - Main Workspace Area
+
+    private var mainContentColumn: some View {
+        VStack(spacing: 0) {
+            mainHeaderToolbar
+            Divider().overlay(palette.cardBorder)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    if !globalSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        globalSearchResultsSection
+                    } else {
+                        switch sidebarDestination {
+                        case .home:
+                            homeDashboardSection
+                        case .templates:
+                            templatesGallerySection
+                        case .allNotes, .subject:
+                            notesCollectionSection
+                        }
+                    }
+                }
+                .padding(24)
+            }
+        }
+    }
+
+    private var mainHeaderToolbar: some View {
+        HStack(spacing: 14) {
+            Text(currentHeaderTitle)
+                .font(.system(size: 26, weight: .bold))
+                .foregroundStyle(palette.primaryText)
+
+            if sidebarDestination == .allNotes && globalSearchQuery.isEmpty {
+                HStack(spacing: 4) {
+                    ForEach(NotesFilterTab.allCases, id: \.self) { tab in
+                        Button {
+                            filterTab = tab
+                        } label: {
+                            Text(tab.rawValue)
+                                .font(.system(size: 13, weight: filterTab == tab ? .semibold : .medium))
+                                .foregroundStyle(filterTab == tab ? palette.primaryText : palette.secondaryText)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(
+                                    Capsule()
+                                        .fill(filterTab == tab ? palette.cardBackground : Color.clear)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(3)
+                .background(palette.sidebarBackground.opacity(0.65), in: Capsule())
+            }
+
+            Spacer()
+
+            if isSelectingNotes && !selectedNoteIDs.isEmpty {
+                HStack(spacing: 8) {
+                    Menu("Move to Subject") {
+                        Button("Unfiled") { batchAssignSubject(nil) }
+                        ForEach(manifest.subjects) { subj in
+                            Button(subj.name) { batchAssignSubject(subj.id) }
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    Button("Trash (\(selectedNoteIDs.count))", role: .destructive) {
+                        batchMoveToTrash()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+
+            Button {
+                isGridView.toggle()
+            } label: {
+                Image(systemName: isGridView ? "list.bullet" : "square.grid.2x2")
+                    .foregroundStyle(palette.secondaryText)
+                    .frame(width: 32, height: 32)
+            }
+
+            Button {
+                isSelectingNotes.toggle()
+                if !isSelectingNotes { selectedNoteIDs.removeAll() }
+            } label: {
+                Text(isSelectingNotes ? "Done" : "Select Notes")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(palette.secondaryText)
+            }
+
+            Menu {
+                ForEach(NotesSortOption.allCases, id: \.self) { opt in
+                    Button {
+                        sortOption = opt
+                    } label: {
+                        if sortOption == opt {
+                            Label(opt.rawValue, systemImage: "checkmark")
+                        } else {
+                            Text(opt.rawValue)
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text("Sort By")
+                        .font(.system(size: 13, weight: .medium))
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                }
+                .foregroundStyle(palette.secondaryText)
+            }
+
+            // Blue "+ New" menu matching IMG_0239 / IMG_0242
+            Menu {
+                Button {
+                    createAndOpenNote(title: "Note", layout: manifest.settings.defaultLayoutMode, pattern: .dotsMedium)
+                } label: {
+                    Label("New Note", systemImage: "square.and.pencil")
+                }
+                Button {
+                    createAndOpenNote(title: "Whiteboard", layout: .whiteboard, size: .whiteboard, pattern: .dotsMedium)
+                } label: {
+                    Label("Whiteboard", systemImage: "scribble.variable")
+                }
+                Button {
+                    createAndOpenNote(title: "Lecture Note", layout: .seamless, pattern: .linesCollege, startAudioRecording: true)
+                } label: {
+                    Label("Record a Lecture", systemImage: "mic.fill")
+                }
+                Divider()
+                Button {
+                    showUniversalImportPicker = true
+                } label: {
+                    Label("Import (.ntb / .note / .pdf)", systemImage: "square.and.arrow.down")
+                }
+                Button {
+                    sidebarDestination = .templates
+                } label: {
+                    Label("Templates", systemImage: "doc.richtext")
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "plus")
+                    Text("New")
+                }
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(palette.accentBlue, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, 14)
+    }
+
+    // MARK: - Home Dashboard (IMG_0239 Quick-Action Cards + Recent Notes)
+
+    private var homeDashboardSection: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 185, maximum: 240), spacing: 14)], spacing: 14) {
+                quickActionCard(
+                    title: "Create a whiteboard",
+                    subtitle: "Infinite dot canvas",
+                    icon: "scribble.variable",
+                    tint: .blue
+                ) {
+                    createAndOpenNote(title: "Whiteboard", layout: .whiteboard, size: .whiteboard, pattern: .dotsMedium)
+                }
+
+                quickActionCard(
+                    title: "Record a lecture",
+                    subtitle: "Audio synced to ink",
+                    icon: "mic.fill",
+                    tint: .red
+                ) {
+                    createAndOpenNote(title: "Lecture Note", layout: .seamless, pattern: .linesCollege, startAudioRecording: true)
+                }
+
+                quickActionCard(
+                    title: "Import a file",
+                    subtitle: ".ntb, .note, or .pdf",
+                    icon: "square.and.arrow.down.fill",
+                    tint: .green
+                ) {
+                    showUniversalImportPicker = true
+                }
+
+                quickActionCard(
+                    title: "Find a template",
+                    subtitle: "Dots, Grids, Cornell",
+                    icon: "doc.richtext.fill",
+                    tint: .orange
+                ) {
+                    sidebarDestination = .templates
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Recent notes")
+                    .font(.headline)
+                    .foregroundStyle(palette.primaryText)
+
+                notesGrid(notes: Array(filteredNotes.prefix(12)))
+            }
+        }
+    }
+
+    private func quickActionCard(title: String, subtitle: String, icon: String, tint: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 10) {
+                Image(systemName: icon)
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(tint)
+                    .frame(width: 38, height: 38)
+                    .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(palette.primaryText)
+                    Text(subtitle)
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.secondaryText)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .background(palette.cardBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(palette.cardBorder, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Templates Gallery
+
+    private var templatesGallerySection: some View {
+        let presets: [(String, PaperTemplatePattern, PaperSizePreset, CanvasLayoutMode)] = [
+            ("Infinite Whiteboard (Dots)", .dotsMedium, .whiteboard, .whiteboard),
+            ("Medium Dots (Letter)", .dotsMedium, .letter, .seamless),
+            ("Small Dots (Letter)", .dotsSmall, .letter, .seamless),
+            ("College Ruled", .linesCollege, .letter, .seamless),
+            ("Narrow Ruled", .linesNarrow, .letter, .seamless),
+            ("Engineering Grid", .gridEngineering, .letter, .seamless),
+            ("Small Grid", .gridSmall, .a4, .seamless),
+            ("Cornell Study Notes", .cornell, .letter, .seamless),
+            ("Blank Clean Paper", .blank, .letter, .seamless)
+        ]
+
+        return LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: 16)], spacing: 16) {
+            ForEach(presets, id: \.0) { preset in
+                Button {
+                    createAndOpenNote(title: preset.0, layout: preset.3, size: preset.2, pattern: preset.1)
+                } label: {
+                    VStack(alignment: .leading, spacing: 8) {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(palette.isDark ? Color(rgba: palette.defaultPaperBackground) : .white)
+                            .frame(height: 118)
+                            .overlay(
+                                Image(systemName: preset.3 == .whiteboard ? "scribble.variable" : "doc.text")
+                                    .font(.title2)
+                                    .foregroundStyle(palette.accentBlue.opacity(0.85))
+                            )
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(palette.cardBorder, lineWidth: 1))
+
+                        Text(preset.0)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(palette.primaryText)
+                            .lineLimit(1)
+                    }
+                    .padding(10)
+                    .background(palette.cardBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(palette.cardBorder, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    // MARK: - Notes Collection (Grid or List)
+
+    @ViewBuilder
+    private var notesCollectionSection: some View {
+        if filteredNotes.isEmpty {
+            ContentUnavailableView(
+                "No Notes Yet",
+                systemImage: "doc.text",
+                description: Text("Tap + New above to create a note, whiteboard, or import a .ntb / .note / .pdf file.")
+            )
+            .padding(.top, 48)
+        } else if isGridView {
+            notesGrid(notes: filteredNotes)
+        } else {
+            notesList(notes: filteredNotes)
+        }
+    }
+
+    private func notesGrid(notes: [NoteCardSummary]) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 190, maximum: 230), spacing: 18)], spacing: 18) {
+            ForEach(notes) { card in
+                noteCardView(card)
+            }
+        }
+    }
+
+    private func notesList(notes: [NoteCardSummary]) -> some View {
+        LazyVStack(spacing: 8) {
+            ForEach(notes) { card in
+                HStack(spacing: 14) {
+                    if isSelectingNotes {
+                        selectionIndicator(for: card.id)
+                    }
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(palette.isDark ? Color(rgba: palette.defaultPaperBackground) : .white)
+                        .frame(width: 44, height: 56)
+                        .overlay(
+                            LiveStrokeThumbnailView(document: try? store.loadDocument(id: card.id), isDark: palette.isDark)
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                        )
+                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(palette.cardBorder, lineWidth: 1))
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(card.title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(palette.primaryText)
+                        Text("\(card.pageCount)p • \(card.modifiedAt.formatted(date: .abbreviated, time: .shortened))")
+                            .font(.caption)
+                            .foregroundStyle(palette.secondaryText)
+                    }
+                    Spacer()
+                    if card.isFavorite {
+                        Image(systemName: "star.fill")
+                            .foregroundStyle(.yellow)
+                            .font(.caption)
+                    }
+                }
+                .padding(10)
+                .background(palette.cardBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(palette.cardBorder, lineWidth: 1))
+                .contentShape(Rectangle())
+                .onTapGesture { handleCardTap(card) }
+                .draggable(card.id.uuidString)
+                .contextMenu { noteContextMenu(card) }
+            }
+        }
+    }
+
+    private func noteCardView(_ card: NoteCardSummary) -> some View {
+        let isSelected = selectedNoteIDs.contains(card.id)
+        return VStack(alignment: .leading, spacing: 8) {
+            ZStack(alignment: .topTrailing) {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(palette.isDark ? Color(rgba: palette.defaultPaperBackground) : Color.white)
+                    .frame(height: 145)
+                    .overlay(
+                        LiveStrokeThumbnailView(document: try? store.loadDocument(id: card.id), isDark: palette.isDark)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(isSelected ? palette.accentBlue : palette.cardBorder, lineWidth: isSelected ? 2.5 : 1)
+                    )
+
+                if isSelectingNotes {
+                    selectionIndicator(for: card.id)
+                        .padding(8)
+                } else if card.isFavorite {
+                    Image(systemName: "star.fill")
+                        .font(.caption)
+                        .foregroundStyle(.yellow)
+                        .padding(8)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(card.title)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(palette.primaryText)
+                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    if card.isWhiteboard {
+                        Image(systemName: "scribble.variable")
+                            .font(.caption2)
+                            .foregroundStyle(palette.accentBlue)
+                    }
+                    Text(card.modifiedAt.formatted(date: .abbreviated, time: .shortened))
+                        .font(.caption2)
+                        .foregroundStyle(palette.secondaryText)
+                }
+            }
+        }
+        .padding(10)
+        .background(palette.cardBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(palette.cardBorder, lineWidth: 1))
+        .contentShape(Rectangle())
+        .onTapGesture { handleCardTap(card) }
+        .draggable(card.id.uuidString)
+        .contextMenu { noteContextMenu(card) }
+    }
+
+    private func selectionIndicator(for id: UUID) -> some View {
+        Image(systemName: selectedNoteIDs.contains(id) ? "checkmark.circle.fill" : "circle")
+            .foregroundStyle(selectedNoteIDs.contains(id) ? palette.accentBlue : palette.secondaryText)
+    }
+
+    @ViewBuilder
+    private func noteContextMenu(_ card: NoteCardSummary) -> some View {
+        Button {
+            toggleFavorite(id: card.id)
+        } label: {
+            Label(card.isFavorite ? "Unfavorite" : "Favorite", systemImage: card.isFavorite ? "star.slash" : "star")
+        }
+
+        Button {
+            renameTargetID = card.id
+            renameTitleDraft = card.title
+        } label: {
+            Label("Rename", systemImage: "pencil")
+        }
+
+        Menu("Move to Subject") {
+            Button("Unfiled") { assignNote(noteID: card.id, toSubject: nil) }
+            ForEach(manifest.subjects) { subj in
+                Button(subj.name) { assignNote(noteID: card.id, toSubject: subj.id) }
+            }
+        }
+
+        Button {
+            duplicateNote(id: card.id)
+        } label: {
+            Label("Duplicate", systemImage: "doc.on.doc")
+        }
+
+        Button(role: .destructive) {
+            moveNoteToTrash(id: card.id)
+        } label: {
+            Label("Move to Trash", systemImage: "trash")
+        }
+    }
+
+    // MARK: - Global Vision OCR + FTS5 Handwriting Search Section
+
+    private var globalSearchResultsSection: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            if !filteredNotes.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Matching Titles (\(filteredNotes.count))")
+                        .font(.headline)
+                        .foregroundStyle(palette.primaryText)
+                    notesGrid(notes: filteredNotes)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Handwriting, Text & PDF Matches (\(globalSearchHits.count))")
+                    .font(.headline)
+                    .foregroundStyle(palette.primaryText)
+
+                if globalSearchHits.isEmpty {
+                    Text("No indexed handwriting matches found yet for \"\(globalSearchQuery)\".")
+                        .font(.subheadline)
+                        .foregroundStyle(palette.secondaryText)
+                } else {
+                    ForEach(globalSearchHits) { hit in
+                        Button {
+                            openSearchHit(hit)
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: hit.sourceType == "handwriting" ? "scribble.variable" : "text.alignleft")
+                                    .foregroundStyle(palette.accentBlue)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("\(hit.noteTitle) • Page \(hit.pageIndex + 1)")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(palette.accentBlue)
+                                    Text(hit.matchedText)
+                                        .font(.subheadline)
+                                        .foregroundStyle(palette.primaryText)
+                                        .lineLimit(2)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption)
+                                    .foregroundStyle(palette.secondaryText)
+                            }
+                            .padding(12)
+                            .background(palette.cardBackground, in: RoundedRectangle(cornerRadius: 12))
+                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(palette.cardBorder, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Actions
+
+    private func handleCardTap(_ card: NoteCardSummary) {
+        if isSelectingNotes {
+            if selectedNoteIDs.contains(card.id) {
+                selectedNoteIDs.remove(card.id)
+            } else {
+                selectedNoteIDs.insert(card.id)
+            }
+            return
+        }
+        if let loaded = try? store.loadDocument(id: card.id) {
+            pendingSearchJump = nil
+            activeDocument = loaded
+        }
+    }
+
+    private func openSearchHit(_ hit: HandwritingSearchHit) {
+        if let loaded = try? store.loadDocument(id: hit.noteID) {
+            pendingSearchJump = (hit.pageIndex, hit.normalizedRect)
+            activeDocument = loaded
+        }
+    }
+
+    private func createAndOpenNote(
+        title: String,
+        layout: CanvasLayoutMode = .seamless,
+        size: PaperSizePreset = .letter,
+        pattern: PaperTemplatePattern = .dotsMedium,
+        startAudioRecording: Bool = false
+    ) {
+        let targetSubject: UUID? = {
+            if case .subject(let id) = sidebarDestination { return id }
+            return nil
+        }()
+        let doc = VeritasDocument(
+            title: title,
+            subjectId: targetSubject,
+            layoutMode: layout,
+            paperSize: size,
+            paperPattern: pattern,
+            paperColor: palette.isDark ? .dark : .white,
+            narrowMargins: manifest.settings.narrowMargins
+        )
+        try? store.saveDocument(doc)
+        manifest.summaries.insert(NoteCardSummary(from: doc), at: 0)
+        persistManifest()
+        if startAudioRecording {
+            audioManager.startRecording(in: store.assetDirectory(for: doc.id))
+        }
+        pendingSearchJump = nil
+        activeDocument = doc
+    }
+
+    private func importExternalURLs(_ urls: [URL]) {
+        let importer = NotabilityArchiveImporter()
+        let targetSubject: UUID? = {
+            if case .subject(let id) = sidebarDestination { return id }
+            return nil
+        }()
+
+        for url in urls {
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+            let ext = url.pathExtension.lowercased()
+
+            do {
+                if ext == "ntb" || ext == "note" {
+                    var output = try importer.importArchive(from: url)
+                    output.document.subjectId = targetSubject
+                    let assetDir = store.assetDirectory(for: output.document.id)
+                    try FileManager.default.createDirectory(at: assetDir, withIntermediateDirectories: true)
+                    for (name, data) in output.extractedAssets {
+                        try? data.write(to: assetDir.appendingPathComponent(name))
+                    }
+                    try store.saveDocument(output.document)
+                    manifest.summaries.insert(NoteCardSummary(from: output.document), at: 0)
+                    ocrIndexer.indexEntireDocument(output.document)
+                } else if ext == "pdf" {
+                    var doc = VeritasDocument(
+                        title: url.deletingPathExtension().lastPathComponent,
+                        subjectId: targetSubject,
+                        layoutMode: .seamless,
+                        paperSize: .letter,
+                        paperPattern: .blank,
+                        pages: []
+                    )
+                    try PDFAndExportManager.appendPDFPages(
+                        pdfURL: url,
+                        to: &doc,
+                        assetDirectory: store.assetDirectory(for: doc.id)
+                    )
+                    if doc.pages.isEmpty {
+                        doc.pages = [VeritasPage(index: 0)]
+                    }
+                    try store.saveDocument(doc)
+                    manifest.summaries.insert(NoteCardSummary(from: doc), at: 0)
+                    ocrIndexer.indexEntireDocument(doc)
+                }
+            } catch {
+                importErrorAlertMessage = "Failed to import \(url.lastPathComponent): \(error.localizedDescription)"
+            }
+        }
+        persistManifest()
+    }
+
+    private func reloadNotesAfterRestore() {
+        let files = (try? FileManager.default.contentsOfDirectory(at: store.notesDirectory, includingPropertiesForKeys: nil)) ?? []
+        let existingIDs = Set(manifest.summaries.map(\.id))
+        for file in files where file.lastPathComponent.hasSuffix(".veritas.json") {
+            let rawID = file.lastPathComponent.replacingOccurrences(of: ".veritas.json", with: "")
+            if let uuid = UUID(uuidString: rawID), !existingIDs.contains(uuid),
+               let loaded = try? store.loadDocument(id: uuid) {
+                manifest.summaries.append(NoteCardSummary(from: loaded))
+                ocrIndexer.indexEntireDocument(loaded)
+            }
+        }
+        persistManifest()
+    }
+
+    private func createSubject() {
+        let clean = newSubjectName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        let s = LibrarySubject(
+            name: clean,
+            colorHex: newSubjectColorHex,
+            dividerId: newSubjectDividerID,
+            sortOrder: manifest.subjects.count
+        )
+        manifest.subjects.append(s)
+        newSubjectName = ""
+        newSubjectDividerID = nil
+        persistManifest()
+    }
+
+    private func createDivider() {
+        let clean = newDividerName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        manifest.dividers.append(LibraryDivider(name: clean, sortOrder: manifest.dividers.count))
+        newDividerName = ""
+        persistManifest()
+    }
+
+    private func deleteSubject(id: UUID) {
+        manifest.subjects.removeAll { $0.id == id }
+        for idx in manifest.summaries.indices where manifest.summaries[idx].subjectId == id {
+            manifest.summaries[idx].subjectId = nil
+        }
+        if case .subject(let cur) = sidebarDestination, cur == id {
+            sidebarDestination = .allNotes
+        }
+        persistManifest()
+    }
+
+    private func deleteDivider(id: UUID) {
+        manifest.dividers.removeAll { $0.id == id }
+        for idx in manifest.subjects.indices where manifest.subjects[idx].dividerId == id {
+            manifest.subjects[idx].dividerId = nil
+        }
+        persistManifest()
+    }
+
+    private func assignNote(noteID: UUID, toSubject subjectID: UUID?) {
+        if let idx = manifest.summaries.firstIndex(where: { $0.id == noteID }) {
+            manifest.summaries[idx].subjectId = subjectID
+        }
+        if var doc = try? store.loadDocument(id: noteID) {
+            doc.subjectId = subjectID
+            doc.modifiedAt = Date()
+            try? store.saveDocument(doc)
+        }
+        persistManifest()
+    }
+
+    private func batchAssignSubject(_ subjectID: UUID?) {
+        for id in selectedNoteIDs { assignNote(noteID: id, toSubject: subjectID) }
+        selectedNoteIDs.removeAll()
+        isSelectingNotes = false
+    }
+
+    private func batchMoveToTrash() {
+        for id in selectedNoteIDs { moveNoteToTrash(id: id) }
+        selectedNoteIDs.removeAll()
+        isSelectingNotes = false
+    }
+
+    private func toggleFavorite(id: UUID) {
+        if let idx = manifest.summaries.firstIndex(where: { $0.id == id }) {
+            manifest.summaries[idx].isFavorite.toggle()
+            if var doc = try? store.loadDocument(id: id) {
+                doc.isFavorite = manifest.summaries[idx].isFavorite
+                try? store.saveDocument(doc)
+            }
+            persistManifest()
+        }
+    }
+
+    private func applyRename() {
+        guard let targetID = renameTargetID else { return }
+        let clean = renameTitleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { renameTargetID = nil; return }
+        if let idx = manifest.summaries.firstIndex(where: { $0.id == targetID }) {
+            manifest.summaries[idx].title = clean
+        }
+        if var doc = try? store.loadDocument(id: targetID) {
+            doc.title = clean
+            doc.modifiedAt = Date()
+            try? store.saveDocument(doc)
+            ocrIndexer.indexEntireDocument(doc)
+        }
+        renameTargetID = nil
+        persistManifest()
+    }
+
+    private func duplicateNote(id: UUID) {
+        guard var doc = try? store.loadDocument(id: id) else { return }
+        doc.id = UUID()
+        doc.title = "\(doc.title) Copy"
+        doc.createdAt = Date()
+        doc.modifiedAt = Date()
+        try? store.saveDocument(doc)
+        manifest.summaries.insert(NoteCardSummary(from: doc), at: 0)
+        ocrIndexer.indexEntireDocument(doc)
+        persistManifest()
+    }
+
+    private func moveNoteToTrash(id: UUID) {
+        if let idx = manifest.summaries.firstIndex(where: { $0.id == id }) {
+            manifest.summaries[idx].deletedAt = Date()
+        }
+        if var doc = try? store.loadDocument(id: id) {
+            doc.deletedAt = Date()
+            try? store.saveDocument(doc)
+        }
+        persistManifest()
+    }
+
+    private func persistManifest() {
+        try? store.saveManifest(manifest)
+    }
+}
+
+// MARK: - Live Vector Stroke Thumbnail Preview
+
+private struct LiveStrokeThumbnailView: View {
+    let document: VeritasDocument?
+    let isDark: Bool
+
+    var body: some View {
+        Canvas { ctx, size in
+            guard let doc = document else { return }
+            let previewStrokes = doc.strokes.filter { $0.pageIndex == 0 }.prefix(80)
+            guard !previewStrokes.isEmpty else { return }
+
+            let pageW = max(1.0, doc.pages.first?.width ?? 612.0)
+            let pageH = max(1.0, doc.pages.first?.height ?? 792.0)
+            let scale = min(size.width / pageW, size.height / pageH)
+
+            for stroke in previewStrokes {
+                var path = Path()
+                for seg in stroke.segments {
+                    path.move(to: CGPoint(x: seg.p0.x * scale, y: seg.p0.y * scale))
+                    path.addCurve(
+                        to: CGPoint(x: seg.p1.x * scale, y: seg.p1.y * scale),
+                        control1: CGPoint(x: seg.cp1.x * scale, y: seg.cp1.y * scale),
+                        control2: CGPoint(x: seg.cp2.x * scale, y: seg.cp2.y * scale)
+                    )
+                }
+                let col = isDark ? stroke.color.invertedForDarkPaper() : stroke.color
+                ctx.stroke(
+                    path,
+                    with: .color(Color(rgba: col)),
+                    style: StrokeStyle(lineWidth: max(0.8, CGFloat(stroke.baseWidth) * CGFloat(scale)), lineCap: .round, lineJoin: .round)
+                )
+            }
+        }
+    }
+}
+
+// MARK: - External File Picker (.ntb / .note / .pdf)
+
+private struct UniversalFileImportPicker: UIViewControllerRepresentable {
+    let onPick: ([URL]) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick) }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let ntbType = UTType(filenameExtension: "ntb") ?? .data
+        let noteType = UTType(filenameExtension: "note") ?? .data
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [ntbType, noteType, .pdf], asCopy: true)
+        picker.allowsMultipleSelection = true
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let onPick: ([URL]) -> Void
+        init(onPick: @escaping ([URL]) -> Void) { self.onPick = onPick }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            onPick(urls)
+        }
+    }
+}
