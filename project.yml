@@ -34,6 +34,8 @@ targets:
       - path: App
         excludes:
           - "**/*.md"
+          - "Info.plist"
+          - "Veritas.entitlements"
     settings:
       base:
         PRODUCT_NAME: Veritas

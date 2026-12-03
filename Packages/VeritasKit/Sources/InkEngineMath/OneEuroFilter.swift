@@ -116,11 +116,11 @@ public struct StrokePointFilter2D: Sendable {
         let sum = avgSource.reduce(Vec2.zero) { $0 + $1 }
         let smoothedPos = Vec2(sum.x / Double(avgSource.count), sum.y / Double(avgSource.count))
 
-        // Blend raw/One-Euro/temporal average using user's stabilization strength slider
+        // Blend base One-Euro denoised point with 8ms rolling average using the stabilization slider
         let s = min(max(stabilizationStrength, 0.0), 1.0)
         let blended = Vec2(
-            sample.position.x * (1.0 - s) + smoothedPos.x * s,
-            sample.position.y * (1.0 - s) + smoothedPos.y * s
+            euroPoint.x * (1.0 - s) + smoothedPos.x * s,
+            euroPoint.y * (1.0 - s) + smoothedPos.y * s
         )
 
         return StrokeInputSample(

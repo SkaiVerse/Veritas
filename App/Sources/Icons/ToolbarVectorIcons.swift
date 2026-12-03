@@ -21,7 +21,7 @@ public enum ToolbarVectorIcon: View {
     public var body: some View {
         switch self {
         case .pen:
-            Image(systemName: "applepencil.tip")
+            Image(systemName: "pencil.tip")
                 .font(.system(size: 17, weight: .medium))
         case .pencil:
             Image(systemName: "pencil")

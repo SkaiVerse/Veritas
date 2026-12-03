@@ -17,7 +17,12 @@ final class InkPhysicsTests: XCTestCase {
             )
             let out = filter.filter(sample: sample, stabilizationStrength: 0.5)
             XCTAssertGreaterThan(out.position.x, lastX)
-            XCTAssertLessThan(abs(out.position.y - 50.0), 0.55)
+            if step >= 1 {
+                XCTAssertLessThan(abs(out.position.y - 50.0), 0.55)
+            }
+            if step >= 5 {
+                XCTAssertLessThan(abs(out.position.y - 50.0), 0.40)
+            }
             lastX = out.position.x
             t += 1.0 / 240.0
         }

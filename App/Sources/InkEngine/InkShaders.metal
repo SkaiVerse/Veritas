@@ -128,6 +128,6 @@ fragment float4 compositeLayerFragment(
     constant float& opacity [[buffer(0)]]
 ) {
     constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);
-    float4 sample = layerTexture.sample(s, in.uv);
-    return sample * opacity;
+    float4 texel = layerTexture.sample(s, in.uv);
+    return texel * opacity;
 }
