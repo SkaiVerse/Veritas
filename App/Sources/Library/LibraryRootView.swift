@@ -1049,17 +1049,18 @@ public struct LibraryRootView: View {
 
             do {
                 if ext == "ntb" || ext == "note" {
-                    var output = try importer.importArchive(from: url)
-                    output.document.subjectId = targetSubject
-                    let assetDir = store.assetDirectory(for: output.document.id)
+                    let output = try importer.importArchive(from: url)
+                    var doc = output.document
+                    doc.subjectId = targetSubject
+                    let assetDir = store.assetDirectory(for: doc.id)
                     try FileManager.default.createDirectory(at: assetDir, withIntermediateDirectories: true)
                     for (name, data) in output.extractedAssets {
                         try? data.write(to: assetDir.appendingPathComponent(name))
                     }
-                    try store.saveDocument(output.document)
-                    manifest.summaries.insert(NoteCardSummary(from: output.document), at: 0)
-                    ocrIndexer.indexEntireDocument(output.document)
-                    AppLogManager.shared.log(.info, category: "IMPORT", "Imported \(url.lastPathComponent): \(output.document.strokes.count) strokes, \(output.report.warnings.count) warnings")
+                    try store.saveDocument(doc)
+                    manifest.summaries.insert(NoteCardSummary(from: doc), at: 0)
+                    ocrIndexer.indexEntireDocument(doc)
+                    AppLogManager.shared.log(.info, category: "IMPORT", "Imported \(url.lastPathComponent): \(doc.strokes.count) strokes, \(output.report.warnings.count) warnings")
                 } else if ext == "pdf" {
                     var doc = VeritasDocument(
                         title: url.deletingPathExtension().lastPathComponent,

@@ -70,6 +70,7 @@ public struct ColorRGBA: Codable, Hashable, Sendable {
 
     public static let black = ColorRGBA(r: 0, g: 0, b: 0, a: 1)
     public static let white = ColorRGBA(r: 1, g: 1, b: 1, a: 1)
+    public static let clear = ColorRGBA(r: 0, g: 0, b: 0, a: 0)
     public static let notabilityBlue = ColorRGBA(hex: "#006FFF")
     public static let notabilityRed = ColorRGBA(hex: "#F05F50")
     public static let notabilityGreen = ColorRGBA(hex: "#5FB945")

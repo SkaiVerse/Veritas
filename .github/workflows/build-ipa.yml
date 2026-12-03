@@ -34,7 +34,7 @@ jobs:
           {
             echo ""
             echo "=== STEP: swift test ==="
-            swift test --package-path Packages/VeritasKit --enable-test-discovery
+            swift test --package-path Packages/VeritasKit
           } 2>&1 | tee -a build/build.log
 
       - name: Install XcodeGen & Generate Xcode Project
