@@ -79,8 +79,10 @@ public final class FilesFolderBackupManager: ObservableObject {
 
             lastBackupDate = Date()
             statusMessage = "Backed up \(copiedCount) notes to \(url.lastPathComponent)"
+            AppLogManager.shared.log(.info, category: "BACKUP", "Backed up \(copiedCount) notes to \(url.lastPathComponent)")
         } catch {
             statusMessage = "Backup error: \(error.localizedDescription)"
+            AppLogManager.shared.log(.error, category: "BACKUP", "Backup error: \(error.localizedDescription)")
         }
     }
 

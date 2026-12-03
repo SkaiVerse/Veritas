@@ -16,58 +16,92 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Show Xcode & Swift Versions
+      - name: Initialize Build Log & Environment
         run: |
-          xcodebuild -version
-          swift --version
+          mkdir -p build
+          {
+            echo "=== Veritas GitHub Actions Build Log ==="
+            echo "Started (UTC): $(date -u)"
+            uname -a
+            xcodebuild -version
+            swift --version
+            ls -la
+          } 2>&1 | tee build/build.log
 
       - name: Run VeritasKit Unit Tests (Parser, Ink Physics, FTS5 Search)
         run: |
-          swift test --package-path Packages/VeritasKit --enable-test-discovery
+          set -o pipefail
+          {
+            echo ""
+            echo "=== STEP: swift test ==="
+            swift test --package-path Packages/VeritasKit --enable-test-discovery
+          } 2>&1 | tee -a build/build.log
 
-      - name: Install XcodeGen
+      - name: Install XcodeGen & Generate Xcode Project
         run: |
-          if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
-          fi
-          xcodegen --version
-
-      - name: Generate Xcode Project
-        run: xcodegen generate
+          set -o pipefail
+          {
+            echo ""
+            echo "=== STEP: xcodegen ==="
+            if ! command -v xcodegen >/dev/null 2>&1; then
+              brew install xcodegen
+            fi
+            xcodegen --version
+            xcodegen generate
+          } 2>&1 | tee -a build/build.log
 
       - name: Build Unsigned iPadOS .app
         run: |
-          xcodebuild \
-            -project Veritas.xcodeproj \
-            -scheme Veritas \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath build/DerivedData \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            EXPANDED_CODE_SIGN_IDENTITY="" \
-            ENABLE_BITCODE=NO \
-            build
+          set -o pipefail
+          {
+            echo ""
+            echo "=== STEP: xcodebuild ==="
+            xcodebuild \
+              -project Veritas.xcodeproj \
+              -scheme Veritas \
+              -configuration Release \
+              -sdk iphoneos \
+              -destination 'generic/platform=iOS' \
+              -derivedDataPath build/DerivedData \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY="" \
+              EXPANDED_CODE_SIGN_IDENTITY="" \
+              ENABLE_BITCODE=NO \
+              build
+          } 2>&1 | tee -a build/build.log
 
       - name: Package Unsigned .ipa for Sideloadly
         run: |
-          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/Veritas.app"
-          if [ ! -d "$APP_PATH" ]; then
-            echo "Error: Veritas.app not found at $APP_PATH"
-            exit 1
-          fi
-          rm -rf build/ipa-staging
-          mkdir -p build/ipa-staging/Payload
-          cp -R "$APP_PATH" build/ipa-staging/Payload/
-          # Remove any stale code signature directory if present so Sideloadly signs cleanly
-          rm -rf build/ipa-staging/Payload/Veritas.app/_CodeSignature
-          cd build/ipa-staging
-          zip -r -y "../Veritas-unsigned.ipa" Payload
-          ls -lh "../Veritas-unsigned.ipa"
+          set -o pipefail
+          {
+            echo ""
+            echo "=== STEP: Package IPA ==="
+            APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/Veritas.app"
+            if [ ! -d "$APP_PATH" ]; then
+              echo "Error: Veritas.app not found at $APP_PATH"
+              exit 1
+            fi
+            rm -rf build/ipa-staging
+            mkdir -p build/ipa-staging/Payload
+            cp -R "$APP_PATH" build/ipa-staging/Payload/
+            # Remove any stale code signature directory if present so Sideloadly signs cleanly
+            rm -rf build/ipa-staging/Payload/Veritas.app/_CodeSignature
+            cd build/ipa-staging
+            zip -r -y "../Veritas-unsigned.ipa" Payload
+            ls -lh "../Veritas-unsigned.ipa"
+          } 2>&1 | tee -a build/build.log
+
+      - name: Upload Build Log Artifact (Always)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Veritas-build-log
+          path: build/build.log
+          if-no-files-found: warn
 
       - name: Upload Unsigned .ipa Artifact
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: Veritas-unsigned-ipa

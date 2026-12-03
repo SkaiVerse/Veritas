@@ -6,36 +6,70 @@ workflows:
     environment:
       xcode: latest
     scripts:
+      - name: Initialize Build Log
+        script: |
+          mkdir -p build
+          {
+            echo "=== Veritas Codemagic Build Log ==="
+            echo "Started (UTC): $(date -u)"
+            uname -a
+            xcodebuild -version
+            swift --version
+            ls -la
+          } 2>&1 | tee build/build.log
       - name: Run VeritasKit Unit Tests
         script: |
-          swift test --package-path Packages/VeritasKit
+          set -o pipefail
+          {
+            echo ""
+            echo "=== STEP: swift test ==="
+            swift test --package-path Packages/VeritasKit
+          } 2>&1 | tee -a build/build.log
       - name: Install XcodeGen & Generate Project
         script: |
-          if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
-          fi
-          xcodegen generate
+          set -o pipefail
+          {
+            echo ""
+            echo "=== STEP: xcodegen ==="
+            if ! command -v xcodegen >/dev/null 2>&1; then
+              brew install xcodegen
+            fi
+            xcodegen --version
+            xcodegen generate
+          } 2>&1 | tee -a build/build.log
       - name: Build Unsigned iPadOS App
         script: |
-          xcodebuild \
-            -project Veritas.xcodeproj \
-            -scheme Veritas \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath build/DerivedData \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            EXPANDED_CODE_SIGN_IDENTITY="" \
-            ENABLE_BITCODE=NO \
-            build
+          set -o pipefail
+          {
+            echo ""
+            echo "=== STEP: xcodebuild ==="
+            xcodebuild \
+              -project Veritas.xcodeproj \
+              -scheme Veritas \
+              -configuration Release \
+              -sdk iphoneos \
+              -destination 'generic/platform=iOS' \
+              -derivedDataPath build/DerivedData \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY="" \
+              EXPANDED_CODE_SIGN_IDENTITY="" \
+              ENABLE_BITCODE=NO \
+              build
+          } 2>&1 | tee -a build/build.log
       - name: Package Unsigned IPA
         script: |
-          mkdir -p build/ipa-staging/Payload
-          cp -R build/DerivedData/Build/Products/Release-iphoneos/Veritas.app build/ipa-staging/Payload/
-          rm -rf build/ipa-staging/Payload/Veritas.app/_CodeSignature
-          cd build/ipa-staging
-          zip -r -y ../Veritas-unsigned.ipa Payload
+          set -o pipefail
+          {
+            echo ""
+            echo "=== STEP: Package IPA ==="
+            mkdir -p build/ipa-staging/Payload
+            cp -R build/DerivedData/Build/Products/Release-iphoneos/Veritas.app build/ipa-staging/Payload/
+            rm -rf build/ipa-staging/Payload/Veritas.app/_CodeSignature
+            cd build/ipa-staging
+            zip -r -y ../Veritas-unsigned.ipa Payload
+            ls -lh ../Veritas-unsigned.ipa
+          } 2>&1 | tee -a build/build.log
     artifacts:
       - build/Veritas-unsigned.ipa
+      - build/build.log

@@ -1059,6 +1059,7 @@ public struct LibraryRootView: View {
                     try store.saveDocument(output.document)
                     manifest.summaries.insert(NoteCardSummary(from: output.document), at: 0)
                     ocrIndexer.indexEntireDocument(output.document)
+                    AppLogManager.shared.log(.info, category: "IMPORT", "Imported \(url.lastPathComponent): \(output.document.strokes.count) strokes, \(output.report.warnings.count) warnings")
                 } else if ext == "pdf" {
                     var doc = VeritasDocument(
                         title: url.deletingPathExtension().lastPathComponent,
@@ -1082,6 +1083,7 @@ public struct LibraryRootView: View {
                 }
             } catch {
                 importErrorAlertMessage = "Failed to import \(url.lastPathComponent): \(error.localizedDescription)"
+                AppLogManager.shared.log(.error, category: "IMPORT", "Import failed for \(url.lastPathComponent): \(error.localizedDescription)")
             }
         }
         persistManifest()

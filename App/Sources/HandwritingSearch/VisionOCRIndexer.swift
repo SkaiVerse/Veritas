@@ -16,7 +16,12 @@ public final class VisionOCRIndexer {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory())
         let dbURL = appSupport.appendingPathComponent("VeritasLibrary/search_fts5.sqlite3")
-        self.ftsIndex = try? SQLiteFTS5Index(databaseURL: dbURL)
+        do {
+            self.ftsIndex = try SQLiteFTS5Index(databaseURL: dbURL)
+        } catch {
+            self.ftsIndex = nil
+            AppLogManager.shared.log(.error, category: "OCR", "Failed opening SQLite FTS5 index: \(error.localizedDescription)")
+        }
     }
 
     public func scheduleIncrementalIndex(document: VeritasDocument, pageIndex: Int, delay: TimeInterval = 1.4) {

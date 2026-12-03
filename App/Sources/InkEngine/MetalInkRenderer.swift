@@ -81,12 +81,14 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
               let inkFrag = library.makeFunction(name: "inkFragmentShader"),
               let quadVert = library.makeFunction(name: "fullscreenQuadVertex"),
               let compFrag = library.makeFunction(name: "compositeLayerFragment") else {
+            AppLogManager.shared.log(.error, category: "METAL", "Failed initializing Metal device, command queue, or default shader library.")
             return nil
         }
 
         self.device = dev
         self.commandQueue = queue
         mtkView.colorPixelFormat = .bgra8Unorm
+        AppLogManager.shared.log(.info, category: "METAL", "Metal renderer ready on GPU: \(dev.name)")
 
         // 1. Standard premultiplied alpha pipeline for crisp ink / pencil / predicted overlay
         let inkDesc = MTLRenderPipelineDescriptor()
@@ -132,6 +134,7 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
             self.highlighterOffscreenPipeline = try dev.makeRenderPipelineState(descriptor: hiDesc)
             self.compositePipeline = try dev.makeRenderPipelineState(descriptor: compDesc)
         } catch {
+            AppLogManager.shared.log(.error, category: "METAL", "Failed compiling Metal render pipelines: \(error.localizedDescription)")
             return nil
         }
 

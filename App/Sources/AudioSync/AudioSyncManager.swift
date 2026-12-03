@@ -65,6 +65,7 @@ public final class AudioSyncManager: NSObject, ObservableObject, AVAudioRecorder
             startTimer()
         } catch {
             lastError = error.localizedDescription
+            AppLogManager.shared.log(.error, category: "AUDIO", "Recording failed: \(error.localizedDescription)")
         }
     }
 
@@ -127,6 +128,7 @@ public final class AudioSyncManager: NSObject, ObservableObject, AVAudioRecorder
             startTimer()
         } catch {
             lastError = error.localizedDescription
+            AppLogManager.shared.log(.error, category: "AUDIO", "Playback failed for \(url.lastPathComponent): \(error.localizedDescription)")
         }
     }
 

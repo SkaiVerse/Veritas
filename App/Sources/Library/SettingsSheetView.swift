@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import DocumentModel
 
 public enum SettingsSection: String, CaseIterable, Identifiable {
@@ -6,6 +7,7 @@ public enum SettingsSection: String, CaseIterable, Identifiable {
     case appearance = "Appearance"
     case noteEditor = "Note Editor"
     case about = "About"
+    case appLogs = "App Logs & Crash Info"
     case recentlyDeleted = "Recently Deleted"
 
     public var id: String { rawValue }
@@ -16,6 +18,7 @@ public enum SettingsSection: String, CaseIterable, Identifiable {
         case .appearance: return "paintbrush"
         case .noteEditor: return "square.and.pencil"
         case .about: return "info.circle"
+        case .appLogs: return "doc.text.magnifyingglass"
         case .recentlyDeleted: return "trash"
         }
     }
@@ -36,6 +39,9 @@ public struct SettingsSheetView: View {
     @State private var selectedSection: SettingsSection = .appearance
     @State private var showFolderPicker = false
     @State private var selectedTrashIDs: Set<UUID> = []
+    @State private var logPreviewText: String = AppLogManager.shared.recentLogText()
+    @State private var exportedLogURL: URL?
+    @State private var copiedLogsBanner = false
     @Environment(\.dismiss) private var dismiss
 
     public init(
@@ -64,21 +70,34 @@ public struct SettingsSheetView: View {
 
     public var body: some View {
         NavigationSplitView {
-            List(SettingsSection.allCases, selection: $selectedSection) { section in
-                HStack(spacing: 10) {
-                    Image(systemName: section.iconName)
-                        .foregroundStyle(section == .recentlyDeleted ? .red : palette.accentBlue)
-                        .frame(width: 22)
-                    Text(section.rawValue)
-                        .foregroundStyle(palette.primaryText)
-                    Spacer()
-                    if section == .recentlyDeleted && !deletedSummaries.isEmpty {
-                        Text("\(deletedSummaries.count)")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(palette.secondaryText)
+            List {
+                ForEach(SettingsSection.allCases) { section in
+                    Button {
+                        selectedSection = section
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: section.iconName)
+                                .foregroundStyle(section == .recentlyDeleted ? .red : palette.accentBlue)
+                                .frame(width: 22)
+                            Text(section.rawValue)
+                                .foregroundStyle(palette.primaryText)
+                            Spacer()
+                            if section == .recentlyDeleted && !deletedSummaries.isEmpty {
+                                Text("\(deletedSummaries.count)")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette.secondaryText)
+                            } else if section == .appLogs && AppLogManager.shared.hasPreviousCrashReport {
+                                Text("Crash")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(.red, in: Capsule())
+                            }
+                        }
                     }
+                    .listRowBackground(selectedSection == section ? palette.sidebarSelectedRow : Color.clear)
                 }
-                .tag(section)
             }
             .navigationTitle("Settings")
             .toolbar {
@@ -99,6 +118,14 @@ public struct SettingsSheetView: View {
                 backupManager.savePickedFolderBookmark(url: pickedURL)
             }
         }
+        .sheet(item: Binding(
+            get: { exportedLogURL.map { ExportedLogItem(url: $0) } },
+            set: { item in
+                if item == nil { exportedLogURL = nil }
+            }
+        )) { item in
+            SettingsLogShareSheet(activityItems: [item.url])
+        }
         .onChange(of: manifest.settings) { _, _ in
             onSaveManifest()
         }
@@ -115,6 +142,8 @@ public struct SettingsSheetView: View {
             noteEditorPane
         case .about:
             aboutPane
+        case .appLogs:
+            appLogsPane
         case .recentlyDeleted:
             recentlyDeletedPane
         }
@@ -296,6 +325,92 @@ public struct SettingsSheetView: View {
         }
     }
 
+    // MARK: - App Logs & Crash Diagnostics
+
+    private var appLogsPane: some View {
+        VStack(spacing: 12) {
+            if AppLogManager.shared.hasPreviousCrashReport {
+                HStack(spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.red)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Previous Session Crash Captured")
+                            .font(.subheadline.weight(.semibold))
+                        Text("Tap Share Log File below to save or send the crash report.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+                .padding(12)
+                .background(Color.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+            }
+
+            HStack(spacing: 10) {
+                Button {
+                    if let url = AppLogManager.shared.exportCombinedReportFile() {
+                        exportedLogURL = url
+                    }
+                } label: {
+                    Label("Share Log File", systemImage: "square.and.arrow.up")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+
+                Button {
+                    if let url = AppLogManager.shared.exportCombinedReportFile(),
+                       let text = try? String(contentsOf: url, encoding: .utf8) {
+                        UIPasteboard.general.string = text
+                    } else {
+                        UIPasteboard.general.string = logPreviewText
+                    }
+                    copiedLogsBanner = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+                        copiedLogsBanner = false
+                    }
+                } label: {
+                    Label(copiedLogsBanner ? "Copied!" : "Copy All", systemImage: copiedLogsBanner ? "checkmark" : "doc.on.doc")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Button {
+                    logPreviewText = AppLogManager.shared.recentLogText()
+                } label: {
+                    Label("Refresh", systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Spacer()
+
+                Button("Clear", role: .destructive) {
+                    AppLogManager.shared.clearLogs()
+                    logPreviewText = AppLogManager.shared.recentLogText()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, AppLogManager.shared.hasPreviousCrashReport ? 0 : 12)
+
+            ScrollView {
+                Text(logPreviewText)
+                    .font(.system(size: 11, design: .monospaced))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .textSelection(.enabled)
+            }
+            .background(Color(UIColor.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .padding([.horizontal, .bottom], 16)
+        }
+        .onAppear {
+            logPreviewText = AppLogManager.shared.recentLogText()
+        }
+    }
+
     // MARK: - Recently Deleted (30-Day Recovery Matching IMG_0246)
 
     private var recentlyDeletedPane: some View {
@@ -339,7 +454,7 @@ public struct SettingsSheetView: View {
                 .padding(.vertical, 10)
                 .background(.bar)
 
-                List(deletedSummaries, selection: $selectedTrashIDs) { card in
+                List(deletedSummaries) { card in
                     HStack {
                         Button {
                             if selectedTrashIDs.contains(card.id) {
@@ -365,8 +480,31 @@ public struct SettingsSheetView: View {
                         }
                         Spacer()
                     }
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if selectedTrashIDs.contains(card.id) {
+                            selectedTrashIDs.remove(card.id)
+                        } else {
+                            selectedTrashIDs.insert(card.id)
+                        }
+                    }
                 }
             }
         }
     }
+}
+
+private struct ExportedLogItem: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+private struct SettingsLogShareSheet: UIViewControllerRepresentable {
+    let activityItems: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }

@@ -21,6 +21,7 @@ public struct VeritasApp: App {
     private static let presetDefaultsKey = "com.veritas.inkCalibrationPreset.v1"
 
     public init() {
+        AppLogManager.shared.installCrashHandlersAndLogLaunch()
         let store = VeritasLibraryStore()
         self.store = store
         self.ocrIndexer = VisionOCRIndexer()
@@ -181,7 +182,7 @@ public struct VeritasApp: App {
                 activeDocument = doc
             }
         } catch {
-            // Silently ignore malformed external payloads on launch
+            AppLogManager.shared.log(.error, category: "IMPORT", "Failed opening external file \(url.lastPathComponent): \(error.localizedDescription)")
         }
     }
 }

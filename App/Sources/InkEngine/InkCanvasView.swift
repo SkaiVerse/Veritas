@@ -24,6 +24,7 @@ public enum EraserMode: String, CaseIterable {
     case partial
 }
 
+@MainActor
 public protocol InkCanvasInteractionDelegate: AnyObject {
     func canvasDidCommitStroke(_ stroke: InkStroke)
     func canvasDidRequestHoldShapeSnap(for stroke: InkStroke)
