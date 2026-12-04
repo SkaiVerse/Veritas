@@ -54,8 +54,23 @@ public enum ToolbarVectorIcon: View {
             Image(systemName: "wand.and.rays")
                 .font(.system(size: 16, weight: .medium))
         case .tape:
-            Image(systemName: "bandage")
-                .font(.system(size: 16, weight: .medium))
+            // Angled active-recall masking tape strip with subtle hatch lines (matching Notability 16.15 toolbar)
+            ZStack {
+                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                    .stroke(style: StrokeStyle(lineWidth: 1.5))
+                    .frame(width: 18, height: 8)
+                Rectangle()
+                    .frame(width: 1.4, height: 7.5)
+                    .offset(x: -4)
+                Rectangle()
+                    .frame(width: 1.4, height: 7.5)
+                    .offset(x: 0)
+                Rectangle()
+                    .frame(width: 1.4, height: 7.5)
+                    .offset(x: 4)
+            }
+            .rotationEffect(.degrees(-28))
+            .frame(width: 22, height: 22)
         case .panHand:
             Image(systemName: "hand.raised")
                 .font(.system(size: 16, weight: .medium))

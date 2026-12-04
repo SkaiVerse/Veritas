@@ -58,11 +58,11 @@ public struct ColorRGBA: Codable, Hashable, Sendable {
         if luminance > 0.92 {
             return ColorRGBA(r: 0.06, g: 0.06, b: 0.08, a: a)
         }
-        // Invert lightness slightly while preserving chromatic saturation
+        // Invert lightness slightly for achromatic grays while preserving chromatic saturation
         let maxC = max(r, max(g, b))
         let minC = min(r, min(g, b))
-        if maxC - minC < 0.06 {
-            let v = 1.0 - luminance
+        if maxC - minC < 0.12 {
+            let v = max(0.08, min(0.95, 1.0 - luminance))
             return ColorRGBA(r: v, g: v, b: v, a: a)
         }
         return self
@@ -339,6 +339,7 @@ public struct ShapeObject: Identifiable, Codable, Hashable, Sendable {
     public var strokeWidth: Double
     public var dashPattern: InkDashPattern
     public var pageIndex: Int
+    public var labelText: String?
 
     public init(
         id: UUID = UUID(),
@@ -349,7 +350,8 @@ public struct ShapeObject: Identifiable, Codable, Hashable, Sendable {
         fillColor: ColorRGBA? = nil,
         strokeWidth: Double = 3.1875,
         dashPattern: InkDashPattern = .solid,
-        pageIndex: Int = 0
+        pageIndex: Int = 0,
+        labelText: String? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -360,7 +362,16 @@ public struct ShapeObject: Identifiable, Codable, Hashable, Sendable {
         self.strokeWidth = strokeWidth
         self.dashPattern = dashPattern
         self.pageIndex = pageIndex
+        self.labelText = labelText
     }
+}
+
+public enum TapePatternStyle: String, Codable, CaseIterable, Sendable {
+    case solid
+    case diagonalStripes
+    case checkerboard
+    case dots
+    case crosshatch
 }
 
 public struct TapeStrip: Identifiable, Codable, Hashable, Sendable {
@@ -369,6 +380,7 @@ public struct TapeStrip: Identifiable, Codable, Hashable, Sendable {
     public var end: Vec2
     public var thickness: Double
     public var color: ColorRGBA
+    public var pattern: TapePatternStyle
     public var isRevealed: Bool
     public var pageIndex: Int
 
@@ -378,6 +390,7 @@ public struct TapeStrip: Identifiable, Codable, Hashable, Sendable {
         end: Vec2,
         thickness: Double = 28.0,
         color: ColorRGBA = ColorRGBA(hex: "#414754"),
+        pattern: TapePatternStyle = .diagonalStripes,
         isRevealed: Bool = false,
         pageIndex: Int = 0
     ) {
@@ -386,8 +399,25 @@ public struct TapeStrip: Identifiable, Codable, Hashable, Sendable {
         self.end = end
         self.thickness = thickness
         self.color = color
+        self.pattern = pattern
         self.isRevealed = isRevealed
         self.pageIndex = pageIndex
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, start, end, thickness, color, pattern, isRevealed, pageIndex
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        start = try c.decode(Vec2.self, forKey: .start)
+        end = try c.decode(Vec2.self, forKey: .end)
+        thickness = try c.decode(Double.self, forKey: .thickness)
+        color = try c.decode(ColorRGBA.self, forKey: .color)
+        pattern = try c.decodeIfPresent(TapePatternStyle.self, forKey: .pattern) ?? .diagonalStripes
+        isRevealed = try c.decode(Bool.self, forKey: .isRevealed)
+        pageIndex = try c.decode(Int.self, forKey: .pageIndex)
     }
 }
 
@@ -704,6 +734,7 @@ public enum VeritasThemeID: String, Codable, CaseIterable, Sendable {
 
 public enum ToolbarDockEdge: String, Codable, CaseIterable, Sendable {
     case top
+    case bottom
     case left
     case right
 }

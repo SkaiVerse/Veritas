@@ -45,4 +45,4 @@ Inside any note in Veritas, tap the **`...`** top-right menu (or open the second
 ---
 
 ## App Logs & Crash Diagnostics
-If an issue or unexpected crash happens on your iPad, open **Settings -> App Logs & Crash Info** inside Veritas and tap **Share Log File** (or **Copy All**) to export `Veritas-AppLog-*.txt` with any captured crash trace, OS/hardware info, and runtime breadcrumbs.
+Veritas continuously records non-intrusive runtime breadcrumbs and fatal crash traces straight inside your iPad's **Files** app folder at **`On My iPad -> Veritas -> Logs -> Veritas-AppLog.txt`** (plus `Veritas-Crash-Last.txt` / `Veritas-Crash-History.txt`), so you can share it just like any document even if the app cannot finish launching. You can also open **Settings -> App Logs & Crash Info** inside Veritas and tap **Share Log File** (or **Copy All**).

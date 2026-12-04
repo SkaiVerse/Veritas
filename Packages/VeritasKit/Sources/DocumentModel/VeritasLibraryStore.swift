@@ -1,7 +1,7 @@
 import Foundation
 
 /// Local-first offline document and library store backed by Application Support files.
-public final class VeritasLibraryStore {
+public final class VeritasLibraryStore: @unchecked Sendable {
     public struct LibraryManifest: Codable, Sendable {
         public var dividers: [LibraryDivider]
         public var subjects: [LibrarySubject]

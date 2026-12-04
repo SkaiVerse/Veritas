@@ -11,7 +11,8 @@ public struct VeritasApp: App {
 
     @State private var manifest: VeritasLibraryStore.LibraryManifest
     @State private var calibrationPreset: InkCalibrationPreset
-    @State private var activeDocument: VeritasDocument?
+    @State private var editorDocument: VeritasDocument = VeritasDocument()
+    @State private var isEditingNote: Bool = false
     @State private var pendingSearchJump: (pageIndex: Int, normRect: RectD)?
     @State private var showEditorSettingsSheet = false
 
@@ -38,15 +39,9 @@ public struct VeritasApp: App {
     public var body: some Scene {
         WindowGroup {
             ZStack {
-                if activeDocument != nil {
+                if isEditingNote {
                     NoteEditorView(
-                        document: Binding(
-                            get: { activeDocument ?? VeritasDocument() },
-                            set: { updated in
-                                activeDocument = updated
-                                syncSummary(for: updated)
-                            }
-                        ),
+                        document: $editorDocument,
                         settings: $manifest.settings,
                         calibrationPreset: $calibrationPreset,
                         store: store,
@@ -56,12 +51,10 @@ public struct VeritasApp: App {
                         onSaveDocument: { updated in
                             saveUpdatedDocument(updated)
                         },
-                        onDismiss: {
-                            if let doc = activeDocument {
-                                saveUpdatedDocument(doc)
-                            }
+                        onDismissWithDocument: { finalDoc in
+                            saveUpdatedDocument(finalDoc)
                             withAnimation(.easeInOut(duration: 0.2)) {
-                                activeDocument = nil
+                                isEditingNote = false
                                 pendingSearchJump = nil
                             }
                         },
@@ -79,7 +72,17 @@ public struct VeritasApp: App {
                         ocrIndexer: ocrIndexer,
                         audioManager: audioManager,
                         backupManager: backupManager,
-                        activeDocument: $activeDocument,
+                        activeDocument: Binding(
+                            get: { isEditingNote ? editorDocument : nil },
+                            set: { newDoc in
+                                if let newDoc {
+                                    editorDocument = newDoc
+                                    isEditingNote = true
+                                } else {
+                                    isEditingNote = false
+                                }
+                            }
+                        ),
                         pendingSearchJump: $pendingSearchJump
                     )
                     .transition(.opacity)
@@ -117,6 +120,7 @@ public struct VeritasApp: App {
 
     private func saveUpdatedDocument(_ doc: VeritasDocument) {
         try? store.saveDocument(doc)
+        try? FileManager.default.removeItem(at: store.thumbnailURL(for: doc.id))
         syncSummary(for: doc)
         try? store.saveManifest(manifest)
     }
@@ -150,13 +154,16 @@ public struct VeritasApp: App {
                 saveUpdatedDocument(out.document)
                 ocrIndexer.indexEntireDocument(out.document)
                 pendingSearchJump = nil
-                activeDocument = out.document
+                editorDocument = out.document
+                isEditingNote = true
+                AppLogManager.shared.log(.info, category: "IMPORT", "Opened external archive \(url.lastPathComponent): \(out.document.strokes.count) strokes")
             } else if ext == "pdf" {
                 var doc = VeritasDocument(
                     title: url.deletingPathExtension().lastPathComponent,
                     layoutMode: .seamless,
                     paperSize: .letter,
                     paperPattern: .blank,
+                    paperColor: .white,
                     pages: []
                 )
                 try PDFAndExportManager.appendPDFPages(
@@ -168,7 +175,9 @@ public struct VeritasApp: App {
                 saveUpdatedDocument(doc)
                 ocrIndexer.indexEntireDocument(doc)
                 pendingSearchJump = nil
-                activeDocument = doc
+                editorDocument = doc
+                isEditingNote = true
+                AppLogManager.shared.log(.info, category: "PDF", "Opened external PDF \(url.lastPathComponent): \(doc.pages.count) pages")
             } else if ext == "veritas" || ext == "json" {
                 let data = try Data(contentsOf: url)
                 let dec = JSONDecoder()
@@ -179,7 +188,8 @@ public struct VeritasApp: App {
                 saveUpdatedDocument(doc)
                 ocrIndexer.indexEntireDocument(doc)
                 pendingSearchJump = nil
-                activeDocument = doc
+                editorDocument = doc
+                isEditingNote = true
             }
         } catch {
             AppLogManager.shared.log(.error, category: "IMPORT", "Failed opening external file \(url.lastPathComponent): \(error.localizedDescription)")

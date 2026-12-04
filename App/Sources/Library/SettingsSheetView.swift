@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 import DocumentModel
 
 public enum SettingsSection: String, CaseIterable, Identifiable {
@@ -100,6 +101,8 @@ public struct SettingsSheetView: View {
                 }
             }
             .navigationTitle("Settings")
+            .scrollContentBackground(.hidden)
+            .background(palette.sidebarBackground)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Done") {
@@ -112,10 +115,23 @@ public struct SettingsSheetView: View {
             detailContent
                 .navigationTitle(selectedSection.rawValue)
                 .navigationBarTitleDisplayMode(.inline)
+                .scrollContentBackground(.hidden)
+                .background(palette.libraryBackground)
         }
-        .sheet(isPresented: $showFolderPicker) {
-            FolderPickerView { pickedURL in
-                backupManager.savePickedFolderBookmark(url: pickedURL)
+        .preferredColorScheme(palette.isDark ? .dark : .light)
+        .tint(palette.accentBlue)
+        .fileImporter(
+            isPresented: $showFolderPicker,
+            allowedContentTypes: [.folder],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                if let url = urls.first {
+                    backupManager.savePickedFolderBookmark(url: url)
+                }
+            case .failure(let err):
+                AppLogManager.shared.log(.error, category: "BACKUP", "Folder picker failed: \(err.localizedDescription)")
             }
         }
         .sheet(item: Binding(
@@ -287,6 +303,7 @@ public struct SettingsSheetView: View {
 
                 Picker("Toolbar dock position", selection: $manifest.settings.toolbarDock) {
                     Text("Top Center").tag(ToolbarDockEdge.top)
+                    Text("Bottom Center").tag(ToolbarDockEdge.bottom)
                     Text("Left Edge").tag(ToolbarDockEdge.left)
                     Text("Right Edge").tag(ToolbarDockEdge.right)
                 }
@@ -308,9 +325,11 @@ public struct SettingsSheetView: View {
     // MARK: - About
 
     private var aboutPane: some View {
-        Form {
+        let shortVer = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.1.0"
+        let buildVer = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
+        return Form {
             Section("Veritas Note-Taking Engine") {
-                LabeledContent("Version", value: "1.0.0 (Offline Local-First)")
+                LabeledContent("Version", value: "V\(shortVer) (Build \(buildVer), Offline Local-First)")
                 LabeledContent("Ink Pipeline", value: "Custom UIKit 240Hz + Metal Vector")
                 LabeledContent("Handwriting Search", value: "On-Device Vision OCR + SQLite FTS5")
                 LabeledContent("Archive Formats", value: ".veritas, .ntb, .note, .pdf")
@@ -395,6 +414,12 @@ public struct SettingsSheetView: View {
             }
             .padding(.horizontal, 16)
             .padding(.top, AppLogManager.shared.hasPreviousCrashReport ? 0 : 12)
+
+            Text("Also saved inside iPadOS Files app: On My iPad > Veritas > Logs > Veritas-AppLog.txt")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
 
             ScrollView {
                 Text(logPreviewText)

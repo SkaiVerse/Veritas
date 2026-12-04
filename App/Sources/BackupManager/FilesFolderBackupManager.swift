@@ -24,15 +24,17 @@ public final class FilesFolderBackupManager: ObservableObject {
         }
         do {
             let bookmark = try url.bookmarkData(
-                options: .minimalBookmark,
+                options: [],
                 includingResourceValuesForKeys: nil,
                 relativeTo: nil
             )
             UserDefaults.standard.set(bookmark, forKey: bookmarkKey)
             destinationName = url.lastPathComponent
             statusMessage = "Connected to \(url.lastPathComponent)"
+            AppLogManager.shared.log(.info, category: "BACKUP", "Connected backup folder: \(url.lastPathComponent)")
         } catch {
             statusMessage = "Failed to save folder access: \(error.localizedDescription)"
+            AppLogManager.shared.log(.error, category: "BACKUP", "Bookmark save failed: \(error.localizedDescription)")
         }
     }
 
@@ -119,18 +121,21 @@ public final class FilesFolderBackupManager: ObservableObject {
     private func resolveBookmarkedURL() -> URL? {
         guard let data = UserDefaults.standard.data(forKey: bookmarkKey) else { return nil }
         var stale = false
-        guard let url = try? URL(
-            resolvingBookmarkData: data,
-            options: [],
-            relativeTo: nil,
-            bookmarkDataIsStale: &stale
-        ) else {
+        do {
+            let url = try URL(
+                resolvingBookmarkData: data,
+                options: [],
+                relativeTo: nil,
+                bookmarkDataIsStale: &stale
+            )
+            if stale {
+                savePickedFolderBookmark(url: url)
+            }
+            return url
+        } catch {
+            AppLogManager.shared.log(.warning, category: "BACKUP", "Saved folder bookmark could not resolve: \(error.localizedDescription)")
             return nil
         }
-        if stale {
-            savePickedFolderBookmark(url: url)
-        }
-        return url
     }
 
     private func restoreSavedFolderDisplayName() {

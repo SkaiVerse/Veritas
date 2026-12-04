@@ -147,8 +147,8 @@ public final class NotabilityArchiveImporter {
                 }
                 do {
                     let elements = try PathElementDecoder.decodeElements(from: pathBytes)
-                    let segs = PathElementDecoder.toCubicSegments(elements: elements, origin: origin, strokeWidth: width)
-                    guard !segs.isEmpty else { continue }
+                    let subpathGroups = PathElementDecoder.toSubpathCubicSegmentGroups(elements: elements, origin: origin, strokeWidth: width)
+                    guard !subpathGroups.isEmpty else { continue }
 
                     let inferredTool: InkToolKind
                     if color.a < 0.92 || rawTool == 1 {
@@ -168,17 +168,19 @@ public final class NotabilityArchiveImporter {
                     else if rawStyle == 3 { dash = .dotted }
                     else { dash = .solid }
 
-                    let stroke = InkStroke(
-                        id: UUID(),
-                        tool: inferredTool,
-                        dashPattern: dash,
-                        color: color,
-                        baseWidth: width,
-                        pageIndex: 0,
-                        createdAtMs: opTimestamp,
-                        segments: segs
-                    )
-                    strokes.append(stroke)
+                    for segs in subpathGroups where !segs.isEmpty {
+                        let stroke = InkStroke(
+                            id: UUID(),
+                            tool: inferredTool,
+                            dashPattern: dash,
+                            color: color,
+                            baseWidth: width,
+                            pageIndex: 0,
+                            createdAtMs: opTimestamp,
+                            segments: segs
+                        )
+                        strokes.append(stroke)
+                    }
                 } catch {
                     warnings.append("Skipped malformed CreateInk path: \(error.localizedDescription)")
                 }

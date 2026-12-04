@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import PDFKit
 import UniformTypeIdentifiers
 import DocumentModel
 import InkEngineMath
@@ -63,6 +64,7 @@ public struct LibraryRootView: View {
 
     @State private var showUniversalImportPicker = false
     @State private var importErrorAlertMessage: String?
+    @State private var selectedTemplatePaperColor: PaperThemeColor = .white
 
     @Environment(\.colorScheme) private var systemColorScheme
 
@@ -413,12 +415,14 @@ public struct LibraryRootView: View {
                         .foregroundStyle(palette.secondaryText)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 12)
-            .padding(.vertical, 9)
+            .padding(.vertical, 10)
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(selected ? palette.sidebarSelectedRow : Color.clear)
             )
+            .contentShape(Rectangle())
             .padding(.horizontal, 10)
         }
         .buttonStyle(.plain)
@@ -451,12 +455,14 @@ public struct LibraryRootView: View {
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(palette.secondaryText)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .padding(.vertical, 9)
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(rowFill)
             )
+            .contentShape(Rectangle())
             .padding(.horizontal, 10)
         }
         .buttonStyle(.plain)
@@ -720,7 +726,7 @@ public struct LibraryRootView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - Templates Gallery
+    // MARK: - Templates Gallery (Procedural Live Paper Pattern Previews)
 
     private var templatesGallerySection: some View {
         let presets: [(String, PaperTemplatePattern, PaperSizePreset, CanvasLayoutMode)] = [
@@ -729,38 +735,93 @@ public struct LibraryRootView: View {
             ("Small Dots (Letter)", .dotsSmall, .letter, .seamless),
             ("College Ruled", .linesCollege, .letter, .seamless),
             ("Narrow Ruled", .linesNarrow, .letter, .seamless),
+            ("Wide Ruled", .linesWide, .letter, .seamless),
             ("Engineering Grid", .gridEngineering, .letter, .seamless),
-            ("Small Grid", .gridSmall, .a4, .seamless),
+            ("Small Grid (A4)", .gridSmall, .a4, .seamless),
             ("Cornell Study Notes", .cornell, .letter, .seamless),
             ("Blank Clean Paper", .blank, .letter, .seamless)
         ]
 
-        return LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: 16)], spacing: 16) {
-            ForEach(presets, id: \.0) { preset in
-                Button {
-                    createAndOpenNote(title: preset.0, layout: preset.3, size: preset.2, pattern: preset.1)
-                } label: {
-                    VStack(alignment: .leading, spacing: 8) {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(palette.isDark ? Color(rgba: palette.defaultPaperBackground) : .white)
-                            .frame(height: 118)
-                            .overlay(
-                                Image(systemName: preset.3 == .whiteboard ? "scribble.variable" : "doc.text")
-                                    .font(.title2)
-                                    .foregroundStyle(palette.accentBlue.opacity(0.85))
-                            )
-                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(palette.cardBorder, lineWidth: 1))
+        let paperIsDark = (selectedTemplatePaperColor == .dark)
+        let paperBg = Color(rgba: selectedTemplatePaperColor.lightColor)
 
-                        Text(preset.0)
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(palette.primaryText)
-                            .lineLimit(1)
+        return VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 12) {
+                Text("Paper Tone")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(palette.primaryText)
+                ForEach(PaperThemeColor.allCases, id: \.self) { tone in
+                    let isSelected = (selectedTemplatePaperColor == tone)
+                    Button {
+                        selectedTemplatePaperColor = tone
+                    } label: {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(Color(rgba: tone.lightColor))
+                                .frame(width: 18, height: 18)
+                                .overlay(Circle().stroke(palette.cardBorder, lineWidth: 1))
+                            Text(tone == .white ? "White" : (tone == .cream ? "Cream" : "Dark"))
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(palette.primaryText)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(isSelected ? palette.accentBlue.opacity(0.22) : palette.cardBackground))
+                        .overlay(Capsule().stroke(isSelected ? palette.accentBlue : palette.cardBorder, lineWidth: 1))
                     }
-                    .padding(10)
-                    .background(palette.cardBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(palette.cardBorder, lineWidth: 1))
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
+            }
+
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: 16)], spacing: 16) {
+                ForEach(presets, id: \.0) { preset in
+                    Button {
+                        createAndOpenNote(
+                            title: preset.0,
+                            layout: preset.3,
+                            size: preset.2,
+                            pattern: preset.1,
+                            paperColorOverride: selectedTemplatePaperColor
+                        )
+                    } label: {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ZStack(alignment: .topTrailing) {
+                                Canvas { ctx, size in
+                                    let r = CGRect(origin: .zero, size: size)
+                                    ctx.fill(Path(r), with: .color(paperBg))
+                                    PaperCanvasUnderlayView.drawThumbnailPattern(
+                                        in: &ctx,
+                                        rect: r,
+                                        pattern: preset.1,
+                                        isDark: paperIsDark
+                                    )
+                                }
+                                .frame(height: 118)
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(palette.cardBorder, lineWidth: 1))
+
+                                if preset.3 == .whiteboard {
+                                    Text("Infinite")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 3)
+                                        .background(palette.accentBlue.opacity(0.9), in: Capsule())
+                                        .padding(6)
+                                }
+                            }
+
+                            Text(preset.0)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(palette.primaryText)
+                                .lineLimit(1)
+                        }
+                        .padding(10)
+                        .background(palette.cardBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 14).stroke(palette.cardBorder, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                }
             }
         }
     }
@@ -802,8 +863,13 @@ public struct LibraryRootView: View {
                         .fill(palette.isDark ? Color(rgba: palette.defaultPaperBackground) : .white)
                         .frame(width: 44, height: 56)
                         .overlay(
-                            LiveStrokeThumbnailView(document: try? store.loadDocument(id: card.id), isDark: palette.isDark)
-                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                            CachedNoteThumbnailView(
+                                card: card,
+                                store: store,
+                                isDark: palette.isDark,
+                                contentMatchesTheme: manifest.settings.contentMatchesTheme
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
                         )
                         .overlay(RoundedRectangle(cornerRadius: 6).stroke(palette.cardBorder, lineWidth: 1))
 
@@ -827,7 +893,6 @@ public struct LibraryRootView: View {
                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(palette.cardBorder, lineWidth: 1))
                 .contentShape(Rectangle())
                 .onTapGesture { handleCardTap(card) }
-                .draggable(card.id.uuidString)
                 .contextMenu { noteContextMenu(card) }
             }
         }
@@ -835,14 +900,19 @@ public struct LibraryRootView: View {
 
     private func noteCardView(_ card: NoteCardSummary) -> some View {
         let isSelected = selectedNoteIDs.contains(card.id)
-        return VStack(alignment: .leading, spacing: 8) {
+        let cardContent = VStack(alignment: .leading, spacing: 8) {
             ZStack(alignment: .topTrailing) {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(palette.isDark ? Color(rgba: palette.defaultPaperBackground) : Color.white)
                     .frame(height: 145)
                     .overlay(
-                        LiveStrokeThumbnailView(document: try? store.loadDocument(id: card.id), isDark: palette.isDark)
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        CachedNoteThumbnailView(
+                            card: card,
+                            store: store,
+                            isDark: palette.isDark,
+                            contentMatchesTheme: manifest.settings.contentMatchesTheme
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -879,11 +949,18 @@ public struct LibraryRootView: View {
         }
         .padding(10)
         .background(palette.cardBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(palette.cardBorder, lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(isSelected ? palette.accentBlue : palette.cardBorder, lineWidth: isSelected ? 2 : 1))
         .contentShape(Rectangle())
         .onTapGesture { handleCardTap(card) }
-        .draggable(card.id.uuidString)
         .contextMenu { noteContextMenu(card) }
+
+        return Group {
+            if isSelectingNotes {
+                cardContent
+            } else {
+                cardContent.draggable(card.id.uuidString)
+            }
+        }
     }
 
     private func selectionIndicator(for id: UUID) -> some View {
@@ -1010,6 +1087,7 @@ public struct LibraryRootView: View {
         layout: CanvasLayoutMode = .seamless,
         size: PaperSizePreset = .letter,
         pattern: PaperTemplatePattern = .dotsMedium,
+        paperColorOverride: PaperThemeColor? = nil,
         startAudioRecording: Bool = false
     ) {
         let targetSubject: UUID? = {
@@ -1022,7 +1100,7 @@ public struct LibraryRootView: View {
             layoutMode: layout,
             paperSize: size,
             paperPattern: pattern,
-            paperColor: palette.isDark ? .dark : .white,
+            paperColor: paperColorOverride ?? (palette.isDark ? .dark : .white),
             narrowMargins: manifest.settings.narrowMargins
         )
         try? store.saveDocument(doc)
@@ -1068,6 +1146,7 @@ public struct LibraryRootView: View {
                         layoutMode: .seamless,
                         paperSize: .letter,
                         paperPattern: .blank,
+                        paperColor: .white,
                         pages: []
                     )
                     try PDFAndExportManager.appendPDFPages(
@@ -1081,6 +1160,7 @@ public struct LibraryRootView: View {
                     try store.saveDocument(doc)
                     manifest.summaries.insert(NoteCardSummary(from: doc), at: 0)
                     ocrIndexer.indexEntireDocument(doc)
+                    AppLogManager.shared.log(.info, category: "PDF", "Imported PDF \(url.lastPathComponent): \(doc.pages.count) pages")
                 }
             } catch {
                 importErrorAlertMessage = "Failed to import \(url.lastPathComponent): \(error.localizedDescription)"
@@ -1226,38 +1306,151 @@ public struct LibraryRootView: View {
     }
 }
 
-// MARK: - Live Vector Stroke Thumbnail Preview
+// MARK: - Asynchronous Cached Note Thumbnail Loader (Zero Main-Thread Lag)
 
-private struct LiveStrokeThumbnailView: View {
-    let document: VeritasDocument?
+private final class ThumbnailMemoryCache: @unchecked Sendable {
+    static let shared = ThumbnailMemoryCache()
+    private let cache = NSCache<NSString, UIImage>()
+
+    func image(for key: String) -> UIImage? {
+        cache.object(forKey: key as NSString)
+    }
+
+    func store(_ img: UIImage, for key: String) {
+        cache.setObject(img, forKey: key as NSString)
+    }
+}
+
+private struct CachedNoteThumbnailView: View {
+    let card: NoteCardSummary
+    let store: VeritasLibraryStore
     let isDark: Bool
+    let contentMatchesTheme: Bool
+
+    @State private var renderedImage: UIImage?
+
+    private var cacheKey: String {
+        "\(card.id.uuidString)_\(Int(card.modifiedAt.timeIntervalSince1970))_\(isDark)"
+    }
 
     var body: some View {
-        Canvas { ctx, size in
-            guard let doc = document else { return }
-            let previewStrokes = doc.strokes.filter { $0.pageIndex == 0 }.prefix(80)
-            guard !previewStrokes.isEmpty else { return }
+        Group {
+            if let img = renderedImage {
+                Image(uiImage: img)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+            } else {
+                ProgressView().controlSize(.mini)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .task(id: cacheKey) {
+            await loadOrRenderThumbnail()
+        }
+    }
 
-            let pageW = max(1.0, doc.pages.first?.width ?? 612.0)
-            let pageH = max(1.0, doc.pages.first?.height ?? 792.0)
-            let scale = min(size.width / pageW, size.height / pageH)
+    private func loadOrRenderThumbnail() async {
+        let key = cacheKey
+        if let mem = ThumbnailMemoryCache.shared.image(for: key) {
+            renderedImage = mem
+            return
+        }
 
-            for stroke in previewStrokes {
-                var path = Path()
-                for seg in stroke.segments {
-                    path.move(to: CGPoint(x: seg.p0.x * scale, y: seg.p0.y * scale))
-                    path.addCurve(
-                        to: CGPoint(x: seg.p1.x * scale, y: seg.p1.y * scale),
-                        control1: CGPoint(x: seg.cp1.x * scale, y: seg.cp1.y * scale),
-                        control2: CGPoint(x: seg.cp2.x * scale, y: seg.cp2.y * scale)
+        let thumbURL = store.thumbnailURL(for: card.id)
+        let img: UIImage? = await Task.detached(priority: .utility) {
+            // Fast path: check disk PNG if newer than card.modifiedAt
+            if let attrs = try? FileManager.default.attributesOfItem(atPath: thumbURL.path),
+               let modDate = attrs[.modificationDate] as? Date,
+               modDate >= card.modifiedAt,
+               let diskImg = UIImage(contentsOfFile: thumbURL.path) {
+                return diskImg
+            }
+            guard let doc = try? store.loadDocument(id: card.id) else { return nil }
+            let rendered = Self.renderThumbnailImage(doc: doc, store: store, isDark: isDark, contentMatchesTheme: contentMatchesTheme)
+            if let png = rendered.pngData() {
+                try? png.write(to: thumbURL, options: .atomic)
+            }
+            return rendered
+        }.value
+
+        if let img {
+            ThumbnailMemoryCache.shared.store(img, for: key)
+            renderedImage = img
+        }
+    }
+
+    private static func renderThumbnailImage(
+        doc: VeritasDocument,
+        store: VeritasLibraryStore,
+        isDark: Bool,
+        contentMatchesTheme: Bool
+    ) -> UIImage {
+        let size = CGSize(width: 280, height: 200)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 2.0
+        let renderer = UIGraphicsImageRenderer(size: size, format: format)
+
+        return renderer.image { ctx in
+            let cg = ctx.cgContext
+            let bgColor: UIColor = isDark ? UIColor(red: 0.06, green: 0.06, blue: 0.08, alpha: 1.0) : UIColor(rgba: doc.paperColor.lightColor)
+            bgColor.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+
+            // 1. If note has an imported PDF page 0, draw it crisply
+            if let page0 = doc.pages.first,
+               let pdfName = page0.pdfAssetFilename,
+               let pdfIdx = page0.pdfPageIndex,
+               let pdfDoc = PDFDocument(url: store.assetDirectory(for: doc.id).appendingPathComponent(pdfName)),
+               let pdfPage = pdfDoc.page(at: pdfIdx) {
+                let crop = pdfPage.bounds(for: .cropBox)
+                cg.saveGState()
+                UIColor.white.setFill()
+                cg.fill(CGRect(origin: .zero, size: size))
+                cg.translateBy(x: 0, y: size.height)
+                cg.scaleBy(x: size.width / max(crop.width, 1), y: -(size.height / max(crop.height, 1)))
+                cg.translateBy(x: -crop.minX, y: -crop.minY)
+                pdfPage.draw(with: .cropBox, to: cg)
+                cg.restoreGState()
+            }
+
+            // 2. Render first ~250 strokes fitted into thumbnail box cleanly (supports whiteboards & large coordinates!)
+            let pageStrokes = Array(doc.strokes.filter { $0.pageIndex == 0 }.prefix(250))
+            guard !pageStrokes.isEmpty else { return }
+
+            let originX: Double
+            let originY: Double
+            let scale: Double
+            if doc.layoutMode == .whiteboard, let first = pageStrokes.first {
+                var box = first.bounds
+                for s in pageStrokes.dropFirst() { box = box.union(s.bounds) }
+                originX = box.x - 16
+                originY = box.y - 16
+                let sx = Double(size.width) / max(box.width + 32, 60.0)
+                let sy = Double(size.height) / max(box.height + 32, 60.0)
+                scale = min(sx, sy)
+            } else {
+                originX = 0
+                originY = 0
+                let pageW = max(1.0, doc.pages.first?.width ?? 612.0)
+                let pageH = max(1.0, doc.pages.first?.height ?? 792.0)
+                scale = min(Double(size.width) / pageW, Double(size.height) / pageH)
+            }
+
+            cg.setLineCap(.round)
+            cg.setLineJoin(.round)
+            for s in pageStrokes {
+                let col = (isDark && contentMatchesTheme && s.tool != .highlighter) ? s.color.invertedForDarkPaper() : s.color
+                cg.setStrokeColor(UIColor(rgba: col).cgColor)
+                cg.setLineWidth(max(0.8, CGFloat(s.baseWidth * scale)))
+                for seg in s.segments {
+                    cg.move(to: CGPoint(x: (seg.p0.x - originX) * scale, y: (seg.p0.y - originY) * scale))
+                    cg.addCurve(
+                        to: CGPoint(x: (seg.p1.x - originX) * scale, y: (seg.p1.y - originY) * scale),
+                        control1: CGPoint(x: (seg.cp1.x - originX) * scale, y: (seg.cp1.y - originY) * scale),
+                        control2: CGPoint(x: (seg.cp2.x - originX) * scale, y: (seg.cp2.y - originY) * scale)
                     )
                 }
-                let col = isDark ? stroke.color.invertedForDarkPaper() : stroke.color
-                ctx.stroke(
-                    path,
-                    with: .color(Color(rgba: col)),
-                    style: StrokeStyle(lineWidth: max(0.8, CGFloat(stroke.baseWidth) * CGFloat(scale)), lineCap: .round, lineJoin: .round)
-                )
+                cg.strokePath()
             }
         }
     }

@@ -1,27 +1,27 @@
 import SwiftUI
-import PDFKit
 import DocumentModel
-import InkEngineMath
 
-/// Procedural Notability-matched paper background renderer (Dot, College/Narrow/Wide Rule, Grid, Cornell, Isometric, PDF underlay).
+/// Procedural Notability-matched paper background renderer (Dot, College/Narrow/Wide Rule, Grid, Cornell, Isometric),
+/// template preview thumbnails, geometric shapes (with centered text labels), patterned active-recall tape strips,
+/// and search match bounding box highlights.
 public struct PaperCanvasUnderlayView: View {
     public let document: VeritasDocument
     public let palette: VeritasThemePalette
     public let viewport: CanvasViewportTransform
-    public let assetDirectory: URL
+    public let contentMatchesTheme: Bool
     public let highlightedHitRect: (pageIndex: Int, normRect: RectD)?
 
     public init(
         document: VeritasDocument,
         palette: VeritasThemePalette,
         viewport: CanvasViewportTransform,
-        assetDirectory: URL,
+        contentMatchesTheme: Bool = true,
         highlightedHitRect: (pageIndex: Int, normRect: RectD)?
     ) {
         self.document = document
         self.palette = palette
         self.viewport = viewport
-        self.assetDirectory = assetDirectory
+        self.contentMatchesTheme = contentMatchesTheme
         self.highlightedHitRect = highlightedHitRect
     }
 
@@ -39,20 +39,22 @@ public struct PaperCanvasUnderlayView: View {
         if document.paperColor == .dark {
             return Color.white.opacity(0.28)
         }
-        return Color(red: 0.72, green: 0.75, blue: 0.80, opacity: 0.55)
+        return Color(red: 0.72, green: 0.75, blue: 0.80, opacity: 0.65)
     }
 
     public var body: some View {
         Canvas { ctx, size in
-            // 1. Canvas gutter fill
-            ctx.fill(
-                Path(CGRect(origin: .zero, size: size)),
-                with: .color(document.layoutMode == .whiteboard ? effectivePaperBackground : palette.libraryBackground)
-            )
-
-            // 2. Whiteboard infinite pattern or paged sheets
+            // 1. Paged template pattern lines/dots (opaque paper sheet fills live beneath PDFBackgroundCanvasLayer)
             if document.layoutMode == .whiteboard {
-                drawInfiniteDotOrPattern(in: &ctx, size: size, pattern: document.paperPattern)
+                Self.drawInfiniteDotOrPattern(
+                    in: &ctx,
+                    size: size,
+                    pattern: document.paperPattern,
+                    viewport: viewport,
+                    patternColor: effectivePatternColor,
+                    isDark: palette.isDark,
+                    narrowMargins: document.narrowMargins
+                )
             } else {
                 var cumulativeY = 0.0
                 for (idx, page) in document.pages.enumerated() {
@@ -62,9 +64,19 @@ public struct PaperCanvasUnderlayView: View {
                     let pageRect = CGRect(x: screenOrigin.x, y: screenOrigin.y, width: screenW, height: screenH)
 
                     if pageRect.intersects(CGRect(origin: .zero, size: size)) {
-                        ctx.fill(Path(pageRect), with: .color(effectivePaperBackground))
+                        // Draw page border & pattern lines (skip opaque fill when PDF page is present underneath)
+                        if page.pdfAssetFilename == nil {
+                            Self.drawPagePattern(
+                                in: &ctx,
+                                rect: pageRect,
+                                pattern: document.paperPattern,
+                                zoom: viewport.zoom,
+                                patternColor: effectivePatternColor,
+                                isDark: palette.isDark,
+                                marginNarrow: document.narrowMargins
+                            )
+                        }
                         ctx.stroke(Path(pageRect), with: .color(palette.cardBorder), lineWidth: 1.0)
-                        drawPagePattern(in: &ctx, rect: pageRect, pattern: document.paperPattern, marginNarrow: document.narrowMargins)
                     }
 
                     // Search match bounding-box highlight
@@ -75,36 +87,58 @@ public struct PaperCanvasUnderlayView: View {
                             width: max(20, CGFloat(hit.normRect.width) * pageRect.width),
                             height: max(14, CGFloat(hit.normRect.height) * pageRect.height)
                         )
-                        ctx.fill(
-                            Path(roundedRect: highlightRect, cornerRadius: 4),
-                            with: .color(Color.yellow.opacity(0.45))
-                        )
-                        ctx.stroke(
-                            Path(roundedRect: highlightRect, cornerRadius: 4),
-                            with: .color(Color.orange),
-                            lineWidth: 2.0
-                        )
+                        ctx.fill(Path(roundedRect: highlightRect, cornerRadius: 4), with: .color(Color.yellow.opacity(0.45)))
+                        ctx.stroke(Path(roundedRect: highlightRect, cornerRadius: 4), with: .color(Color.orange), lineWidth: 2.0)
                     }
 
                     cumulativeY += page.height + 16.0
                 }
             }
 
-            // 3. Geometric Shapes & Tapes rendered directly on canvas transform
+            // 2. Geometric Shapes + centered labels
             drawShapes(in: &ctx)
+
+            // 3. Patterned Active-Recall Tape Strips
             drawTapes(in: &ctx)
         }
         .allowsHitTesting(false)
     }
 
-    private func drawInfiniteDotOrPattern(in ctx: inout GraphicsContext, size: CGSize, pattern: PaperTemplatePattern) {
+    // MARK: - Reusable Pattern Renderers (Also Used for Template Thumbnails!)
+
+    public static func drawThumbnailPattern(
+        in ctx: inout GraphicsContext,
+        rect: CGRect,
+        pattern: PaperTemplatePattern,
+        isDark: Bool
+    ) {
+        let color = isDark ? Color.white.opacity(0.24) : Color(red: 0.68, green: 0.72, blue: 0.78, opacity: 0.65)
+        drawPagePattern(
+            in: &ctx,
+            rect: rect,
+            pattern: pattern,
+            zoom: 0.35,
+            patternColor: color,
+            isDark: isDark,
+            marginNarrow: false
+        )
+    }
+
+    private static func drawInfiniteDotOrPattern(
+        in ctx: inout GraphicsContext,
+        size: CGSize,
+        pattern: PaperTemplatePattern,
+        viewport: CanvasViewportTransform,
+        patternColor: Color,
+        isDark: Bool,
+        narrowMargins: Bool
+    ) {
         let spacingCanvas: CGFloat = (pattern == .dotsSmall || pattern == .gridSmall) ? 18.0 : 28.0
         let screenStep = spacingCanvas * viewport.zoom
         guard screenStep > 5.0 else { return }
 
         let startX = viewport.offset.x.truncatingRemainder(dividingBy: screenStep)
         let startY = viewport.offset.y.truncatingRemainder(dividingBy: screenStep)
-        let color = effectivePatternColor
 
         if pattern == .dotsSmall || pattern == .dotsMedium {
             let r = max(0.9, min(2.0, 1.15 * viewport.zoom))
@@ -113,19 +147,33 @@ public struct PaperCanvasUnderlayView: View {
                 var y = startY
                 while y < size.height {
                     let dotRect = CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2)
-                    ctx.fill(Path(ellipseIn: dotRect), with: .color(color))
+                    ctx.fill(Path(ellipseIn: dotRect), with: .color(patternColor))
                     y += screenStep
                 }
                 x += screenStep
             }
         } else {
-            drawPagePattern(in: &ctx, rect: CGRect(origin: .zero, size: size), pattern: pattern, marginNarrow: document.narrowMargins)
+            drawPagePattern(
+                in: &ctx,
+                rect: CGRect(origin: .zero, size: size),
+                pattern: pattern,
+                zoom: viewport.zoom,
+                patternColor: patternColor,
+                isDark: isDark,
+                marginNarrow: narrowMargins
+            )
         }
     }
 
-    private func drawPagePattern(in ctx: inout GraphicsContext, rect: CGRect, pattern: PaperTemplatePattern, marginNarrow: Bool) {
-        let color = effectivePatternColor
-        let z = viewport.zoom
+    public static func drawPagePattern(
+        in ctx: inout GraphicsContext,
+        rect: CGRect,
+        pattern: PaperTemplatePattern,
+        zoom: CGFloat,
+        patternColor: Color,
+        isDark: Bool,
+        marginNarrow: Bool
+    ) {
         guard pattern != .blank else { return }
 
         var gridPath = Path()
@@ -133,43 +181,43 @@ public struct PaperCanvasUnderlayView: View {
         case .blank:
             break
         case .dotsSmall, .dotsMedium:
-            let step = (pattern == .dotsSmall ? 18.0 : 26.0) * z
-            guard step >= 4.0 else { return }
-            let r = max(0.8, min(1.8, 1.1 * z))
+            let step = max(5.0, (pattern == .dotsSmall ? 18.0 : 26.0) * zoom)
+            let r = max(0.8, min(1.8, 1.1 * zoom))
             var x = rect.minX + step * 0.5
             while x < rect.maxX {
                 var y = rect.minY + step * 0.5
                 while y < rect.maxY {
-                    ctx.fill(Path(ellipseIn: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2)), with: .color(color))
+                    ctx.fill(Path(ellipseIn: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2)), with: .color(patternColor))
                     y += step
                 }
                 x += step
             }
         case .linesNarrow, .linesCollege, .linesWide, .cornell:
-            let step: CGFloat
+            let baseStep: CGFloat
             switch pattern {
-            case .linesNarrow: step = 20.0 * z
-            case .linesWide: step = 32.0 * z
-            default: step = 25.0 * z
+            case .linesNarrow: baseStep = 20.0
+            case .linesWide: baseStep = 32.0
+            default: baseStep = 25.0
             }
-            var y = rect.minY + (pattern == .cornell ? 96.0 * z : 64.0 * z)
-            while y < rect.maxY - 24 * z {
+            let step = max(6.0, baseStep * zoom)
+            var y = rect.minY + (pattern == .cornell ? 96.0 : 64.0) * zoom
+            while y < rect.maxY - 12 * zoom {
                 gridPath.move(to: CGPoint(x: rect.minX, y: y))
                 gridPath.addLine(to: CGPoint(x: rect.maxX, y: y))
                 y += step
             }
-            ctx.stroke(gridPath, with: .color(color), lineWidth: max(0.6, 0.8 * z))
+            ctx.stroke(gridPath, with: .color(patternColor), lineWidth: max(0.6, 0.8 * zoom))
 
-            // Vertical margin rule
-            let marginX = rect.minX + (pattern == .cornell ? 150.0 : (marginNarrow ? 28.0 : 54.0)) * z
-            var marginPath = Path()
-            marginPath.move(to: CGPoint(x: marginX, y: rect.minY))
-            marginPath.addLine(to: CGPoint(x: marginX, y: rect.maxY))
-            ctx.stroke(marginPath, with: .color(Color.red.opacity(palette.isDark ? 0.40 : 0.32)), lineWidth: max(0.8, 1.0 * z))
+            let marginX = rect.minX + (pattern == .cornell ? 150.0 : (marginNarrow ? 28.0 : 54.0)) * zoom
+            if marginX < rect.maxX {
+                var marginPath = Path()
+                marginPath.move(to: CGPoint(x: marginX, y: rect.minY))
+                marginPath.addLine(to: CGPoint(x: marginX, y: rect.maxY))
+                ctx.stroke(marginPath, with: .color(Color.red.opacity(isDark ? 0.42 : 0.35)), lineWidth: max(0.8, 1.0 * zoom))
+            }
 
         case .gridSmall, .gridEngineering, .isometric:
-            let step = (pattern == .gridSmall ? 18.0 : 25.0) * z
-            guard step >= 4.0 else { return }
+            let step = max(6.0, (pattern == .gridSmall ? 18.0 : 25.0) * zoom)
             var x = rect.minX
             while x <= rect.maxX {
                 gridPath.move(to: CGPoint(x: x, y: rect.minY))
@@ -182,12 +230,33 @@ public struct PaperCanvasUnderlayView: View {
                 gridPath.addLine(to: CGPoint(x: rect.maxX, y: y))
                 y += step
             }
-            ctx.stroke(gridPath, with: .color(color), lineWidth: max(0.5, 0.75 * z))
+            ctx.stroke(gridPath, with: .color(patternColor), lineWidth: max(0.5, 0.75 * zoom))
         }
     }
 
+    // MARK: - Shapes & Labels
+
     private func drawShapes(in ctx: inout GraphicsContext) {
         for shape in document.shapes {
+            if shape.kind == .connector {
+                let p1 = viewport.canvasToView(Vec2(shape.rect.x, shape.rect.y))
+                let p2 = viewport.canvasToView(Vec2(shape.rect.x + shape.rect.width, shape.rect.y + shape.rect.height))
+                var conn = Path()
+                conn.move(to: p1)
+                conn.addLine(to: p2)
+                let col = (palette.isDark && contentMatchesTheme) ? shape.strokeColor.invertedForDarkPaper() : shape.strokeColor
+                ctx.stroke(
+                    conn,
+                    with: .color(Color(rgba: col)),
+                    style: StrokeStyle(
+                        lineWidth: max(1.5, CGFloat(shape.strokeWidth) * viewport.zoom),
+                        lineCap: .round,
+                        dash: shape.dashPattern == .dashed ? [8 * viewport.zoom, 6 * viewport.zoom] : (shape.dashPattern == .dotted ? [2 * viewport.zoom, 5 * viewport.zoom] : [])
+                    )
+                )
+                continue
+            }
+
             let tl = viewport.canvasToView(Vec2(shape.rect.x, shape.rect.y))
             let rect = CGRect(
                 x: tl.x,
@@ -195,23 +264,32 @@ public struct PaperCanvasUnderlayView: View {
                 width: CGFloat(shape.rect.width) * viewport.zoom,
                 height: CGFloat(shape.rect.height) * viewport.zoom
             )
-            let path = shapePath(for: shape.kind, in: rect)
+            let path = Self.shapePath(for: shape.kind, in: rect)
             if let fill = shape.fillColor {
-                let c = (palette.isDark && !shape.strokeColor.r.isNaN) ? fill : fill
-                ctx.fill(path, with: .color(Color(rgba: c)))
+                ctx.fill(path, with: .color(Color(rgba: fill).opacity(0.36)))
             }
-            let strokeRGBA = (palette.isDark) ? shape.strokeColor.invertedForDarkPaper() : shape.strokeColor
-            let style = StrokeStyle(
-                lineWidth: CGFloat(shape.strokeWidth) * viewport.zoom,
-                lineCap: .round,
-                lineJoin: .round,
-                dash: shape.dashPattern == .dashed ? [8 * viewport.zoom, 6 * viewport.zoom] : (shape.dashPattern == .dotted ? [2 * viewport.zoom, 5 * viewport.zoom] : [])
-            )
-            ctx.stroke(path, with: .color(Color(rgba: strokeRGBA)), style: style)
+            if shape.strokeWidth > 0 {
+                let strokeRGBA = (palette.isDark && contentMatchesTheme) ? shape.strokeColor.invertedForDarkPaper() : shape.strokeColor
+                let style = StrokeStyle(
+                    lineWidth: CGFloat(shape.strokeWidth) * viewport.zoom,
+                    lineCap: .round,
+                    lineJoin: .round,
+                    dash: shape.dashPattern == .dashed ? [8 * viewport.zoom, 6 * viewport.zoom] : (shape.dashPattern == .dotted ? [2 * viewport.zoom, 5 * viewport.zoom] : [])
+                )
+                ctx.stroke(path, with: .color(Color(rgba: strokeRGBA)), style: style)
+            }
+
+            if let label = shape.labelText, !label.isEmpty {
+                let textCol = (palette.isDark && contentMatchesTheme) ? Color.white : Color.primary
+                let t = Text(label)
+                    .font(.system(size: max(10, 14 * viewport.zoom), weight: .medium))
+                    .foregroundStyle(textCol)
+                ctx.draw(t, at: CGPoint(x: rect.midX, y: rect.midY), anchor: .center)
+            }
         }
     }
 
-    private func shapePath(for kind: GeometricShapeKind, in rect: CGRect) -> Path {
+    public static func shapePath(for kind: GeometricShapeKind, in rect: CGRect) -> Path {
         var path = Path()
         switch kind {
         case .rectangle:
@@ -251,35 +329,111 @@ public struct PaperCanvasUnderlayView: View {
             path.closeSubpath()
         case .connector:
             path.move(to: CGPoint(x: rect.minX, y: rect.maxY))
-            path.addLine(to: CGPoint(x: rect.midX, y: rect.maxY))
-            path.addLine(to: CGPoint(x: rect.midX, y: rect.minY))
             path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
         }
         return path
     }
 
+    // MARK: - Patterned Active-Recall Tape Strips
+
     private func drawTapes(in ctx: inout GraphicsContext) {
-        for tape in document.tapes where !tape.isRevealed {
+        for tape in document.tapes {
             let p1 = viewport.canvasToView(tape.start)
             let p2 = viewport.canvasToView(tape.end)
+            let thickness = CGFloat(tape.thickness) * viewport.zoom
+
             var path = Path()
             path.move(to: p1)
             path.addLine(to: p2)
+
+            if tape.isRevealed {
+                ctx.stroke(
+                    path,
+                    with: .color(Color(rgba: tape.color).opacity(0.18)),
+                    style: StrokeStyle(lineWidth: thickness, lineCap: .round, dash: [6 * viewport.zoom, 5 * viewport.zoom])
+                )
+                continue
+            }
+
+            // Opaque primary tape body
             ctx.stroke(
                 path,
                 with: .color(Color(rgba: tape.color)),
-                style: StrokeStyle(lineWidth: CGFloat(tape.thickness) * viewport.zoom, lineCap: .butt)
+                style: StrokeStyle(lineWidth: thickness, lineCap: .round)
             )
-            // Subtle diagonal active-recall hatch texture
-            ctx.stroke(
-                path,
-                with: .color(Color.white.opacity(0.24)),
-                style: StrokeStyle(
-                    lineWidth: CGFloat(tape.thickness * 0.72) * viewport.zoom,
-                    lineCap: .butt,
-                    dash: [6 * viewport.zoom, 6 * viewport.zoom]
+
+            // Pattern accent overlay matching Notability Tape video
+            switch tape.pattern {
+            case .solid:
+                break
+            case .diagonalStripes:
+                ctx.stroke(
+                    path,
+                    with: .color(Color.white.opacity(0.28)),
+                    style: StrokeStyle(lineWidth: thickness * 0.72, lineCap: .butt, dash: [6 * viewport.zoom, 6 * viewport.zoom])
                 )
-            )
+            case .checkerboard:
+                ctx.stroke(
+                    path,
+                    with: .color(Color.black.opacity(0.22)),
+                    style: StrokeStyle(lineWidth: thickness * 0.5, lineCap: .butt, dash: [thickness * 0.5, thickness * 0.5])
+                )
+            case .dots:
+                ctx.stroke(
+                    path,
+                    with: .color(Color.white.opacity(0.45)),
+                    style: StrokeStyle(lineWidth: max(2, thickness * 0.25), lineCap: .round, dash: [1, max(8, thickness * 0.55)])
+                )
+            case .crosshatch:
+                ctx.stroke(
+                    path,
+                    with: .color(Color.white.opacity(0.32)),
+                    style: StrokeStyle(lineWidth: thickness * 0.85, lineCap: .butt, dash: [2 * viewport.zoom, 6 * viewport.zoom])
+                )
+            }
         }
+    }
+}
+
+/// Separate opaque paper backing layer placed BEHIND imported PDF pages so PDFs are never covered.
+public struct PaperBackgroundFillLayer: View {
+    public let document: VeritasDocument
+    public let palette: VeritasThemePalette
+    public let viewport: CanvasViewportTransform
+
+    public init(document: VeritasDocument, palette: VeritasThemePalette, viewport: CanvasViewportTransform) {
+        self.document = document
+        self.palette = palette
+        self.viewport = viewport
+    }
+
+    private var effectivePaperBackground: Color {
+        if palette.isDark {
+            return Color(rgba: palette.defaultPaperBackground)
+        }
+        return Color(rgba: document.paperColor.lightColor)
+    }
+
+    public var body: some View {
+        Canvas { ctx, size in
+            ctx.fill(
+                Path(CGRect(origin: .zero, size: size)),
+                with: .color(document.layoutMode == .whiteboard ? effectivePaperBackground : palette.libraryBackground)
+            )
+            if document.layoutMode != .whiteboard {
+                var cumulativeY = 0.0
+                for page in document.pages {
+                    let screenOrigin = viewport.canvasToView(Vec2(0, cumulativeY))
+                    let screenW = CGFloat(page.width) * viewport.zoom
+                    let screenH = CGFloat(page.height) * viewport.zoom
+                    let pageRect = CGRect(x: screenOrigin.x, y: screenOrigin.y, width: screenW, height: screenH)
+                    if pageRect.intersects(CGRect(origin: .zero, size: size)) {
+                        ctx.fill(Path(pageRect), with: .color(effectivePaperBackground))
+                    }
+                    cumulativeY += page.height + 16.0
+                }
+            }
+        }
+        .allowsHitTesting(false)
     }
 }

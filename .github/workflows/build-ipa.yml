@@ -56,6 +56,9 @@ jobs:
           {
             echo ""
             echo "=== STEP: xcodebuild ==="
+            BUILD_NUM="${GITHUB_RUN_NUMBER:-1}"
+            APP_VERSION="1.${BUILD_NUM}.0"
+            echo "Building Veritas Version: V${APP_VERSION} (Build ${BUILD_NUM})"
             xcodebuild \
               -project Veritas.xcodeproj \
               -scheme Veritas \
@@ -63,6 +66,8 @@ jobs:
               -sdk iphoneos \
               -destination 'generic/platform=iOS' \
               -derivedDataPath build/DerivedData \
+              MARKETING_VERSION="${APP_VERSION}" \
+              CURRENT_PROJECT_VERSION="${BUILD_NUM}" \
               CODE_SIGNING_ALLOWED=NO \
               CODE_SIGNING_REQUIRED=NO \
               CODE_SIGN_IDENTITY="" \

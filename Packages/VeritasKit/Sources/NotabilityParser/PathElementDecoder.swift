@@ -157,20 +157,20 @@ public enum PathElementDecoder {
         return result
     }
 
-    /// Converts Notability's relative PathElements + CreateInk origin into Veritas `CubicInkSegment`s.
-    public static func toCubicSegments(
+    /// Splits multi-subpath PathElements at each `moveTo` so independent sub-contours never bridge across empty space.
+    public static func toSubpathCubicSegmentGroups(
         elements: [DecodedElement],
         origin: Vec2,
         strokeWidth: Double
-    ) -> [CubicInkSegment] {
+    ) -> [[CubicInkSegment]] {
         var current = origin
         var lastFracW = elements.first?.widthFraction ?? 1.0
         var lastForce = elements.first?.force ?? 1.0
         var lastAlt = elements.first?.altitudeRadians ?? (Double.pi * 0.5)
         var lastAz = elements.first?.azimuthRadians ?? 0.0
 
-        var segments: [CubicInkSegment] = []
-        segments.reserveCapacity(elements.count)
+        var groups: [[CubicInkSegment]] = []
+        var activeGroup: [CubicInkSegment] = []
 
         for el in elements {
             let absP1 = origin + el.p1
@@ -179,10 +179,14 @@ public enum PathElementDecoder {
 
             switch el.tag {
             case .moveTo, .moveToAttributed:
+                if !activeGroup.isEmpty {
+                    groups.append(activeGroup)
+                    activeGroup.removeAll(keepingCapacity: true)
+                }
                 current = absP1
 
             case .line, .lineAttributed:
-                segments.append(CubicInkSegment(
+                activeGroup.append(CubicInkSegment(
                     p0: current,
                     cp1: current,
                     cp2: absP1,
@@ -202,7 +206,7 @@ public enum PathElementDecoder {
                 let absEnd = el.p2.map { origin + $0 } ?? absP1
                 let cp1 = current + (absP1 - current) * (2.0 / 3.0)
                 let cp2 = absEnd + (absP1 - absEnd) * (2.0 / 3.0)
-                segments.append(CubicInkSegment(
+                activeGroup.append(CubicInkSegment(
                     p0: current,
                     cp1: cp1,
                     cp2: cp2,
@@ -221,7 +225,7 @@ public enum PathElementDecoder {
             case .cubic, .cubicAttributed:
                 let absCP2 = el.p2.map { origin + $0 } ?? absP1
                 let absEnd = el.p3.map { origin + $0 } ?? absCP2
-                segments.append(CubicInkSegment(
+                activeGroup.append(CubicInkSegment(
                     p0: current,
                     cp1: absP1,
                     cp2: absCP2,
@@ -243,6 +247,19 @@ public enum PathElementDecoder {
             lastAlt = el.altitudeRadians
             lastAz = el.azimuthRadians
         }
-        return segments
+        if !activeGroup.isEmpty {
+            groups.append(activeGroup)
+        }
+        return groups
+    }
+
+    /// Converts Notability's relative PathElements + CreateInk origin into flattened Veritas `CubicInkSegment`s.
+    public static func toCubicSegments(
+        elements: [DecodedElement],
+        origin: Vec2,
+        strokeWidth: Double
+    ) -> [CubicInkSegment] {
+        toSubpathCubicSegmentGroups(elements: elements, origin: origin, strokeWidth: strokeWidth)
+            .flatMap { $0 }
     }
 }

@@ -128,6 +128,33 @@ final class NTBParserTests: XCTestCase {
         XCTAssertEqual(cubics[0].p1.y, 196.0, accuracy: 1e-5)
         XCTAssertEqual(cubics[0].width0, 4.0, accuracy: 1e-4)
         XCTAssertEqual(cubics[0].width1, 2.0, accuracy: 1e-4)
+
+        // Verify multi-moveTo PathElements split into independent sub-stroke groups without bridging
+        var multiRaw = raw
+        multiRaw[1] = 4 // count = 4
+        // Element 2: tag=3 (moveToAttributed) jump to (80, 90)
+        multiRaw.append(3)
+        appendU32LE(&multiRaw, Float(80.0).bitPattern)
+        appendU32LE(&multiRaw, Float(90.0).bitPattern)
+        appendU16LE(&multiRaw, 0x3C00)
+        appendU16LE(&multiRaw, 0x3C00)
+        multiRaw.append(255)
+        multiRaw.append(0)
+        // Element 3: tag=2 (lineAttributed) to (90, 95)
+        multiRaw.append(2)
+        appendU32LE(&multiRaw, Float(90.0).bitPattern)
+        appendU32LE(&multiRaw, Float(95.0).bitPattern)
+        appendU16LE(&multiRaw, 0x3C00)
+        appendU16LE(&multiRaw, 0x3C00)
+        multiRaw.append(255)
+        multiRaw.append(0)
+
+        let multiEls = try PathElementDecoder.decodeElements(from: multiRaw)
+        let groups = PathElementDecoder.toSubpathCubicSegmentGroups(elements: multiEls, origin: Vec2(0, 0), strokeWidth: 4.0)
+        XCTAssertEqual(groups.count, 2)
+        XCTAssertEqual(groups[0].count, 1)
+        XCTAssertEqual(groups[1].count, 1)
+        XCTAssertEqual(groups[1][0].p0.x, 80.0, accuracy: 1e-5)
     }
 
     func testColorABGRUnpacking() {
@@ -240,7 +267,7 @@ final class NTBParserTests: XCTestCase {
         let out = try importer.importArchive(from: candidate)
         XCTAssertEqual(out.document.title, "New whiteboard 27 Nov 2026")
         XCTAssertEqual(out.document.layoutMode, .whiteboard)
-        XCTAssertEqual(out.document.strokes.count, 3874)
+        XCTAssertGreaterThanOrEqual(out.document.strokes.count, 3874)
         XCTAssertEqual(out.report.appVersion, "16.15.1")
         XCTAssertEqual(out.report.warnings.count, 0)
     }

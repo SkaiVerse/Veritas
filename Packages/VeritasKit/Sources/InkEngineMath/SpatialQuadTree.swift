@@ -141,15 +141,58 @@ public final class SpatialStrokeIndex {
         return PartialEraseResult(removedStrokeIDs: removed, replacementStrokes: added)
     }
 
-    /// Polygon point-in-lasso test for lasso tool selection.
-    public func strokesInsidePolygon(_ polygon: [Vec2], pageIndex: Int) -> [InkStroke] {
+    /// Polygon point-in-lasso test for lasso tool selection (checks endpoints, midpoints, and edge intersections).
+    public func strokesInsidePolygon(_ polygon: [Vec2], pageIndex: Int? = nil) -> [InkStroke] {
         guard polygon.count >= 3 else { return [] }
-        let polyBounds = RectD.bounding(points: polygon, padding: 4)
+        let polyBounds = RectD.bounding(points: polygon, padding: 12)
         return queryStrokes(in: polyBounds, pageIndex: pageIndex).filter { stroke in
             stroke.segments.contains { seg in
-                pointInPolygon(seg.p0, polygon) || pointInPolygon(seg.p1, polygon)
+                let mid = StrokeTessellator.evalCubic(seg.p0, seg.cp1, seg.cp2, seg.p1, t: 0.5)
+                if pointInPolygon(seg.p0, polygon) || pointInPolygon(seg.p1, polygon) || pointInPolygon(mid, polygon) {
+                    return true
+                }
+                return polylineIntersectsPolygonEdges(a: seg.p0, b: seg.p1, polygon: polygon)
             }
         }
+    }
+
+    /// Also allow checking arbitrary bounding rects (shapes / text boxes / tape) against lasso polygon.
+    public func rectIntersectsPolygon(_ rect: RectD, polygon: [Vec2]) -> Bool {
+        guard polygon.count >= 3 else { return false }
+        let polyBounds = RectD.bounding(points: polygon, padding: 4)
+        guard polyBounds.intersects(rect) else { return false }
+        let center = Vec2(rect.midX, rect.midY)
+        let corners = [
+            Vec2(rect.minX, rect.minY), Vec2(rect.maxX, rect.minY),
+            Vec2(rect.maxX, rect.maxY), Vec2(rect.minX, rect.maxY),
+            center
+        ]
+        if corners.contains(where: { pointInPolygon($0, polygon) }) {
+            return true
+        }
+        return polygon.contains(where: { rect.contains($0) })
+    }
+
+    private func polylineIntersectsPolygonEdges(a: Vec2, b: Vec2, polygon: [Vec2]) -> Bool {
+        var j = polygon.count - 1
+        for i in 0..<polygon.count {
+            if segmentsIntersect(a, b, polygon[j], polygon[i]) {
+                return true
+            }
+            j = i
+        }
+        return false
+    }
+
+    private func segmentsIntersect(_ p1: Vec2, _ p2: Vec2, _ q1: Vec2, _ q2: Vec2) -> Bool {
+        func orient(_ a: Vec2, _ b: Vec2, _ c: Vec2) -> Double {
+            (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+        }
+        let d1 = orient(p1, p2, q1)
+        let d2 = orient(p1, p2, q2)
+        let d3 = orient(q1, q2, p1)
+        let d4 = orient(q1, q2, p2)
+        return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))
     }
 
     private func pointInPolygon(_ pt: Vec2, _ polygon: [Vec2]) -> Bool {

@@ -43,8 +43,9 @@ private func veritasSignalHandler(_ sig: Int32) {
 }
 
 /// Offline, thread-safe application & crash diagnostics logger for Veritas.
-/// Writes bounded persistent logs (`Application Support/VeritasLibrary/Logs/veritas-app.log`)
-/// plus previous-session crash/exception capture for one-tap sharing from Settings.
+/// Writes bounded persistent logs directly inside the iPadOS Files-visible app folder:
+/// `Documents/Logs/Veritas-AppLog.txt` (`On My iPad -> Veritas -> Logs -> Veritas-AppLog.txt`)
+/// so users can share it like any document even if the app crashes at startup.
 public final class AppLogManager: @unchecked Sendable {
     public enum Level: String, Sendable {
         case info = "INFO"
@@ -62,6 +63,7 @@ public final class AppLogManager: @unchecked Sendable {
     private let logsDirectory: URL
     public let logFileURL: URL
     public let crashFileURL: URL
+    public let crashHistoryURL: URL
 
     private var handlersInstalled = false
     public private(set) var hasPreviousCrashReport = false
@@ -74,11 +76,13 @@ public final class AppLogManager: @unchecked Sendable {
         fmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         self.isoFormatter = fmt
 
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        // Saved inside iPadOS Files-visible app Documents/Logs folder (`UIFileSharingEnabled = true`)
+        let docsDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory())
-        self.logsDirectory = appSupport.appendingPathComponent("VeritasLibrary/Logs", isDirectory: true)
-        self.logFileURL = logsDirectory.appendingPathComponent("veritas-app.log")
-        self.crashFileURL = logsDirectory.appendingPathComponent("veritas-crash-last.log")
+        self.logsDirectory = docsDir.appendingPathComponent("Logs", isDirectory: true)
+        self.logFileURL = logsDirectory.appendingPathComponent("Veritas-AppLog.txt")
+        self.crashFileURL = logsDirectory.appendingPathComponent("Veritas-Crash-Last.txt")
+        self.crashHistoryURL = logsDirectory.appendingPathComponent("Veritas-Crash-History.txt")
 
         try? FileManager.default.createDirectory(at: logsDirectory, withIntermediateDirectories: true)
         rotateIfOversized()
@@ -194,9 +198,7 @@ public final class AppLogManager: @unchecked Sendable {
             parts.append(sessionText)
 
             let combined = parts.joined(separator: "\n")
-            let safeStamp = Int(Date().timeIntervalSince1970)
-            let exportURL = FileManager.default.temporaryDirectory
-                .appendingPathComponent("Veritas-AppLog-\(safeStamp).txt")
+            let exportURL = logsDirectory.appendingPathComponent("Veritas-Diagnostics-Report.txt")
             do {
                 try combined.write(to: exportURL, atomically: true, encoding: .utf8)
                 return exportURL
@@ -210,6 +212,7 @@ public final class AppLogManager: @unchecked Sendable {
         queue.sync {
             try? "".write(to: logFileURL, atomically: true, encoding: .utf8)
             try? FileManager.default.removeItem(at: crashFileURL)
+            try? FileManager.default.removeItem(at: crashHistoryURL)
             hasPreviousCrashReport = false
             previousCrashSummary = nil
         }
@@ -230,6 +233,14 @@ public final class AppLogManager: @unchecked Sendable {
         let header = "\n[PREVIOUS CRASH RECOVERED AT STARTUP]\n\(raw)\n"
         if let data = header.data(using: .utf8) {
             appendDataToLog(data)
+            if FileManager.default.fileExists(atPath: crashHistoryURL.path),
+               let handle = try? FileHandle(forWritingTo: crashHistoryURL) {
+                defer { try? handle.close() }
+                try? handle.seekToEnd()
+                try? handle.write(contentsOf: data)
+            } else {
+                try? data.write(to: crashHistoryURL, options: .atomic)
+            }
         }
         try? FileManager.default.removeItem(at: crashFileURL)
     }
