@@ -141,36 +141,53 @@ public final class SpatialStrokeIndex {
         return PartialEraseResult(removedStrokeIDs: removed, replacementStrokes: added)
     }
 
-    /// Polygon point-in-lasso test for lasso tool selection (checks endpoints, midpoints, and edge intersections).
+    /// Polygon point-in-lasso test for lasso tool selection (samples cubic curve & tight edge intersections).
     public func strokesInsidePolygon(_ polygon: [Vec2], pageIndex: Int? = nil) -> [InkStroke] {
         guard polygon.count >= 3 else { return [] }
-        let polyBounds = RectD.bounding(points: polygon, padding: 12)
+        let polyBounds = RectD.bounding(points: polygon, padding: 4)
         return queryStrokes(in: polyBounds, pageIndex: pageIndex).filter { stroke in
-            stroke.segments.contains { seg in
-                let mid = StrokeTessellator.evalCubic(seg.p0, seg.cp1, seg.cp2, seg.p1, t: 0.5)
-                if pointInPolygon(seg.p0, polygon) || pointInPolygon(seg.p1, polygon) || pointInPolygon(mid, polygon) {
+            guard stroke.bounds.intersects(polyBounds) else { return false }
+            return stroke.segments.contains { seg in
+                let p25 = StrokeTessellator.evalCubic(seg.p0, seg.cp1, seg.cp2, seg.p1, t: 0.25)
+                let p50 = StrokeTessellator.evalCubic(seg.p0, seg.cp1, seg.cp2, seg.p1, t: 0.50)
+                let p75 = StrokeTessellator.evalCubic(seg.p0, seg.cp1, seg.cp2, seg.p1, t: 0.75)
+                let pts = [seg.p0, p25, p50, p75, seg.p1]
+                if pts.contains(where: { pointInPolygon($0, polygon) }) {
                     return true
                 }
-                return polylineIntersectsPolygonEdges(a: seg.p0, b: seg.p1, polygon: polygon)
+                for idx in 0..<(pts.count - 1) {
+                    if polylineIntersectsPolygonEdges(a: pts[idx], b: pts[idx + 1], polygon: polygon) {
+                        return true
+                    }
+                }
+                return false
             }
         }
     }
 
-    /// Also allow checking arbitrary bounding rects (shapes / text boxes / tape) against lasso polygon.
+    /// Also check shapes / text boxes against lasso polygon without false-triggering when lasso sits purely inside an empty container.
     public func rectIntersectsPolygon(_ rect: RectD, polygon: [Vec2]) -> Bool {
         guard polygon.count >= 3 else { return false }
-        let polyBounds = RectD.bounding(points: polygon, padding: 4)
+        let polyBounds = RectD.bounding(points: polygon, padding: 2)
         guard polyBounds.intersects(rect) else { return false }
-        let center = Vec2(rect.midX, rect.midY)
         let corners = [
-            Vec2(rect.minX, rect.minY), Vec2(rect.maxX, rect.minY),
-            Vec2(rect.maxX, rect.maxY), Vec2(rect.minX, rect.maxY),
-            center
+            Vec2(rect.minX, rect.minY),
+            Vec2(rect.maxX, rect.minY),
+            Vec2(rect.maxX, rect.maxY),
+            Vec2(rect.minX, rect.maxY),
+            Vec2(rect.midX, rect.midY)
         ]
         if corners.contains(where: { pointInPolygon($0, polygon) }) {
             return true
         }
-        return polygon.contains(where: { rect.contains($0) })
+        // Only match if lasso actually crosses at least one border edge of the shape/text rect
+        let edges: [(Vec2, Vec2)] = [
+            (corners[0], corners[1]),
+            (corners[1], corners[2]),
+            (corners[2], corners[3]),
+            (corners[3], corners[0])
+        ]
+        return edges.contains { polylineIntersectsPolygonEdges(a: $0.0, b: $0.1, polygon: polygon) }
     }
 
     private func polylineIntersectsPolygonEdges(a: Vec2, b: Vec2, polygon: [Vec2]) -> Bool {

@@ -60,6 +60,18 @@ public final class VeritasLibraryStore: @unchecked Sendable {
     public func loadManifestOrBootstrap() -> LibraryManifest {
         if let data = try? Data(contentsOf: manifestURL),
            var loaded = try? decoder.decode(LibraryManifest.self, from: data) {
+            var didMutate = false
+            // Guarantee a default "Welcome" folder exists and all active notes belong inside a folder
+            if loaded.subjects.isEmpty {
+                loaded.subjects.append(LibrarySubject(name: "Welcome", colorHex: "#D33157", sortOrder: 0))
+                didMutate = true
+            }
+            if let fallbackSubjectID = loaded.subjects.first(where: { $0.name == "Welcome" })?.id ?? loaded.subjects.first?.id {
+                for i in loaded.summaries.indices where loaded.summaries[i].subjectId == nil && loaded.summaries[i].deletedAt == nil {
+                    loaded.summaries[i].subjectId = fallbackSubjectID
+                    didMutate = true
+                }
+            }
             // Purge items deleted over 30 days ago
             let cutoff = Date().addingTimeInterval(-30 * 24 * 3600)
             let expiredIds = Set(loaded.summaries.compactMap { s in
@@ -70,6 +82,9 @@ public final class VeritasLibraryStore: @unchecked Sendable {
                     try? FileManager.default.removeItem(at: noteURL(for: id))
                 }
                 loaded.summaries.removeAll { expiredIds.contains($0.id) }
+                didMutate = true
+            }
+            if didMutate {
                 try? saveManifest(loaded)
             }
             return loaded

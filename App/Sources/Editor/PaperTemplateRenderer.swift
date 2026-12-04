@@ -280,7 +280,13 @@ public struct PaperCanvasUnderlayView: View {
             }
 
             if let label = shape.labelText, !label.isEmpty {
-                let textCol = (palette.isDark && contentMatchesTheme) ? Color.white : Color.primary
+                let textCol: Color = {
+                    if let fill = shape.fillColor {
+                        let lum = 0.2126 * fill.r + 0.7152 * fill.g + 0.0722 * fill.b
+                        return lum > 0.52 ? .black : .white
+                    }
+                    return (palette.isDark && contentMatchesTheme) ? .white : .black
+                }()
                 let t = Text(label)
                     .font(.system(size: max(10, 14 * viewport.zoom), weight: .medium))
                     .foregroundStyle(textCol)
@@ -338,31 +344,39 @@ public struct PaperCanvasUnderlayView: View {
 
     private func drawTapes(in ctx: inout GraphicsContext) {
         for tape in document.tapes {
-            let p1 = viewport.canvasToView(tape.start)
-            let p2 = viewport.canvasToView(tape.end)
+            let pts = tape.pathPoints.map { viewport.canvasToView($0) }
+            guard pts.count >= 2 else { continue }
             let thickness = CGFloat(tape.thickness) * viewport.zoom
 
             var path = Path()
-            path.move(to: p1)
-            path.addLine(to: p2)
+            path.move(to: pts[0])
+            if pts.count == 2 {
+                path.addLine(to: pts[1])
+            } else {
+                for i in 1..<(pts.count - 1) {
+                    let mid = CGPoint(x: (pts[i].x + pts[i + 1].x) * 0.5, y: (pts[i].y + pts[i + 1].y) * 0.5)
+                    path.addQuadCurve(to: mid, control: pts[i])
+                }
+                if let last = pts.last { path.addLine(to: last) }
+            }
 
             if tape.isRevealed {
                 ctx.stroke(
                     path,
                     with: .color(Color(rgba: tape.color).opacity(0.18)),
-                    style: StrokeStyle(lineWidth: thickness, lineCap: .round, dash: [6 * viewport.zoom, 5 * viewport.zoom])
+                    style: StrokeStyle(lineWidth: thickness, lineCap: .round, lineJoin: .round, dash: [6 * viewport.zoom, 5 * viewport.zoom])
                 )
                 continue
             }
 
-            // Opaque primary tape body
+            // Opaque primary tape brush stroke body
             ctx.stroke(
                 path,
                 with: .color(Color(rgba: tape.color)),
-                style: StrokeStyle(lineWidth: thickness, lineCap: .round)
+                style: StrokeStyle(lineWidth: thickness, lineCap: .round, lineJoin: .round)
             )
 
-            // Pattern accent overlay matching Notability Tape video
+            // Pattern accent overlay matching Notability Study Tape
             switch tape.pattern {
             case .solid:
                 break
@@ -370,25 +384,25 @@ public struct PaperCanvasUnderlayView: View {
                 ctx.stroke(
                     path,
                     with: .color(Color.white.opacity(0.28)),
-                    style: StrokeStyle(lineWidth: thickness * 0.72, lineCap: .butt, dash: [6 * viewport.zoom, 6 * viewport.zoom])
+                    style: StrokeStyle(lineWidth: thickness * 0.72, lineCap: .butt, lineJoin: .round, dash: [6 * viewport.zoom, 6 * viewport.zoom])
                 )
             case .checkerboard:
                 ctx.stroke(
                     path,
                     with: .color(Color.black.opacity(0.22)),
-                    style: StrokeStyle(lineWidth: thickness * 0.5, lineCap: .butt, dash: [thickness * 0.5, thickness * 0.5])
+                    style: StrokeStyle(lineWidth: thickness * 0.5, lineCap: .butt, lineJoin: .round, dash: [thickness * 0.5, thickness * 0.5])
                 )
             case .dots:
                 ctx.stroke(
                     path,
                     with: .color(Color.white.opacity(0.45)),
-                    style: StrokeStyle(lineWidth: max(2, thickness * 0.25), lineCap: .round, dash: [1, max(8, thickness * 0.55)])
+                    style: StrokeStyle(lineWidth: max(2, thickness * 0.25), lineCap: .round, lineJoin: .round, dash: [1, max(8, thickness * 0.55)])
                 )
             case .crosshatch:
                 ctx.stroke(
                     path,
                     with: .color(Color.white.opacity(0.32)),
-                    style: StrokeStyle(lineWidth: thickness * 0.85, lineCap: .butt, dash: [2 * viewport.zoom, 6 * viewport.zoom])
+                    style: StrokeStyle(lineWidth: thickness * 0.85, lineCap: .butt, lineJoin: .round, dash: [2 * viewport.zoom, 6 * viewport.zoom])
                 )
             }
         }

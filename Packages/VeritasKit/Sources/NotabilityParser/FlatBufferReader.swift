@@ -129,6 +129,19 @@ public struct FlatBufferReader: Sendable {
             return reader.bytes(at: vecStart + 4, count: Int(len))
         }
 
+        public func u64Vector(slot index: Int) -> [UInt64] {
+            guard let vecStart = indirectOffset(slot: index),
+                  let count = reader.u32(at: vecStart) else { return [] }
+            var values: [UInt64] = []
+            values.reserveCapacity(Int(count))
+            for i in 0..<Int(count) {
+                if let val = reader.u64(at: vecStart + 4 + i * 8) {
+                    values.append(val)
+                }
+            }
+            return values
+        }
+
         public func indirectTable(slot index: Int) -> Table? {
             guard let t = indirectOffset(slot: index) else { return nil }
             return reader.table(at: t)

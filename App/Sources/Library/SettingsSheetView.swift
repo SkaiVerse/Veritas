@@ -38,7 +38,6 @@ public struct SettingsSheetView: View {
     public let onPermanentDelete: ([UUID]) -> Void
 
     @State private var selectedSection: SettingsSection = .appearance
-    @State private var showFolderPicker = false
     @State private var selectedTrashIDs: Set<UUID> = []
     @State private var logPreviewText: String = AppLogManager.shared.recentLogText()
     @State private var exportedLogURL: URL?
@@ -120,20 +119,6 @@ public struct SettingsSheetView: View {
         }
         .preferredColorScheme(palette.isDark ? .dark : .light)
         .tint(palette.accentBlue)
-        .fileImporter(
-            isPresented: $showFolderPicker,
-            allowedContentTypes: [.folder],
-            allowsMultipleSelection: false
-        ) { result in
-            switch result {
-            case .success(let urls):
-                if let url = urls.first {
-                    backupManager.savePickedFolderBookmark(url: url)
-                }
-            case .failure(let err):
-                AppLogManager.shared.log(.error, category: "BACKUP", "Folder picker failed: \(err.localizedDescription)")
-            }
-        }
         .sheet(item: Binding(
             get: { exportedLogURL.map { ExportedLogItem(url: $0) } },
             set: { item in
@@ -197,7 +182,7 @@ public struct SettingsSheetView: View {
                 .padding(.vertical, 4)
 
                 Button {
-                    showFolderPicker = true
+                    backupManager.presentNativeFolderPicker()
                 } label: {
                     Label(
                         backupManager.destinationName == nil ? "Connect Backup Folder..." : "Change Backup Folder...",
@@ -314,6 +299,7 @@ public struct SettingsSheetView: View {
             }
 
             Section("Apple Pencil & Multi-Finger Gestures") {
+                Toggle("Finger pans & zooms only (Pencil draws)", isOn: $manifest.settings.fingerPansOnly)
                 Toggle("Two-finger tap to Undo", isOn: $manifest.settings.twoFingerTapUndoEnabled)
                 Toggle("Three-finger tap to Redo", isOn: $manifest.settings.threeFingerTapRedoEnabled)
                 Toggle("Apple Pencil hover nib preview", isOn: $manifest.settings.applePencilHoverEnabled)

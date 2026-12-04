@@ -12,22 +12,84 @@ public final class FilesFolderBackupManager: ObservableObject {
     @Published public private(set) var destinationName: String?
     @Published public private(set) var lastBackupDate: Date?
     @Published public private(set) var statusMessage: String = "No backup folder selected"
+    private var activePickerCoordinator: NativeFolderPickerCoordinator?
 
     public init() {
         restoreSavedFolderDisplayName()
     }
 
+    @MainActor
+    public func presentNativeFolderPicker() {
+        guard let presenter = Self.topMostViewController() else {
+            statusMessage = "Unable to open Files folder picker (no active window)"
+            AppLogManager.shared.log(.error, category: "BACKUP", "Native folder picker aborted: no topmost UIViewController")
+            return
+        }
+
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder])
+        picker.allowsMultipleSelection = false
+        picker.modalPresentationStyle = .formSheet
+
+        let coordinator = NativeFolderPickerCoordinator(
+            onPick: { [weak self] url in
+                guard let self else { return }
+                if let url {
+                    AppLogManager.shared.log(.info, category: "BACKUP", "Picked backup folder URL: \(url.lastPathComponent)")
+                    self.savePickedFolderBookmark(url: url)
+                } else {
+                    AppLogManager.shared.log(.warning, category: "BACKUP", "Folder picker returned empty URL selection")
+                }
+            },
+            onFinish: { [weak self] in
+                self?.activePickerCoordinator = nil
+            }
+        )
+        activePickerCoordinator = coordinator
+        picker.delegate = coordinator
+        AppLogManager.shared.log(.info, category: "BACKUP", "Presenting native UIDocumentPickerViewController for folder selection")
+        presenter.present(picker, animated: true)
+    }
+
+    @MainActor
+    private static func topMostViewController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+        let keyWindow = scenes
+            .flatMap(\.windows)
+            .first(where: \.isKeyWindow)
+            ?? scenes.first?.windows.first
+        var top = keyWindow?.rootViewController
+        while let presented = top?.presentedViewController {
+            if presented.isBeingDismissed { break }
+            top = presented
+        }
+        return top
+    }
+
     public func savePickedFolderBookmark(url: URL) {
         let accessed = url.startAccessingSecurityScopedResource()
+        if !accessed {
+            AppLogManager.shared.log(.warning, category: "BACKUP", "startAccessingSecurityScopedResource returned false for \(url.lastPathComponent)")
+        }
         defer {
             if accessed { url.stopAccessingSecurityScopedResource() }
         }
         do {
-            let bookmark = try url.bookmarkData(
-                options: [],
-                includingResourceValuesForKeys: nil,
-                relativeTo: nil
-            )
+            let bookmark: Data
+            do {
+                bookmark = try url.bookmarkData(
+                    options: [],
+                    includingResourceValuesForKeys: nil,
+                    relativeTo: nil
+                )
+            } catch {
+                AppLogManager.shared.log(.warning, category: "BACKUP", "Standard bookmark failed (\(error.localizedDescription)); retrying minimalBookmark")
+                bookmark = try url.bookmarkData(
+                    options: .minimalBookmark,
+                    includingResourceValuesForKeys: nil,
+                    relativeTo: nil
+                )
+            }
             UserDefaults.standard.set(bookmark, forKey: bookmarkKey)
             destinationName = url.lastPathComponent
             statusMessage = "Connected to \(url.lastPathComponent)"
@@ -142,6 +204,34 @@ public final class FilesFolderBackupManager: ObservableObject {
         if let url = resolveBookmarkedURL() {
             destinationName = url.lastPathComponent
             statusMessage = "Connected to \(url.lastPathComponent)"
+        }
+    }
+}
+
+private final class NativeFolderPickerCoordinator: NSObject, UIDocumentPickerDelegate {
+    private let onPick: @MainActor @Sendable (URL?) -> Void
+    private let onFinish: @MainActor @Sendable () -> Void
+
+    init(
+        onPick: @escaping @MainActor @Sendable (URL?) -> Void,
+        onFinish: @escaping @MainActor @Sendable () -> Void
+    ) {
+        self.onPick = onPick
+        self.onFinish = onFinish
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        let pickedURL = urls.first
+        Task { @MainActor [onPick, onFinish] in
+            onPick(pickedURL)
+            onFinish()
+        }
+    }
+
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        AppLogManager.shared.log(.info, category: "BACKUP", "Native folder picker cancelled by user")
+        Task { @MainActor [onFinish] in
+            onFinish()
         }
     }
 }

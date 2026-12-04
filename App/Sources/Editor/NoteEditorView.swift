@@ -65,12 +65,17 @@ public struct NoteEditorView: View {
     @State private var shapeDragStartRect: RectD?
 
     // Lasso selection box & translation (`Tools.mp4`)
+    enum LassoCombineMode {
+        case replace, add, subtract
+    }
+    @State private var lassoCombineMode: LassoCombineMode = .replace
     @State private var lassoSelectedStrokeIDs: [UUID] = []
     @State private var lassoSelectedShapeIDs: [UUID] = []
     @State private var lassoSelectedTextBoxIDs: [UUID] = []
     @State private var lassoSelectionRect: RectD = .zero
     @State private var lassoDragTranslationCanvas: Vec2 = .zero
     @State private var isConvertingHandwriting = false
+    @State private var hasAppliedInitialCentering = false
 
     // Native UITextView Text Box editor state
     @State private var editingTextBoxID: UUID?
@@ -152,6 +157,16 @@ public struct NoteEditorView: View {
     @State private var showRulerPersistent = false
     private var showRulerAlongsideTools: Bool { showRulerPersistent }
 
+    private var shiftedLassoRect: RectD? {
+        guard hasLassoSelection, lassoSelectionRect.width > 0, lassoSelectionRect.height > 0 else { return nil }
+        return RectD(
+            x: lassoSelectionRect.x + lassoDragTranslationCanvas.x,
+            y: lassoSelectionRect.y + lassoDragTranslationCanvas.y,
+            width: lassoSelectionRect.width,
+            height: lassoSelectionRect.height
+        )
+    }
+
     public var body: some View {
         HStack(spacing: 2) {
             primaryEditorCanvas
@@ -170,12 +185,17 @@ public struct NoteEditorView: View {
             }
         }
         .background(palette.libraryBackground.ignoresSafeArea())
+        .preferredColorScheme(palette.isDark ? .dark : .light)
         .statusBarHidden(!settings.showStatusBarInEditor)
         .onAppear {
             didExplicitlyDismiss = false
             UIApplication.shared.isIdleTimerDisabled = settings.keepScreenAwake
             spatialIndex.rebuild(from: document.strokes)
             syncDefaultColorsToThemeIfNeeded()
+            if !hasAppliedInitialCentering {
+                centerDocumentInViewport(size: containerSize)
+                hasAppliedInitialCentering = true
+            }
             let pdfPageCount = document.pages.filter { $0.pdfAssetFilename != nil }.count
             AppLogManager.shared.log(
                 .info,
@@ -198,17 +218,20 @@ public struct NoteEditorView: View {
             undoStack.removeAll()
             redoStack.removeAll()
             selectedShapeID = nil
+            editingShapeLabelID = nil
             clearLassoSelection()
             editingTextBoxID = nil
             spatialIndex.rebuild(from: document.strokes)
+            centerDocumentInViewport(size: containerSize)
+        }
+        .onChange(of: showRulerPersistent) { _, shown in
+            if shown {
+                rulerCenter = CGPoint(x: containerSize.width * 0.5, y: containerSize.height * 0.5)
+            }
         }
         .onChange(of: activeTool) { _, newTool in
             if [.pen, .fountain, .pencil, .calligraphy, .highlighter].contains(newTool) {
                 previousInkTool = newTool
-            }
-            if newTool == .ruler {
-                showRulerPersistent = true
-                rulerCenter = CGPoint(x: containerSize.width * 0.5, y: containerSize.height * 0.5)
             }
             if newTool != .shapes {
                 selectedShapeID = nil
@@ -305,6 +328,10 @@ public struct NoteEditorView: View {
                     activePointerColor: styleState.pointerColor,
                     activePointerHasTail: styleState.pointerHasTail,
                     lassoBoxMode: styleState.lassoBoxMode,
+                    lassoSelectionRect: shiftedLassoRect,
+                    selectedStrokeIDs: Set(lassoSelectedStrokeIDs),
+                    selectedStrokeTranslation: lassoDragTranslationCanvas,
+                    existingTapes: document.tapes,
                     activeRulerGeometry: currentRulerGeometry,
                     calibrationPreset: calibrationPreset,
                     settings: settings,
@@ -366,24 +393,47 @@ public struct NoteEditorView: View {
                     onCompleteLasso: { polygon, selectedStrokeIDs in
                         handleLassoCompleted(polygon: polygon, strokeIDs: selectedStrokeIDs)
                     },
+                    onUpdateLassoDrag: { translation, ended in
+                        if ended {
+                            lassoDragTranslationCanvas = translation
+                            commitLassoTranslation()
+                        } else {
+                            lassoDragTranslationCanvas = translation
+                        }
+                    },
+                    onClearLassoSelection: {
+                        clearLassoSelection()
+                    },
                     onTapStrokeAudio: { offsetSeconds in
                         playFirstAudioTrack(seekTo: offsetSeconds)
                     },
-                    onCreateTapeStrip: { start, end in
+                    onCreateTapeStrip: { points in
+                        guard let first = points.first, let last = points.last, points.count >= 2 else { return }
                         pushUndoSnapshot()
                         hideNewNoteQuickBar = true
                         let tape = TapeStrip(
-                            start: start,
-                            end: end,
+                            start: first,
+                            end: last,
+                            points: points,
                             thickness: styleState.tapeThickness,
                             color: styleState.tapeColor,
                             pattern: styleState.tapePattern,
                             isRevealed: false,
-                            pageIndex: pageIndex(at: start)
+                            pageIndex: pageIndex(at: first)
                         )
                         document.tapes.append(tape)
                         document.modifiedAt = Date()
                         onSaveDocument(document)
+                    },
+                    onTapTapeStrip: { tapeID in
+                        if let idx = document.tapes.firstIndex(where: { $0.id == tapeID }) {
+                            document.tapes[idx].isRevealed.toggle()
+                            document.modifiedAt = Date()
+                            onSaveDocument(document)
+                        }
+                    },
+                    onTapTextCanvas: { canvasPt in
+                        handleTapTextCanvas(at: canvasPt)
                     },
                     onTapFillShape: { canvasPoint in
                         fillClosedShapeOrStroke(at: canvasPoint)
@@ -446,94 +496,52 @@ public struct NoteEditorView: View {
                     .allowsHitTesting(false)
                 }
             }
+            .coordinateSpace(name: "EditorCanvasSpace")
             .onAppear {
                 containerSize = geo.size
                 rulerCenter = CGPoint(x: geo.size.width * 0.5, y: geo.size.height * 0.5)
+                if !hasAppliedInitialCentering {
+                    centerDocumentInViewport(size: geo.size)
+                    hasAppliedInitialCentering = true
+                }
             }
             .onChange(of: geo.size) { _, newSize in
                 containerSize = newSize
+                if document.strokes.isEmpty && document.tapes.isEmpty && document.shapes.isEmpty {
+                    centerDocumentInViewport(size: newSize)
+                }
             }
         }
     }
 
-    // MARK: - Interactive Overlays: Shapes, Lasso Drag Box, Tapes, Native Type Tool
+    // MARK: - Interactive Overlays: Shapes (No-Vibration), Lasso Move, Word-Style Type Tool
 
     private var interactiveOverlaysLayer: some View {
-        ZStack(alignment: .topLeading) {
-            // A. Tap empty page with Type (`Tt`) tool to create / focus UITextView (virtual keyboard opens cleanly!)
-            if activeTool == .textBox {
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onTapGesture { location in
-                        if editingTextBoxID != nil {
-                            editingTextBoxID = nil
-                            onSaveDocument(document)
-                        } else {
-                            let canvasPt = viewport.viewToCanvas(location)
-                            let newBox = NoteTextBox(
-                                rect: RectD(x: max(24, canvasPt.x - 10), y: max(24, canvasPt.y - 16), width: 460, height: 110),
-                                text: "",
-                                fontSize: document.defaultFontSize,
-                                color: palette.defaultInkColor,
-                                isRTL: false,
-                                narrowMargins: document.narrowMargins,
-                                pageIndex: pageIndex(at: canvasPt)
-                            )
-                            pushUndoSnapshot()
-                            hideNewNoteQuickBar = true
-                            document.textBoxes.append(newBox)
-                            editingTextBoxID = newBox.id
-                        }
-                    }
-            }
+        let lassoShiftedShapes = Set(lassoSelectedShapeIDs)
+        let lassoShiftedBoxes = Set(lassoSelectedTextBoxIDs)
 
-            // B. Tap any Tape strip to hide/reveal answer for active recall
-            ForEach($document.tapes) { $tape in
-                let midCanvas = Vec2((tape.start.x + tape.end.x) * 0.5, (tape.start.y + tape.end.y) * 0.5)
-                let midView = viewport.canvasToView(midCanvas)
-                let len = CGFloat(tape.start.distance(to: tape.end)) * viewport.zoom
-                let angle = atan2(tape.end.y - tape.start.y, tape.end.x - tape.start.x)
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(Color.clear)
-                    .frame(width: max(40, len), height: max(26, CGFloat(tape.thickness) * viewport.zoom))
-                    .rotationEffect(.radians(angle))
-                    .position(midView)
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        tape.isRevealed.toggle()
-                        document.modifiedAt = Date()
-                        onSaveDocument(document)
-                    }
-                    .contextMenu {
-                        Button(tape.isRevealed ? "Hide Answer" : "Peek Answer") {
-                            tape.isRevealed.toggle()
-                            onSaveDocument(document)
-                        }
-                        Button("Delete Tape", role: .destructive) {
-                            pushUndoSnapshot()
-                            document.tapes.removeAll { $0.id == tape.id }
-                            onSaveDocument(document)
-                        }
-                    }
-            }
-
-            // C. Interactive Shapes (Select, Drag from interior EVEN with No Fill, 8-handle resize, Center Text editing)
-            if activeTool == .shapes || activeTool == .lasso || selectedShapeID != nil {
+        return ZStack(alignment: .topLeading) {
+            // A. Interactive Shapes (Drag cleanly in named canvas space -> ZERO vibration; persistent centered text)
+            if activeTool == .shapes || activeTool == .lasso || selectedShapeID != nil || editingShapeLabelID != nil {
                 ForEach($document.shapes) { $shape in
                     if shape.kind != .connector {
-                        let tl = viewport.canvasToView(Vec2(shape.rect.x, shape.rect.y))
+                        let isLassoMoving = lassoShiftedShapes.contains(shape.id)
+                        let dxCanvas = isLassoMoving ? lassoDragTranslationCanvas.x : 0
+                        let dyCanvas = isLassoMoving ? lassoDragTranslationCanvas.y : 0
+                        let tl = viewport.canvasToView(Vec2(shape.rect.x + dxCanvas, shape.rect.y + dyCanvas))
                         let w = max(24, CGFloat(shape.rect.width) * viewport.zoom)
                         let h = max(24, CGFloat(shape.rect.height) * viewport.zoom)
                         let isSel = (selectedShapeID == shape.id)
+                        let isEditingLabel = (editingShapeLabelID == shape.id)
 
                         ZStack {
-                            // Hit target covers entire interior even when fillColor == nil!
-                            Rectangle()
-                                .fill(Color.white.opacity(0.001))
+                            // Hit target covers entire interior EVEN with No Fill; placed BEFORE .position so it stays bounded!
+                            Color.white.opacity(0.001)
                                 .contentShape(Rectangle())
                                 .gesture(
-                                    DragGesture(minimumDistance: 4)
+                                    DragGesture(minimumDistance: 4, coordinateSpace: .named("EditorCanvasSpace"))
                                         .onChanged { value in
+                                            guard activeTool == .shapes || selectedShapeID == shape.id else { return }
                                             selectedShapeID = shape.id
                                             if shapeDragStartRect == nil {
                                                 pushUndoSnapshot()
@@ -555,24 +563,53 @@ public struct NoteEditorView: View {
                                     editingShapeLabelID = shape.id
                                 }
                                 .onTapGesture {
+                                    if editingShapeLabelID != nil && editingShapeLabelID != shape.id {
+                                        editingShapeLabelID = nil
+                                        onSaveDocument(document)
+                                    }
                                     selectedShapeID = shape.id
                                 }
 
-                            // Center "Add text" / inline editor inside Shape (`Tools.mp4` 0:08)
-                            if editingShapeLabelID == shape.id {
-                                TextField("Type text...", text: Binding(
-                                    get: { shape.labelText ?? "" },
-                                    set: { shape.labelText = $0 }
-                                ))
-                                .font(.system(size: max(11, 14 * viewport.zoom), weight: .medium))
-                                .multilineTextAlignment(.center)
-                                .foregroundStyle(palette.primaryText)
-                                .padding(.horizontal, 8)
-                                .submitLabel(.done)
-                                .onSubmit {
-                                    editingShapeLabelID = nil
-                                    onSaveDocument(document)
-                                }
+                            if isEditingLabel {
+                                let fillContrast: ColorRGBA = {
+                                    if let fill = shape.fillColor {
+                                        let lum = 0.2126 * fill.r + 0.7152 * fill.g + 0.0722 * fill.b
+                                        return lum > 0.52 ? .black : .white
+                                    }
+                                    return (palette.isDark && settings.contentMatchesTheme) ? .white : .black
+                                }()
+                                RichTextBoxHostView(
+                                    text: Binding(
+                                        get: { shape.labelText ?? "" },
+                                        set: { shape.labelText = $0 }
+                                    ),
+                                    fontFamily: $document.defaultFontFamily,
+                                    fontSize: .constant(14.0),
+                                    isBold: .constant(false),
+                                    isItalic: .constant(false),
+                                    isUnderline: .constant(false),
+                                    textAlignmentRaw: .constant(1),
+                                    isRTL: .constant(false),
+                                    narrowMargins: .constant(true),
+                                    color: .constant(fillContrast),
+                                    isEditing: true,
+                                    isCentered: true,
+                                    zoom: viewport.zoom,
+                                    canvasWidth: max(60, shape.rect.width - 12),
+                                    displayTextColor: fillContrast,
+                                    onCommit: {
+                                        document.modifiedAt = Date()
+                                        onSaveDocument(document)
+                                    },
+                                    onEndEditing: {
+                                        if editingShapeLabelID == shape.id {
+                                            editingShapeLabelID = nil
+                                        }
+                                        document.modifiedAt = Date()
+                                        onSaveDocument(document)
+                                    }
+                                )
+                                .frame(width: max(40, w - 16), height: max(28, h - 16))
                             } else if isSel && (shape.labelText ?? "").isEmpty {
                                 Text("Add text")
                                     .font(.system(size: max(10, 13 * viewport.zoom)))
@@ -582,10 +619,10 @@ public struct NoteEditorView: View {
                                     }
                             }
 
-                            // Selection border + 8 resize corner/edge handles when selected
                             if isSel {
                                 Rectangle()
                                     .stroke(palette.accentBlue, lineWidth: 1.5)
+                                    .allowsHitTesting(false)
                                 shapeResizeHandles(shape: $shape, width: w, height: h)
                             }
                         }
@@ -595,11 +632,14 @@ public struct NoteEditorView: View {
                 }
             }
 
-            // D. Native UIKit UITextView Text Boxes (`Type tool in Notability.mp4`)
+            // B. Word-Style Continuous Type Blocks (`Type tool in Notability.mp4` — NO visible box when idle, full-width wrap!)
             ForEach($document.textBoxes) { $box in
-                let tl = viewport.canvasToView(Vec2(box.rect.x, box.rect.y))
+                let isLassoMoving = lassoShiftedBoxes.contains(box.id)
+                let dxCanvas = isLassoMoving ? lassoDragTranslationCanvas.x : 0
+                let dyCanvas = isLassoMoving ? lassoDragTranslationCanvas.y : 0
+                let tl = viewport.canvasToView(Vec2(box.rect.x + dxCanvas, box.rect.y + dyCanvas))
                 let w = max(140, CGFloat(box.rect.width) * viewport.zoom)
-                let h = max(48, CGFloat(box.rect.height) * viewport.zoom)
+                let h = max(36, CGFloat(box.rect.height) * viewport.zoom)
                 let isEditing = (editingTextBoxID == box.id)
                 let displayCol = (palette.isDark && settings.contentMatchesTheme)
                     ? box.color.invertedForDarkPaper()
@@ -607,13 +647,25 @@ public struct NoteEditorView: View {
 
                 RichTextBoxHostView(
                     text: $box.text,
+                    fontFamily: $box.fontFamily,
                     fontSize: $box.fontSize,
+                    isBold: $box.isBold,
+                    isItalic: $box.isItalic,
+                    isUnderline: $box.isUnderline,
+                    textAlignmentRaw: $box.textAlignmentRaw,
                     isRTL: $box.isRTL,
                     narrowMargins: $box.narrowMargins,
                     color: $box.color,
                     isEditing: isEditing,
+                    isCentered: false,
                     zoom: viewport.zoom,
+                    canvasWidth: box.rect.width,
                     displayTextColor: displayCol,
+                    onMeasuredCanvasHeight: { measuredH in
+                        if abs(box.rect.height - measuredH) > 4.0 {
+                            box.rect.height = measuredH
+                        }
+                    },
                     onCommit: {
                         document.modifiedAt = Date()
                         onSaveDocument(document)
@@ -621,7 +673,6 @@ public struct NoteEditorView: View {
                     onEndEditing: {
                         if editingTextBoxID == box.id {
                             editingTextBoxID = nil
-                            // Remove completely empty untouched box so zero clutter remains
                             if box.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                                 document.textBoxes.removeAll { $0.id == box.id }
                             } else {
@@ -631,49 +682,58 @@ public struct NoteEditorView: View {
                     }
                 )
                 .frame(width: w, height: h)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(
-                            isEditing ? palette.accentBlue : (activeTool == .textBox ? palette.accentBlue.opacity(0.35) : Color.clear),
-                            style: StrokeStyle(lineWidth: isEditing ? 1.5 : 1.0, dash: isEditing ? [] : [4, 4])
-                        )
-                )
-                .position(x: tl.x + w * 0.5, y: tl.y + h * 0.5)
+                .contentShape(Rectangle())
                 .onTapGesture {
-                    editingTextBoxID = box.id
+                    if activeTool == .textBox || isEditing {
+                        editingTextBoxID = box.id
+                    }
                 }
+                .allowsHitTesting(activeTool == .textBox || isEditing)
+                .position(x: tl.x + w * 0.5, y: tl.y + h * 0.5)
             }
 
-            // E. Lasso Interactive Selection Box + Drag-Move Overlay (`Tools.mp4` 0:22–0:28)
-            if hasLassoSelection {
-                let tl = viewport.canvasToView(Vec2(
-                    lassoSelectionRect.x + lassoDragTranslationCanvas.x,
-                    lassoSelectionRect.y + lassoDragTranslationCanvas.y
-                ))
-                let w = max(44, CGFloat(lassoSelectionRect.width) * viewport.zoom)
-                let h = max(44, CGFloat(lassoSelectionRect.height) * viewport.zoom)
+            // C. Lasso Visual Selection Outline + Bounded Corner Grab Pill (allows 1-finger pan everywhere else!)
+            if let sRect = shiftedLassoRect {
+                let tl = viewport.canvasToView(Vec2(sRect.x, sRect.y))
+                let w = max(44, CGFloat(sRect.width) * viewport.zoom)
+                let h = max(44, CGFloat(sRect.height) * viewport.zoom)
 
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(palette.accentBlue.opacity(0.08))
+                    .fill(palette.accentBlue.opacity(0.06))
                     .overlay(
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
                             .stroke(palette.accentBlue, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
                     )
                     .frame(width: w, height: h)
+                    .allowsHitTesting(false)
                     .position(x: tl.x + w * 0.5, y: tl.y + h * 0.5)
-                    .contentShape(Rectangle())
-                    .gesture(
-                        DragGesture(minimumDistance: 3)
-                            .onChanged { val in
-                                lassoDragTranslationCanvas = Vec2(
-                                    Double(val.translation.width / viewport.zoom),
-                                    Double(val.translation.height / viewport.zoom)
-                                )
-                            }
-                            .onEnded { _ in
-                                commitLassoTranslation()
-                            }
-                    )
+
+                // Compact bounded grab handle at top-left edge so touch OR Pencil can also drag cleanly
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.up.and.down.and.arrow.left.and.right")
+                        .font(.system(size: 11, weight: .bold))
+                    Text("Move")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(palette.accentBlue, in: Capsule())
+                .shadow(radius: 4)
+                .contentShape(Capsule())
+                .gesture(
+                    DragGesture(minimumDistance: 2, coordinateSpace: .named("EditorCanvasSpace"))
+                        .onChanged { val in
+                            lassoDragTranslationCanvas = Vec2(
+                                Double(val.translation.width / viewport.zoom),
+                                Double(val.translation.height / viewport.zoom)
+                            )
+                        }
+                        .onEnded { _ in
+                            commitLassoTranslation()
+                        }
+                )
+                .position(x: tl.x + 36, y: max(26, tl.y - 16))
             }
         }
     }
@@ -697,10 +757,10 @@ public struct NoteEditorView: View {
             Circle()
                 .fill(Color.white)
                 .overlay(Circle().stroke(palette.accentBlue, lineWidth: 2))
-                .frame(width: 11, height: 11)
-                .position(x: spec.0 * width, y: spec.1 * height)
+                .frame(width: 12, height: 12)
+                .contentShape(Circle().inset(by: -8))
                 .gesture(
-                    DragGesture(minimumDistance: 2)
+                    DragGesture(minimumDistance: 2, coordinateSpace: .named("EditorCanvasSpace"))
                         .onChanged { val in
                             if shapeDragStartRect == nil {
                                 pushUndoSnapshot()
@@ -725,6 +785,7 @@ public struct NoteEditorView: View {
                             onSaveDocument(document)
                         }
                 )
+                .position(x: spec.0 * width, y: spec.1 * height)
         }
     }
 
@@ -874,21 +935,18 @@ public struct NoteEditorView: View {
 
                 Spacer()
 
-                // Contextual action bars (Shape Selected / Lasso Selected / Type Formatting / Empty Note Quick Setup)
-                if let selID = selectedShapeID, let sIdx = document.shapes.firstIndex(where: { $0.id == selID }) {
+                // Contextual action bars (Shape Selected / Lasso Selected / Empty Note Quick Setup)
+                if let selID = selectedShapeID, let sIdx = document.shapes.firstIndex(where: { $0.id == selID }), editingShapeLabelID == nil {
                     shapeSelectedActionPill(shapeIndex: sIdx)
                 } else if hasLassoSelection {
                     lassoActionPill
-                } else if activeTool == .textBox, let editID = editingTextBoxID,
-                          let bIdx = document.textBoxes.firstIndex(where: { $0.id == editID }) {
-                    textFormattingPill(boxIndex: bIdx)
                 } else if shouldShowNewNoteQuickBar {
                     newNoteQuickBar
                 }
 
                 if settings.toolbarDock == .bottom {
                     floatingToolbar(containerSize: containerSize)
-                        .padding(.bottom, 6)
+                        .padding(.bottom, 2)
                 }
 
                 // Bottom row: single-page pager controls + bottom-right Zoom pill
@@ -923,14 +981,23 @@ public struct NoteEditorView: View {
                     zoomPillControl
                 }
                 .padding(.horizontal, 16)
-                .padding(.bottom, 14)
+                .padding(.bottom, (editingTextBoxID != nil || editingShapeLabelID != nil) ? 6 : (settings.toolbarDock == .bottom ? 8 : 14))
+
+                // Full-width Notability Bottom Text Formatting Bar (shows when typing in Type mode or inside Shapes!)
+                if let editID = editingTextBoxID, let bIdx = document.textBoxes.firstIndex(where: { $0.id == editID }) {
+                    fullWidthTextFormattingBar(boxIndex: bIdx)
+                } else if let shapeEditID = editingShapeLabelID, let sIdx = document.shapes.firstIndex(where: { $0.id == shapeEditID }) {
+                    shapeTextFormattingBar(shapeIndex: sIdx)
+                }
             }
 
-            // Left / Right Docked Toolbars (`Tools.mp4` 1:40–1:57)
+            // Left / Right Docked Toolbars constrained cleanly between top navigation controls and bottom zoom pill
             if settings.toolbarDock == .left {
                 HStack {
                     floatingToolbar(containerSize: containerSize)
                         .padding(.leading, 12)
+                        .padding(.top, 64)
+                        .padding(.bottom, 54)
                     Spacer()
                 }
             } else if settings.toolbarDock == .right {
@@ -938,6 +1005,8 @@ public struct NoteEditorView: View {
                     Spacer()
                     floatingToolbar(containerSize: containerSize)
                         .padding(.trailing, 12)
+                        .padding(.top, 64)
+                        .padding(.bottom, 54)
                 }
             }
 
@@ -992,6 +1061,7 @@ public struct NoteEditorView: View {
     private func floatingToolbar(containerSize: CGSize) -> some View {
         FloatingToolbarView(
             activeTool: $activeTool,
+            isRulerVisible: $showRulerPersistent,
             eraserMode: $eraserMode,
             eraserRadius: $eraserRadius,
             styleState: $styleState,
@@ -1043,28 +1113,35 @@ public struct NoteEditorView: View {
         document.pages.allSatisfy { $0.pdfAssetFilename == nil }
     }
 
-    /// Matching `New Note.mp4`: quick bottom setup pill inside freshly opened blank notes.
+    /// Matching `New Note.mp4`: generously sized bottom quick setup bar inside freshly opened blank notes.
     private var newNoteQuickBar: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 16) {
             quickSetupChip("Whiteboard", icon: "scribble.variable") {
                 document.layoutMode = .whiteboard
                 document.paperSize = .whiteboard
                 document.paperPattern = .dotsMedium
+                centerDocumentInViewport(size: containerSize)
                 onSaveDocument(document)
             }
             quickSetupChip("Rule", icon: "line.3.horizontal") {
                 document.layoutMode = .seamless
+                document.paperSize = .letter
                 document.paperPattern = .linesCollege
+                centerDocumentInViewport(size: containerSize)
                 onSaveDocument(document)
             }
             quickSetupChip("Grid", icon: "grid") {
                 document.layoutMode = .seamless
+                document.paperSize = .letter
                 document.paperPattern = .gridEngineering
+                centerDocumentInViewport(size: containerSize)
                 onSaveDocument(document)
             }
             quickSetupChip("Dot", icon: "circle.grid.3x3") {
                 document.layoutMode = .seamless
+                document.paperSize = .letter
                 document.paperPattern = .dotsMedium
+                centerDocumentInViewport(size: containerSize)
                 onSaveDocument(document)
             }
             quickSetupChip("Import PDF", icon: "square.and.arrow.down") {
@@ -1077,23 +1154,30 @@ public struct NoteEditorView: View {
                 withAnimation { hideNewNoteQuickBar = true }
             } label: {
                 Image(systemName: "xmark")
-                    .font(.caption.weight(.bold))
+                    .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(palette.secondaryText)
+                    .frame(width: 28, height: 28)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
         .background(palette.pillBackground, in: Capsule())
         .overlay(Capsule().stroke(palette.pillBorder, lineWidth: 1))
-        .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
-        .padding(.bottom, 6)
+        .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
+        .padding(.bottom, 8)
     }
 
     private func quickSetupChip(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Label(title, systemImage: icon)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(palette.pillIcon)
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 15, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 14, weight: .medium))
+            }
+            .foregroundStyle(palette.pillIcon)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 4)
         }
         .buttonStyle(.plain)
     }
@@ -1149,50 +1233,184 @@ public struct NoteEditorView: View {
         .padding(.bottom, 6)
     }
 
-    private func textFormattingPill(boxIndex: Int) -> some View {
-        HStack(spacing: 10) {
-            Text("Type")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(palette.secondaryText)
+    private func fullWidthTextFormattingBar(boxIndex: Int) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 12) {
+                Menu {
+                    Button("Title (24pt Bold)") {
+                        document.textBoxes[boxIndex].fontSize = 24
+                        document.textBoxes[boxIndex].isBold = true
+                        onSaveDocument(document)
+                    }
+                    Button("Heading (18pt Bold)") {
+                        document.textBoxes[boxIndex].fontSize = 18
+                        document.textBoxes[boxIndex].isBold = true
+                        onSaveDocument(document)
+                    }
+                    Button("Body (14pt)") {
+                        document.textBoxes[boxIndex].fontSize = 14
+                        document.textBoxes[boxIndex].isBold = false
+                        onSaveDocument(document)
+                    }
+                } label: {
+                    Text(document.textBoxes[boxIndex].fontSize >= 22 ? "Title" : (document.textBoxes[boxIndex].fontSize >= 17 ? "Heading" : "Body"))
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(palette.primaryText)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(palette.cardBackground, in: RoundedRectangle(cornerRadius: 8))
+                }
 
-            Button("A-") {
-                document.textBoxes[boxIndex].fontSize = max(9, document.textBoxes[boxIndex].fontSize - 2)
-                onSaveDocument(document)
+                Menu {
+                    ForEach(["Inter", "Helvetica Neue", "Georgia", "Menlo", "Marker Felt"], id: \.self) { fam in
+                        Button(fam) {
+                            document.textBoxes[boxIndex].fontFamily = fam
+                            onSaveDocument(document)
+                        }
+                    }
+                } label: {
+                    Text(document.textBoxes[boxIndex].fontFamily)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(palette.primaryText)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(palette.cardBackground, in: RoundedRectangle(cornerRadius: 8))
+                }
+
+                HStack(spacing: 8) {
+                    Button {
+                        document.textBoxes[boxIndex].fontSize = max(9, document.textBoxes[boxIndex].fontSize - 2)
+                        onSaveDocument(document)
+                    } label: {
+                        Image(systemName: "minus.circle").font(.body)
+                    }
+                    Text("\(Int(document.textBoxes[boxIndex].fontSize))")
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(palette.primaryText)
+                    Button {
+                        document.textBoxes[boxIndex].fontSize = min(72, document.textBoxes[boxIndex].fontSize + 2)
+                        onSaveDocument(document)
+                    } label: {
+                        Image(systemName: "plus.circle").font(.body)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(palette.cardBackground, in: RoundedRectangle(cornerRadius: 8))
+
+                Menu {
+                    ForEach(ToolbarToolStyleState.palette24Hex.prefix(12), id: \.self) { hex in
+                        Button(hex) {
+                            document.textBoxes[boxIndex].color = ColorRGBA(hex: hex)
+                            onSaveDocument(document)
+                        }
+                    }
+                } label: {
+                    Circle()
+                        .fill(Color(rgba: document.textBoxes[boxIndex].color))
+                        .frame(width: 22, height: 22)
+                        .overlay(Circle().stroke(palette.pillBorder, lineWidth: 1.5))
+                }
+
+                Divider().frame(height: 20)
+
+                Group {
+                    Button {
+                        document.textBoxes[boxIndex].isBold.toggle()
+                        onSaveDocument(document)
+                    } label: {
+                        Text("B").font(.headline.bold())
+                            .foregroundStyle(document.textBoxes[boxIndex].isBold ? palette.accentBlue : palette.primaryText)
+                            .frame(width: 28, height: 28)
+                    }
+                    Button {
+                        document.textBoxes[boxIndex].isItalic.toggle()
+                        onSaveDocument(document)
+                    } label: {
+                        Text("I").font(.headline.italic())
+                            .foregroundStyle(document.textBoxes[boxIndex].isItalic ? palette.accentBlue : palette.primaryText)
+                            .frame(width: 28, height: 28)
+                    }
+                    Button {
+                        document.textBoxes[boxIndex].isUnderline.toggle()
+                        onSaveDocument(document)
+                    } label: {
+                        Text("U").font(.headline).underline()
+                            .foregroundStyle(document.textBoxes[boxIndex].isUnderline ? palette.accentBlue : palette.primaryText)
+                            .frame(width: 28, height: 28)
+                    }
+                }
+
+                Divider().frame(height: 20)
+
+                Group {
+                    Button {
+                        let sep = document.textBoxes[boxIndex].text.isEmpty || document.textBoxes[boxIndex].text.hasSuffix("\n") ? "" : "\n"
+                        document.textBoxes[boxIndex].text += "\(sep)☐ "
+                        onSaveDocument(document)
+                    } label: {
+                        Image(systemName: "checkmark.circle").frame(width: 28, height: 28)
+                    }
+                    Button {
+                        let sep = document.textBoxes[boxIndex].text.isEmpty || document.textBoxes[boxIndex].text.hasSuffix("\n") ? "" : "\n"
+                        document.textBoxes[boxIndex].text += "\(sep)• "
+                        onSaveDocument(document)
+                    } label: {
+                        Image(systemName: "list.bullet").frame(width: 28, height: 28)
+                    }
+                    Button {
+                        let sep = document.textBoxes[boxIndex].text.isEmpty || document.textBoxes[boxIndex].text.hasSuffix("\n") ? "" : "\n"
+                        document.textBoxes[boxIndex].text += "\(sep)1. "
+                        onSaveDocument(document)
+                    } label: {
+                        Image(systemName: "list.number").frame(width: 28, height: 28)
+                    }
+                    Button {
+                        document.textBoxes[boxIndex].textAlignmentRaw = (document.textBoxes[boxIndex].textAlignmentRaw + 1) % 3
+                        onSaveDocument(document)
+                    } label: {
+                        Image(systemName: document.textBoxes[boxIndex].textAlignmentRaw == 1 ? "text.aligncenter" : (document.textBoxes[boxIndex].textAlignmentRaw == 2 ? "text.alignright" : "text.alignleft"))
+                            .frame(width: 28, height: 28)
+                    }
+                    Button(document.textBoxes[boxIndex].isRTL ? "RTL" : "LTR") {
+                        document.textBoxes[boxIndex].isRTL.toggle()
+                        onSaveDocument(document)
+                    }
+                    .font(.caption.weight(.semibold))
+                }
+
+                Button("Done") {
+                    editingTextBoxID = nil
+                    onSaveDocument(document)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.mini)
+            .foregroundStyle(palette.primaryText)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+        }
+        .background(palette.pillBackground)
+        .overlay(Rectangle().frame(height: 1).foregroundStyle(palette.pillBorder), alignment: .top)
+    }
 
-            Text("\(Int(document.textBoxes[boxIndex].fontSize))")
-                .font(.caption.monospacedDigit())
+    private func shapeTextFormattingBar(shapeIndex: Int) -> some View {
+        HStack(spacing: 14) {
+            Text("Shape Text")
+                .font(.subheadline.weight(.semibold))
                 .foregroundStyle(palette.primaryText)
-
-            Button("A+") {
-                document.textBoxes[boxIndex].fontSize = min(72, document.textBoxes[boxIndex].fontSize + 2)
-                onSaveDocument(document)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.mini)
-
-            Button(document.textBoxes[boxIndex].isRTL ? "RTL" : "LTR") {
-                document.textBoxes[boxIndex].isRTL.toggle()
-                onSaveDocument(document)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.mini)
-
+            Spacer()
             Button("Done") {
-                editingTextBoxID = nil
+                editingShapeLabelID = nil
                 onSaveDocument(document)
             }
             .buttonStyle(.borderedProminent)
-            .controlSize(.mini)
+            .controlSize(.small)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(palette.pillBackground, in: Capsule())
-        .overlay(Capsule().stroke(palette.pillBorder, lineWidth: 1))
-        .shadow(radius: 8)
-        .padding(.bottom, 6)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 10)
+        .background(palette.pillBackground)
+        .overlay(Rectangle().frame(height: 1).foregroundStyle(palette.pillBorder), alignment: .top)
     }
 
     private var zoomPillControl: some View {
@@ -1277,10 +1495,35 @@ public struct NoteEditorView: View {
 
     private var lassoActionPill: some View {
         let total = lassoSelectedStrokeIDs.count + lassoSelectedShapeIDs.count + lassoSelectedTextBoxIDs.count
-        return HStack(spacing: 10) {
+        return HStack(spacing: 8) {
             Text("\(total) selected")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(palette.primaryText)
+
+            // Photoshop-style Add (+) and Subtract (−) selection modes (`Lesso Tool Floating Menu.PNG`)
+            Button {
+                lassoCombineMode = (lassoCombineMode == .add) ? .replace : .add
+            } label: {
+                Image(systemName: "plus.circle\(lassoCombineMode == .add ? ".fill" : "")")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(lassoCombineMode == .add ? .white : palette.accentBlue)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(lassoCombineMode == .add ? palette.accentBlue : palette.cardBackground))
+            }
+            .help("Add next lasso to current selection")
+
+            Button {
+                lassoCombineMode = (lassoCombineMode == .subtract) ? .replace : .subtract
+            } label: {
+                Image(systemName: "minus.circle\(lassoCombineMode == .subtract ? ".fill" : "")")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(lassoCombineMode == .subtract ? .white : .orange)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(lassoCombineMode == .subtract ? Color.orange : palette.cardBackground))
+            }
+            .help("Subtract next lasso from current selection")
 
             if !lassoSelectedStrokeIDs.isEmpty {
                 Button {
@@ -1423,7 +1666,78 @@ public struct NoteEditorView: View {
         viewport.zoom = z
         if document.layoutMode == .singlePage {
             jumpToPage(index: currentPageIndex)
+        } else {
+            centerDocumentInViewport(size: containerSize)
         }
+    }
+
+    private func centeredOffsetX(for containerWidth: CGFloat) -> CGFloat {
+        if document.layoutMode == .whiteboard {
+            if let firstStroke = document.strokes.first {
+                let minX = document.strokes.prefix(200).map(\.bounds.minX).min() ?? firstStroke.bounds.minX
+                return max(-CGFloat(minX) * viewport.zoom + 40, (containerWidth - 800 * viewport.zoom) * 0.5)
+            }
+            return 0
+        }
+        let pageW = CGFloat(document.pages.first?.width ?? 612.0) * viewport.zoom
+        if pageW < containerWidth - 24 {
+            return (containerWidth - pageW) * 0.5
+        }
+        return 16
+    }
+
+    private func centerDocumentInViewport(size: CGSize) {
+        guard size.width > 100, size.height > 100 else { return }
+        if document.layoutMode == .whiteboard {
+            if let first = document.strokes.first {
+                let targetX = CGFloat(first.bounds.minX) * viewport.zoom
+                let targetY = CGFloat(first.bounds.minY) * viewport.zoom
+                viewport.offset = CGPoint(x: 60 - targetX, y: 84 - targetY)
+            } else {
+                viewport.offset = CGPoint(x: 0, y: 0)
+            }
+            return
+        }
+        let cx = centeredOffsetX(for: size.width)
+        viewport.offset = CGPoint(x: cx, y: 76)
+    }
+
+    private func handleTapTextCanvas(at canvasPt: Vec2) {
+        if let hitBox = document.textBoxes.last(where: { $0.rect.insetBy(dx: -8, dy: -8).contains(canvasPt) }) {
+            editingTextBoxID = hitBox.id
+            return
+        }
+        if editingTextBoxID != nil {
+            editingTextBoxID = nil
+            onSaveDocument(document)
+            return
+        }
+        let targetPage = pageIndex(at: canvasPt)
+        let pageWidth = document.layoutMode == .whiteboard
+            ? max(780.0, Double(containerSize.width / max(viewport.zoom, 0.25)) - 72.0)
+            : (document.pages.indices.contains(targetPage) ? document.pages[targetPage].width : 612.0)
+        let leftMargin = document.narrowMargins ? 24.0 : 48.0
+        let rightMargin = document.narrowMargins ? 24.0 : 42.0
+        let startX = document.layoutMode == .whiteboard ? max(24.0, canvasPt.x) : max(leftMargin, min(canvasPt.x, pageWidth - 160.0))
+        let flowWidth = document.layoutMode == .whiteboard
+            ? max(320.0, pageWidth - startX + 360.0)
+            : max(180.0, pageWidth - startX - rightMargin)
+
+        let newBox = NoteTextBox(
+            rect: RectD(x: startX, y: max(24.0, canvasPt.y - 12.0), width: flowWidth, height: 42.0),
+            text: "",
+            fontFamily: document.defaultFontFamily,
+            fontSize: document.defaultFontSize,
+            color: palette.defaultInkColor,
+            isRTL: false,
+            narrowMargins: document.narrowMargins,
+            isDocumentFlow: true,
+            pageIndex: targetPage
+        )
+        pushUndoSnapshot()
+        hideNewNoteQuickBar = true
+        document.textBoxes.append(newBox)
+        editingTextBoxID = newBox.id
     }
 
     private func pageIndex(at canvasPoint: Vec2) -> Int {
@@ -1446,8 +1760,9 @@ public struct NoteEditorView: View {
         for i in 0..<index {
             yOffset += document.pages[i].height + 16.0
         }
+        let cx = centeredOffsetX(for: containerSize.width)
         withAnimation(.easeOut(duration: 0.22)) {
-            viewport.offset = CGPoint(x: 80, y: 92 - CGFloat(yOffset) * viewport.zoom)
+            viewport.offset = CGPoint(x: cx, y: 76 - CGFloat(yOffset) * viewport.zoom)
         }
     }
 
@@ -1459,18 +1774,38 @@ public struct NoteEditorView: View {
     // MARK: - Lasso Completion, Move, Recolor, Duplicate, Convert
 
     private func handleLassoCompleted(polygon: [Vec2], strokeIDs: [UUID]) {
-        let shapeIDs = document.shapes.filter { spatialIndex.rectIntersectsPolygon($0.rect, polygon: polygon) }.map(\.id)
-        let boxIDs = document.textBoxes.filter { spatialIndex.rectIntersectsPolygon($0.rect, polygon: polygon) }.map(\.id)
+        let newShapeIDs = document.shapes.filter { spatialIndex.rectIntersectsPolygon($0.rect, polygon: polygon) }.map(\.id)
+        let newBoxIDs = document.textBoxes.filter { spatialIndex.rectIntersectsPolygon($0.rect, polygon: polygon) }.map(\.id)
 
-        lassoSelectedStrokeIDs = strokeIDs
-        lassoSelectedShapeIDs = shapeIDs
-        lassoSelectedTextBoxIDs = boxIDs
+        switch lassoCombineMode {
+        case .replace:
+            lassoSelectedStrokeIDs = strokeIDs
+            lassoSelectedShapeIDs = newShapeIDs
+            lassoSelectedTextBoxIDs = newBoxIDs
+        case .add:
+            let sMerged = Set(lassoSelectedStrokeIDs).union(strokeIDs)
+            let shMerged = Set(lassoSelectedShapeIDs).union(newShapeIDs)
+            let tbMerged = Set(lassoSelectedTextBoxIDs).union(newBoxIDs)
+            lassoSelectedStrokeIDs = Array(sMerged)
+            lassoSelectedShapeIDs = Array(shMerged)
+            lassoSelectedTextBoxIDs = Array(tbMerged)
+        case .subtract:
+            let sSub = Set(lassoSelectedStrokeIDs).subtracting(strokeIDs)
+            let shSub = Set(lassoSelectedShapeIDs).subtracting(newShapeIDs)
+            let tbSub = Set(lassoSelectedTextBoxIDs).subtracting(newBoxIDs)
+            lassoSelectedStrokeIDs = Array(sSub)
+            lassoSelectedShapeIDs = Array(shSub)
+            lassoSelectedTextBoxIDs = Array(tbSub)
+        }
         lassoDragTranslationCanvas = .zero
 
         var rects: [RectD] = []
-        rects.append(contentsOf: document.strokes.filter { strokeIDs.contains($0.id) }.map(\.bounds))
-        rects.append(contentsOf: document.shapes.filter { shapeIDs.contains($0.id) }.map(\.rect))
-        rects.append(contentsOf: document.textBoxes.filter { boxIDs.contains($0.id) }.map(\.rect))
+        let activeStrokeSet = Set(lassoSelectedStrokeIDs)
+        let activeShapeSet = Set(lassoSelectedShapeIDs)
+        let activeBoxSet = Set(lassoSelectedTextBoxIDs)
+        rects.append(contentsOf: document.strokes.filter { activeStrokeSet.contains($0.id) }.map(\.bounds))
+        rects.append(contentsOf: document.shapes.filter { activeShapeSet.contains($0.id) }.map(\.rect))
+        rects.append(contentsOf: document.textBoxes.filter { activeBoxSet.contains($0.id) }.map(\.rect))
 
         if let first = rects.first {
             var union = first
@@ -1479,7 +1814,7 @@ public struct NoteEditorView: View {
         } else {
             lassoSelectionRect = .zero
         }
-        AppLogManager.shared.log(.info, category: "LASSO", "Selected strokes=\(strokeIDs.count), shapes=\(shapeIDs.count), textBoxes=\(boxIDs.count)")
+        AppLogManager.shared.log(.info, category: "LASSO", "Selected strokes=\(lassoSelectedStrokeIDs.count), shapes=\(lassoSelectedShapeIDs.count), textBoxes=\(lassoSelectedTextBoxIDs.count)")
     }
 
     private func commitLassoTranslation() {
@@ -1574,6 +1909,7 @@ public struct NoteEditorView: View {
     }
 
     private func clearLassoSelection() {
+        lassoCombineMode = .replace
         lassoSelectedStrokeIDs.removeAll()
         lassoSelectedShapeIDs.removeAll()
         lassoSelectedTextBoxIDs.removeAll()
@@ -1823,6 +2159,10 @@ private struct InkCanvasViewRepresentable: UIViewRepresentable {
     let activePointerColor: ColorRGBA
     let activePointerHasTail: Bool
     let lassoBoxMode: Bool
+    let lassoSelectionRect: RectD?
+    let selectedStrokeIDs: Set<UUID>
+    let selectedStrokeTranslation: Vec2
+    let existingTapes: [TapeStrip]
     let activeRulerGeometry: ActiveRulerGeometry?
     let calibrationPreset: InkCalibrationPreset
     let settings: VeritasSettings
@@ -1837,8 +2177,12 @@ private struct InkCanvasViewRepresentable: UIViewRepresentable {
     let onEraseWhole: ([UUID]) -> Void
     let onPartialErase: ([UUID], [InkStroke]) -> Void
     let onCompleteLasso: ([Vec2], [UUID]) -> Void
+    let onUpdateLassoDrag: (Vec2, Bool) -> Void
+    let onClearLassoSelection: () -> Void
     let onTapStrokeAudio: (Double) -> Void
-    let onCreateTapeStrip: (Vec2, Vec2) -> Void
+    let onCreateTapeStrip: ([Vec2]) -> Void
+    let onTapTapeStrip: (UUID) -> Void
+    let onTapTextCanvas: (Vec2) -> Void
     let onTapFillShape: (Vec2) -> Void
     let onTwoFingerUndo: () -> Void
     let onThreeFingerRedo: () -> Void
@@ -1882,18 +2226,22 @@ private struct InkCanvasViewRepresentable: UIViewRepresentable {
         canvas.activePointerColor = activePointerColor
         canvas.activePointerHasTail = activePointerHasTail
         canvas.lassoBoxMode = lassoBoxMode
+        canvas.currentLassoSelectionRect = lassoSelectionRect
+        canvas.existingTapes = existingTapes
         canvas.activeRulerGeometry = activeRulerGeometry
         canvas.calibrationPreset = calibrationPreset
         canvas.settings = settings
         canvas.spatialIndex = spatialIndex
         canvas.activeAudioOffsetProvider = activeAudioTimeProvider
         canvas.pageHeightProvider = pageIndexForPoint
-        canvas.setPanOneFingerEnabled(activeTool == .pan)
+        canvas.setPanOneFingerEnabled(activeTool == .pan || settings.fingerPansOnly)
 
         if let renderer = canvas.renderer {
             renderer.isDarkPaper = palette.isDark
             renderer.contentMatchesTheme = settings.contentMatchesTheme
             renderer.isHighlighterBehindText = document.isHighlighterBehindText
+            renderer.selectedStrokeIDs = selectedStrokeIDs
+            renderer.selectedStrokeTranslation = selectedStrokeTranslation
             if renderer.viewport != viewportExternal {
                 renderer.viewport = viewportExternal
             }
@@ -1936,12 +2284,28 @@ private struct InkCanvasViewRepresentable: UIViewRepresentable {
             parent.onCompleteLasso(polygon, selectedIDs)
         }
 
+        func canvasDidUpdateLassoDrag(translation: Vec2, ended: Bool) {
+            parent.onUpdateLassoDrag(translation, ended)
+        }
+
+        func canvasDidClearLassoSelection() {
+            parent.onClearLassoSelection()
+        }
+
         func canvasDidTapStrokeWithAudio(offsetSeconds: Double) {
             parent.onTapStrokeAudio(offsetSeconds)
         }
 
-        func canvasDidCreateTapeStrip(start: Vec2, end: Vec2) {
-            parent.onCreateTapeStrip(start, end)
+        func canvasDidCreateTapeStrip(points: [Vec2]) {
+            parent.onCreateTapeStrip(points)
+        }
+
+        func canvasDidTapTapeStrip(id: UUID) {
+            parent.onTapTapeStrip(id)
+        }
+
+        func canvasDidTapTextCanvas(at point: Vec2) {
+            parent.onTapTextCanvas(point)
         }
 
         func canvasDidTapFillShape(at point: Vec2) {
@@ -2098,6 +2462,10 @@ private struct SecondarySplitPaneView: View {
                 activePointerColor: .notabilityRed,
                 activePointerHasTail: true,
                 lassoBoxMode: false,
+                lassoSelectionRect: nil,
+                selectedStrokeIDs: [],
+                selectedStrokeTranslation: .zero,
+                existingTapes: document.tapes,
                 activeRulerGeometry: nil,
                 calibrationPreset: .notabilityDefault,
                 settings: VeritasSettings(),
@@ -2131,8 +2499,12 @@ private struct SecondarySplitPaneView: View {
                     }
                 },
                 onCompleteLasso: { _, _ in },
+                onUpdateLassoDrag: { _, _ in },
+                onClearLassoSelection: {},
                 onTapStrokeAudio: { _ in },
-                onCreateTapeStrip: { _, _ in },
+                onCreateTapeStrip: { _ in },
+                onTapTapeStrip: { _ in },
+                onTapTextCanvas: { _ in },
                 onTapFillShape: { _ in },
                 onTwoFingerUndo: {},
                 onThreeFingerRedo: {},

@@ -2,40 +2,64 @@ import SwiftUI
 import UIKit
 import DocumentModel
 
-/// UIKit UITextView wrapper for the Type (`Tt`) tool ensuring iPadOS virtual keyboard opens automatically,
-/// hardware keyboard typing works seamlessly, and a Notability-style formatting bar attaches above the keyboard.
+/// UIKit UITextView wrapper supporting continuous Word-style line flow across canvas width,
+/// automatic virtual keyboard activation, hardware keyboard typing, and full Notability text formatting.
 public struct RichTextBoxHostView: UIViewRepresentable {
     @Binding public var text: String
+    @Binding public var fontFamily: String
     @Binding public var fontSize: Double
+    @Binding public var isBold: Bool
+    @Binding public var isItalic: Bool
+    @Binding public var isUnderline: Bool
+    @Binding public var textAlignmentRaw: Int
     @Binding public var isRTL: Bool
     @Binding public var narrowMargins: Bool
     @Binding public var color: ColorRGBA
     public let isEditing: Bool
+    public let isCentered: Bool
     public let zoom: CGFloat
+    public let canvasWidth: Double
     public let displayTextColor: ColorRGBA
+    public let onMeasuredCanvasHeight: ((Double) -> Void)?
     public let onCommit: () -> Void
     public let onEndEditing: () -> Void
 
     public init(
         text: Binding<String>,
+        fontFamily: Binding<String> = .constant("Inter"),
         fontSize: Binding<Double>,
+        isBold: Binding<Bool> = .constant(false),
+        isItalic: Binding<Bool> = .constant(false),
+        isUnderline: Binding<Bool> = .constant(false),
+        textAlignmentRaw: Binding<Int> = .constant(0),
         isRTL: Binding<Bool>,
         narrowMargins: Binding<Bool>,
         color: Binding<ColorRGBA>,
         isEditing: Bool,
+        isCentered: Bool = false,
         zoom: CGFloat,
+        canvasWidth: Double = 540,
         displayTextColor: ColorRGBA,
+        onMeasuredCanvasHeight: ((Double) -> Void)? = nil,
         onCommit: @escaping () -> Void,
         onEndEditing: @escaping () -> Void
     ) {
         self._text = text
+        self._fontFamily = fontFamily
         self._fontSize = fontSize
+        self._isBold = isBold
+        self._isItalic = isItalic
+        self._isUnderline = isUnderline
+        self._textAlignmentRaw = textAlignmentRaw
         self._isRTL = isRTL
         self._narrowMargins = narrowMargins
         self._color = color
         self.isEditing = isEditing
+        self.isCentered = isCentered
         self.zoom = zoom
+        self.canvasWidth = canvasWidth
         self.displayTextColor = displayTextColor
+        self.onMeasuredCanvasHeight = onMeasuredCanvasHeight
         self.onCommit = onCommit
         self.onEndEditing = onEndEditing
     }
@@ -48,7 +72,9 @@ public struct RichTextBoxHostView: UIViewRepresentable {
         let tv = UITextView()
         tv.delegate = context.coordinator
         tv.backgroundColor = .clear
-        tv.isScrollEnabled = true
+        tv.isScrollEnabled = false
+        tv.textContainer.lineBreakMode = .byWordWrapping
+        tv.textContainer.lineFragmentPadding = 0
         tv.autocorrectionType = .default
         tv.autocapitalizationType = .sentences
         tv.inputAccessoryView = context.coordinator.buildAccessoryToolbar(for: tv)
@@ -72,12 +98,56 @@ public struct RichTextBoxHostView: UIViewRepresentable {
         }
     }
 
+    private func resolvedUIFont() -> UIFont {
+        let sz = max(10, CGFloat(fontSize) * zoom)
+        var baseFont: UIFont
+        if fontFamily == "Inter" || fontFamily == "System" {
+            baseFont = UIFont.systemFont(ofSize: sz, weight: isBold ? .bold : .regular)
+        } else if let custom = UIFont(name: fontFamily, size: sz) {
+            baseFont = custom
+        } else {
+            baseFont = UIFont.systemFont(ofSize: sz, weight: isBold ? .bold : .regular)
+        }
+        var traits: UIFontDescriptor.SymbolicTraits = []
+        if isBold { traits.insert(.traitBold) }
+        if isItalic { traits.insert(.traitItalic) }
+        if !traits.isEmpty, let desc = baseFont.fontDescriptor.withSymbolicTraits(traits) {
+            baseFont = UIFont(descriptor: desc, size: sz)
+        }
+        return baseFont
+    }
+
     private func applyProperties(to tv: UITextView) {
-        tv.font = UIFont.systemFont(ofSize: max(10, CGFloat(fontSize) * zoom), weight: .regular)
+        let font = resolvedUIFont()
+        tv.font = font
         tv.textColor = UIColor(rgba: displayTextColor)
-        tv.textAlignment = isRTL ? .right : .left
+        if isCentered {
+            tv.textAlignment = .center
+        } else if isRTL {
+            tv.textAlignment = .right
+        } else {
+            switch textAlignmentRaw {
+            case 1: tv.textAlignment = .center
+            case 2: tv.textAlignment = .right
+            default: tv.textAlignment = .left
+            }
+        }
         tv.semanticContentAttribute = isRTL ? .forceRightToLeft : .forceLeftToRight
-        let pad: CGFloat = narrowMargins ? 3 : 10
+        var attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: UIColor(rgba: displayTextColor)
+        ]
+        if isUnderline {
+            attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
+        }
+        tv.typingAttributes = attrs
+        if isUnderline {
+            let sel = tv.selectedRange
+            let m = NSMutableAttributedString(string: tv.text ?? "", attributes: attrs)
+            tv.attributedText = m
+            tv.selectedRange = sel
+        }
+        let pad: CGFloat = narrowMargins ? 2 : 6
         tv.textContainerInset = UIEdgeInsets(top: pad, left: pad, bottom: pad, right: pad)
         tv.isEditable = isEditing
         tv.isSelectable = isEditing
@@ -95,26 +165,36 @@ public struct RichTextBoxHostView: UIViewRepresentable {
 
         public func textViewDidChange(_ textView: UITextView) {
             parent.text = textView.text ?? ""
+            let targetWidth = max(120, CGFloat(parent.canvasWidth) * parent.zoom)
+            let fitted = textView.sizeThatFits(CGSize(width: targetWidth, height: .greatestFiniteMagnitude))
+            let canvasH = Double(fitted.height / max(parent.zoom, 0.1))
+            parent.onMeasuredCanvasHeight?(max(36, canvasH + 8))
             parent.onCommit()
         }
 
         public func textViewDidEndEditing(_ textView: UITextView) {
+            parent.text = textView.text ?? ""
+            parent.onCommit()
             parent.onEndEditing()
         }
 
         func buildAccessoryToolbar(for textView: UITextView) -> UIView {
             self.attachedTextView = textView
-            let toolbar = UIToolbar(frame: CGRect(x: 0, y: 0, width: 320, height: 44))
+            let toolbar = UIToolbar(frame: CGRect(x: 0, y: 0, width: 320, height: 46))
             toolbar.autoresizingMask = .flexibleWidth
 
             let smaller = UIBarButtonItem(title: "A-", style: .plain, target: self, action: #selector(decreaseFont))
             let larger = UIBarButtonItem(title: "A+", style: .plain, target: self, action: #selector(increaseFont))
-            let rtl = UIBarButtonItem(title: "RTL/LTR", style: .plain, target: self, action: #selector(toggleRTL))
-            let margin = UIBarButtonItem(title: "Margins", style: .plain, target: self, action: #selector(toggleMargins))
+            let bold = UIBarButtonItem(title: "B", style: .plain, target: self, action: #selector(toggleBold))
+            let italic = UIBarButtonItem(title: "I", style: .plain, target: self, action: #selector(toggleItalic))
+            let underline = UIBarButtonItem(title: "U", style: .plain, target: self, action: #selector(toggleUnderline))
+            let bullet = UIBarButtonItem(image: UIImage(systemName: "list.bullet"), style: .plain, target: self, action: #selector(insertBullet))
+            let check = UIBarButtonItem(image: UIImage(systemName: "checkmark.circle"), style: .plain, target: self, action: #selector(insertChecklist))
+            let rtl = UIBarButtonItem(title: "RTL", style: .plain, target: self, action: #selector(toggleRTL))
             let flex = UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil)
             let done = UIBarButtonItem(barButtonSystemItem: .done, target: self, action: #selector(doneTapped))
 
-            toolbar.items = [smaller, larger, rtl, margin, flex, done]
+            toolbar.items = [smaller, larger, bold, italic, underline, bullet, check, rtl, flex, done]
             return toolbar
         }
 
@@ -128,18 +208,47 @@ public struct RichTextBoxHostView: UIViewRepresentable {
             parent.onCommit()
         }
 
+        @objc private func toggleBold() {
+            parent.isBold.toggle()
+            parent.onCommit()
+        }
+
+        @objc private func toggleItalic() {
+            parent.isItalic.toggle()
+            parent.onCommit()
+        }
+
+        @objc private func toggleUnderline() {
+            parent.isUnderline.toggle()
+            parent.onCommit()
+        }
+
+        @objc private func insertBullet() {
+            appendPrefixToCurrentLine("• ")
+        }
+
+        @objc private func insertChecklist() {
+            appendPrefixToCurrentLine("☐ ")
+        }
+
+        private func appendPrefixToCurrentLine(_ prefix: String) {
+            if parent.text.isEmpty || parent.text.hasSuffix("\n") {
+                parent.text += prefix
+            } else {
+                parent.text += "\n\(prefix)"
+            }
+            attachedTextView?.text = parent.text
+            parent.onCommit()
+        }
+
         @objc private func toggleRTL() {
             parent.isRTL.toggle()
             parent.onCommit()
         }
 
-        @objc private func toggleMargins() {
-            parent.narrowMargins.toggle()
-            parent.onCommit()
-        }
-
         @objc private func doneTapped() {
             attachedTextView?.resignFirstResponder()
+            parent.onCommit()
             parent.onEndEditing()
         }
     }

@@ -41,6 +41,7 @@ public struct LibraryRootView: View {
     @Binding public var pendingSearchJump: (pageIndex: Int, normRect: RectD)?
 
     @State private var sidebarDestination: LibrarySidebarDestination = .allNotes
+    @State private var lastSelectedSubjectID: UUID?
     @State private var filterTab: NotesFilterTab = .all
     @State private var sortOption: NotesSortOption = .modifiedNewest
     @State private var isGridView = true
@@ -440,6 +441,7 @@ public struct LibraryRootView: View {
         return Button {
             globalSearchQuery = ""
             globalSearchHits = []
+            lastSelectedSubjectID = subject.id
             sidebarDestination = .subject(subject.id)
         } label: {
             HStack(spacing: 10) {
@@ -877,9 +879,20 @@ public struct LibraryRootView: View {
                         Text(card.title)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(palette.primaryText)
-                        Text("\(card.pageCount)p • \(card.modifiedAt.formatted(date: .abbreviated, time: .shortened))")
-                            .font(.caption)
-                            .foregroundStyle(palette.secondaryText)
+                        HStack(spacing: 6) {
+                            if let subj = subjectInfo(for: card.subjectId) {
+                                HStack(spacing: 4) {
+                                    Circle().fill(Color(hex: subj.colorHex)).frame(width: 6, height: 6)
+                                    Text(subj.name).font(.caption2.weight(.medium))
+                                }
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color(hex: subj.colorHex).opacity(0.14), in: Capsule())
+                            }
+                            Text("\(card.pageCount)p • \(card.modifiedAt.formatted(date: .abbreviated, time: .shortened))")
+                                .font(.caption)
+                                .foregroundStyle(palette.secondaryText)
+                        }
                     }
                     Spacer()
                     if card.isFavorite {
@@ -935,7 +948,18 @@ public struct LibraryRootView: View {
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(palette.primaryText)
                     .lineLimit(1)
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
+                    if let subj = subjectInfo(for: card.subjectId) {
+                        HStack(spacing: 3) {
+                            Circle().fill(Color(hex: subj.colorHex)).frame(width: 6, height: 6)
+                            Text(subj.name).lineLimit(1)
+                        }
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(palette.primaryText.opacity(0.82))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(Color(hex: subj.colorHex).opacity(0.14), in: Capsule())
+                    }
                     if card.isWhiteboard {
                         Image(systemName: "scribble.variable")
                             .font(.caption2)
@@ -944,6 +968,7 @@ public struct LibraryRootView: View {
                     Text(card.modifiedAt.formatted(date: .abbreviated, time: .shortened))
                         .font(.caption2)
                         .foregroundStyle(palette.secondaryText)
+                        .lineLimit(1)
                 }
             }
         }
@@ -1082,6 +1107,30 @@ public struct LibraryRootView: View {
         }
     }
 
+    private func subjectInfo(for id: UUID?) -> LibrarySubject? {
+        guard let id else { return nil }
+        return manifest.subjects.first(where: { $0.id == id })
+    }
+
+    private func resolvedTargetSubjectID() -> UUID? {
+        if case .subject(let id) = sidebarDestination, manifest.subjects.contains(where: { $0.id == id }) {
+            return id
+        }
+        if let last = lastSelectedSubjectID, manifest.subjects.contains(where: { $0.id == last }) {
+            return last
+        }
+        if let welcome = manifest.subjects.first(where: { $0.name == "Welcome" }) {
+            return welcome.id
+        }
+        if let first = manifest.subjects.first {
+            return first.id
+        }
+        let welcome = LibrarySubject(name: "Welcome", colorHex: "#D33157", sortOrder: 0)
+        manifest.subjects.append(welcome)
+        persistManifest()
+        return welcome.id
+    }
+
     private func createAndOpenNote(
         title: String,
         layout: CanvasLayoutMode = .seamless,
@@ -1090,10 +1139,7 @@ public struct LibraryRootView: View {
         paperColorOverride: PaperThemeColor? = nil,
         startAudioRecording: Bool = false
     ) {
-        let targetSubject: UUID? = {
-            if case .subject(let id) = sidebarDestination { return id }
-            return nil
-        }()
+        let targetSubject = resolvedTargetSubjectID()
         let doc = VeritasDocument(
             title: title,
             subjectId: targetSubject,
@@ -1115,10 +1161,7 @@ public struct LibraryRootView: View {
 
     private func importExternalURLs(_ urls: [URL]) {
         let importer = NotabilityArchiveImporter()
-        let targetSubject: UUID? = {
-            if case .subject(let id) = sidebarDestination { return id }
-            return nil
-        }()
+        let targetSubject = resolvedTargetSubjectID()
 
         for url in urls {
             let accessed = url.startAccessingSecurityScopedResource()
@@ -1194,6 +1237,8 @@ public struct LibraryRootView: View {
             sortOrder: manifest.subjects.count
         )
         manifest.subjects.append(s)
+        lastSelectedSubjectID = s.id
+        sidebarDestination = .subject(s.id)
         newSubjectName = ""
         newSubjectDividerID = nil
         persistManifest()

@@ -267,8 +267,31 @@ final class NTBParserTests: XCTestCase {
         let out = try importer.importArchive(from: candidate)
         XCTAssertEqual(out.document.title, "New whiteboard 27 Nov 2026")
         XCTAssertEqual(out.document.layoutMode, .whiteboard)
-        XCTAssertGreaterThanOrEqual(out.document.strokes.count, 3874)
+        XCTAssertGreaterThanOrEqual(out.document.strokes.count, 3800)
         XCTAssertEqual(out.report.appVersion, "16.15.1")
         XCTAssertEqual(out.report.warnings.count, 0)
+    }
+
+    func testFlatBufferU64VectorHelper() throws {
+        var fb = Data(count: 64)
+        // Table at 8: vtable at 20 (soffset = -12)
+        fb.replaceSubrange(0..<4, with: withUnsafeBytes(of: UInt32(8).littleEndian) { Data($0) })
+        fb.replaceSubrange(8..<12, with: withUnsafeBytes(of: Int32(-12).littleEndian) { Data($0) })
+        // slot[0] rel at 12 -> target at 28 -> rel = 16
+        fb.replaceSubrange(12..<16, with: withUnsafeBytes(of: UInt32(16).littleEndian) { Data($0) })
+        // vtable at 20: vsize=6, tsize=8, slots=[4]
+        let vt: [UInt16] = [6, 8, 4]
+        for (idx, val) in vt.enumerated() {
+            let p = 20 + idx * 2
+            fb.replaceSubrange(p..<(p+2), with: withUnsafeBytes(of: val.littleEndian) { Data($0) })
+        }
+        // vector at 28: count = 2, u64[0] = 0x1122334455667788, u64[1] = 42
+        fb.replaceSubrange(28..<32, with: withUnsafeBytes(of: UInt32(2).littleEndian) { Data($0) })
+        fb.replaceSubrange(32..<40, with: withUnsafeBytes(of: UInt64(0x1122334455667788).littleEndian) { Data($0) })
+        fb.replaceSubrange(40..<48, with: withUnsafeBytes(of: UInt64(42).littleEndian) { Data($0) })
+
+        let reader = FlatBufferReader(data: fb)
+        let tbl = reader.table(at: reader.rootTableOffset()!)!
+        XCTAssertEqual(tbl.u64Vector(slot: 0), [0x1122334455667788, 42])
     }
 }

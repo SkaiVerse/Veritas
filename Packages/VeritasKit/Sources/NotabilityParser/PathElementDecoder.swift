@@ -157,15 +157,45 @@ public enum PathElementDecoder {
         return result
     }
 
+    /// Converts PathElements to sampled polyline points (used for `.ntb` Tape brush strokes).
+    public static func polylinePoints(
+        elements: [DecodedElement],
+        origin: Vec2
+    ) -> [Vec2] {
+        var pts: [Vec2] = []
+        pts.reserveCapacity(elements.count)
+        for el in elements {
+            let candidate: Vec2
+            switch el.tag {
+            case .moveTo, .moveToAttributed, .line, .lineAttributed:
+                candidate = origin + el.p1
+            case .quad, .quadAttributed:
+                candidate = el.p2.map { origin + $0 } ?? (origin + el.p1)
+            case .cubic, .cubicAttributed:
+                candidate = el.p3.map { origin + $0 } ?? (el.p2.map { origin + $0 } ?? (origin + el.p1))
+            }
+            if candidate.x.isFinite && candidate.y.isFinite && abs(candidate.x) < 250_000 && abs(candidate.y) < 250_000 {
+                pts.append(candidate)
+            }
+        }
+        return pts
+    }
+
     /// Splits multi-subpath PathElements at each `moveTo` so independent sub-contours never bridge across empty space.
     public static func toSubpathCubicSegmentGroups(
         elements: [DecodedElement],
         origin: Vec2,
         strokeWidth: Double
     ) -> [[CubicInkSegment]] {
+        @inline(__always)
+        func isValidPoint(_ p: Vec2) -> Bool {
+            p.x.isFinite && p.y.isFinite && abs(p.x) < 250_000 && abs(p.y) < 250_000
+        }
+
+        guard isValidPoint(origin) else { return [] }
         var current = origin
-        var lastFracW = elements.first?.widthFraction ?? 1.0
-        var lastForce = elements.first?.force ?? 1.0
+        var lastFracW = elements.first?.widthFraction.isFinite == true ? (elements.first?.widthFraction ?? 1.0) : 1.0
+        var lastForce = elements.first?.force.isFinite == true ? (elements.first?.force ?? 1.0) : 1.0
         var lastAlt = elements.first?.altitudeRadians ?? (Double.pi * 0.5)
         var lastAz = elements.first?.azimuthRadians ?? 0.0
 
@@ -173,9 +203,12 @@ public enum PathElementDecoder {
         var activeGroup: [CubicInkSegment] = []
 
         for el in elements {
+            let safeFracW = (el.widthFraction.isFinite && el.widthFraction > 0) ? min(el.widthFraction, 8.0) : lastFracW
+            let safeForce = el.force.isFinite ? min(max(el.force, 0.01), 4.0) : lastForce
             let absP1 = origin + el.p1
+            guard isValidPoint(absP1) else { continue }
             let w0 = max(0.2, strokeWidth * lastFracW)
-            let w1 = max(0.2, strokeWidth * el.widthFraction)
+            let w1 = max(0.2, strokeWidth * safeFracW)
 
             switch el.tag {
             case .moveTo, .moveToAttributed:
@@ -194,7 +227,7 @@ public enum PathElementDecoder {
                     width0: w0,
                     width1: w1,
                     force0: lastForce,
-                    force1: el.force,
+                    force1: safeForce,
                     altitude0: lastAlt,
                     altitude1: el.altitudeRadians,
                     azimuth0: lastAz,
@@ -204,6 +237,7 @@ public enum PathElementDecoder {
 
             case .quad, .quadAttributed:
                 let absEnd = el.p2.map { origin + $0 } ?? absP1
+                guard isValidPoint(absEnd) else { continue }
                 let cp1 = current + (absP1 - current) * (2.0 / 3.0)
                 let cp2 = absEnd + (absP1 - absEnd) * (2.0 / 3.0)
                 activeGroup.append(CubicInkSegment(
@@ -214,7 +248,7 @@ public enum PathElementDecoder {
                     width0: w0,
                     width1: w1,
                     force0: lastForce,
-                    force1: el.force,
+                    force1: safeForce,
                     altitude0: lastAlt,
                     altitude1: el.altitudeRadians,
                     azimuth0: lastAz,
@@ -225,6 +259,7 @@ public enum PathElementDecoder {
             case .cubic, .cubicAttributed:
                 let absCP2 = el.p2.map { origin + $0 } ?? absP1
                 let absEnd = el.p3.map { origin + $0 } ?? absCP2
+                guard isValidPoint(absCP2), isValidPoint(absEnd) else { continue }
                 activeGroup.append(CubicInkSegment(
                     p0: current,
                     cp1: absP1,
@@ -233,7 +268,7 @@ public enum PathElementDecoder {
                     width0: w0,
                     width1: w1,
                     force0: lastForce,
-                    force1: el.force,
+                    force1: safeForce,
                     altitude0: lastAlt,
                     altitude1: el.altitudeRadians,
                     azimuth0: lastAz,
@@ -242,8 +277,8 @@ public enum PathElementDecoder {
                 current = absEnd
             }
 
-            lastFracW = el.widthFraction
-            lastForce = el.force
+            lastFracW = safeFracW
+            lastForce = safeForce
             lastAlt = el.altitudeRadians
             lastAz = el.azimuthRadians
         }

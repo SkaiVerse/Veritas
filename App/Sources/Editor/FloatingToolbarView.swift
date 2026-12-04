@@ -80,6 +80,7 @@ public struct ToolbarToolStyleState {
 /// supporting 4-edge docking (Top/Bottom/Left/Right) with automatic horizontal/vertical orientation flip.
 public struct FloatingToolbarView: View {
     @Binding public var activeTool: ActiveEditorTool
+    @Binding public var isRulerVisible: Bool
     @Binding public var eraserMode: EraserMode
     @Binding public var eraserRadius: Double
     @Binding public var styleState: ToolbarToolStyleState
@@ -104,10 +105,12 @@ public struct FloatingToolbarView: View {
     @State private var showShapeFillPopover = false
     @State private var showTapePatternPopover = false
     @State private var customColor: Color = .blue
+    @State private var tapeCustomColor: Color = .yellow
     @State private var dockDragTranslation: CGSize = .zero
 
     public init(
         activeTool: Binding<ActiveEditorTool>,
+        isRulerVisible: Binding<Bool>,
         eraserMode: Binding<EraserMode>,
         eraserRadius: Binding<Double>,
         styleState: Binding<ToolbarToolStyleState>,
@@ -124,6 +127,7 @@ public struct FloatingToolbarView: View {
         onColorPickCustom: @escaping (Color) -> Void
     ) {
         self._activeTool = activeTool
+        self._isRulerVisible = isRulerVisible
         self._eraserMode = eraserMode
         self._eraserRadius = eraserRadius
         self._styleState = styleState
@@ -172,31 +176,31 @@ public struct FloatingToolbarView: View {
                 }
             }
         }
-        .background(palette.pillBackground, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(palette.pillBackground, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .stroke(palette.pillBorder, lineWidth: 1)
         )
-        .shadow(color: .black.opacity(palette.isDark ? 0.45 : 0.14), radius: 14, y: 6)
+        .shadow(color: .black.opacity(palette.isDark ? 0.42 : 0.12), radius: 10, y: 4)
         .offset(dockDragTranslation)
     }
 
     @ViewBuilder
     private var primaryToolsContainer: some View {
         if isVerticalDock {
-            VStack(spacing: 4) {
+            VStack(spacing: 2) {
                 dragDockGrip(vertical: false)
                 primaryToolButtons
             }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 10)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 6)
         } else {
-            HStack(spacing: 4) {
+            HStack(spacing: 3) {
                 dragDockGrip(vertical: true)
                 primaryToolButtons
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
         }
     }
 
@@ -278,8 +282,10 @@ public struct FloatingToolbarView: View {
                 onInsertAction()
             }
 
-            toolButton(.ruler, icon: .ruler, underline: palette.accentBlue, isActive: activeTool == .ruler) {
-                activeTool = (activeTool == .ruler) ? .pen : .ruler
+            toolButton(.ruler, icon: .ruler, underline: palette.accentBlue, isActive: isRulerVisible) {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    isRulerVisible.toggle()
+                }
             }
 
             if isVerticalDock {
@@ -402,16 +408,16 @@ public struct FloatingToolbarView: View {
         }
     }
 
-    private func adaptiveStack<Content: View>(spacing: CGFloat = 10, @ViewBuilder content: () -> Content) -> some View {
+    private func adaptiveStack<Content: View>(spacing: CGFloat = 8, @ViewBuilder content: () -> Content) -> some View {
         Group {
             if isVerticalDock {
-                VStack(spacing: spacing) { content() }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 10)
+                VStack(spacing: max(5, spacing - 2)) { content() }
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 6)
             } else {
                 HStack(spacing: spacing) { content() }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 7)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
             }
         }
     }
@@ -423,7 +429,7 @@ public struct FloatingToolbarView: View {
         sizes: [Double],
         showStyleSelector: Bool
     ) -> some View {
-        adaptiveStack(spacing: 10) {
+        adaptiveStack(spacing: 8) {
             Group {
                 ForEach(colors, id: \.self) { c in
                     let isSelected = colorsMatch(c, selectedColor.wrappedValue)
@@ -433,11 +439,11 @@ public struct FloatingToolbarView: View {
                     } label: {
                         Circle()
                             .fill(Color(rgba: display))
-                            .frame(width: 22, height: 22)
+                            .frame(width: 18, height: 18)
                             .overlay(
                                 Circle()
-                                    .stroke(isSelected ? palette.accentBlue : palette.pillBorder, lineWidth: isSelected ? 2.5 : 1)
-                                    .padding(-3)
+                                    .stroke(isSelected ? palette.accentBlue : palette.pillBorder, lineWidth: isSelected ? 2 : 1)
+                                    .padding(-2.5)
                             )
                     }
                     .buttonStyle(.plain)
@@ -445,7 +451,7 @@ public struct FloatingToolbarView: View {
 
                 ColorPicker("", selection: $customColor, supportsOpacity: false)
                     .labelsHidden()
-                    .frame(width: 24, height: 24)
+                    .frame(width: 20, height: 20)
                     .onChange(of: customColor) { _, newColor in
                         let resolved = UIColor(newColor)
                         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
@@ -665,7 +671,7 @@ public struct FloatingToolbarView: View {
     }
 
     private var tapeSubTray: some View {
-        adaptiveStack(spacing: 10) {
+        adaptiveStack(spacing: 8) {
             ForEach(styleState.quickTapeColors, id: \.self) { c in
                 let isSelected = colorsMatch(c, styleState.tapeColor)
                 Button {
@@ -673,25 +679,35 @@ public struct FloatingToolbarView: View {
                 } label: {
                     Circle()
                         .fill(Color(rgba: c))
-                        .frame(width: 22, height: 22)
+                        .frame(width: 18, height: 18)
                         .overlay(
                             Circle()
-                                .stroke(isSelected ? palette.accentBlue : palette.pillBorder, lineWidth: isSelected ? 2.5 : 1)
-                                .padding(-3)
+                                .stroke(isSelected ? palette.accentBlue : palette.pillBorder, lineWidth: isSelected ? 2 : 1)
+                                .padding(-2.5)
                         )
                 }
                 .buttonStyle(.plain)
             }
 
+            ColorPicker("", selection: $tapeCustomColor, supportsOpacity: false)
+                .labelsHidden()
+                .frame(width: 20, height: 20)
+                .onChange(of: tapeCustomColor) { _, picked in
+                    let ui = UIColor(picked)
+                    var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
+                    ui.getRed(&r, green: &g, blue: &b, alpha: &a)
+                    styleState.tapeColor = ColorRGBA(r: Double(r), g: Double(g), b: Double(b), a: 1.0)
+                }
+
             // Tape pattern selector matching Tape tool video (0:19)
             Button {
                 showTapePatternPopover.toggle()
             } label: {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(Color(rgba: styleState.tapeColor).opacity(0.4))
-                    .frame(width: 28, height: 22)
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(palette.accentBlue, lineWidth: 1.5))
-                    .overlay(Image(systemName: "line.3.horizontal").font(.system(size: 10)).foregroundStyle(palette.pillIcon))
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(Color(rgba: styleState.tapeColor).opacity(0.42))
+                    .frame(width: 24, height: 18)
+                    .overlay(RoundedRectangle(cornerRadius: 5).stroke(palette.accentBlue, lineWidth: 1.3))
+                    .overlay(Image(systemName: "line.3.horizontal").font(.system(size: 9)).foregroundStyle(palette.pillIcon))
             }
             .buttonStyle(.plain)
             .popover(isPresented: $showTapePatternPopover) {
@@ -699,9 +715,9 @@ public struct FloatingToolbarView: View {
             }
 
             if isVerticalDock {
-                Divider().frame(width: 20).overlay(palette.pillBorder)
+                Divider().frame(width: 18).overlay(palette.pillBorder)
             } else {
-                Divider().frame(height: 20).overlay(palette.pillBorder)
+                Divider().frame(height: 18).overlay(palette.pillBorder)
             }
 
             ForEach([14.0, 24.0, 36.0], id: \.self) { thick in
@@ -711,9 +727,9 @@ public struct FloatingToolbarView: View {
                 } label: {
                     Circle()
                         .fill(palette.pillIcon)
-                        .frame(width: CGFloat(thick * 0.42), height: CGFloat(thick * 0.42))
-                        .frame(width: 24, height: 24)
-                        .background(Circle().stroke(isSelected ? palette.accentBlue : Color.clear, lineWidth: 2))
+                        .frame(width: CGFloat(thick * 0.38), height: CGFloat(thick * 0.38))
+                        .frame(width: 20, height: 20)
+                        .background(Circle().stroke(isSelected ? palette.accentBlue : Color.clear, lineWidth: 1.8))
                 }
                 .buttonStyle(.plain)
             }
@@ -1061,13 +1077,13 @@ public struct FloatingToolbarView: View {
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            VStack(spacing: 2) {
+            VStack(spacing: 1.5) {
                 icon
                     .foregroundStyle(palette.pillIcon)
-                    .frame(width: 34, height: 28)
+                    .frame(width: 28, height: 23)
                 RoundedRectangle(cornerRadius: 1.5)
                     .fill(isActive ? underline : Color.clear)
-                    .frame(width: 20, height: 2.5)
+                    .frame(width: 17, height: 2.2)
             }
         }
         .buttonStyle(.plain)
@@ -1075,13 +1091,13 @@ public struct FloatingToolbarView: View {
 
     private func actionButton(icon: ToolbarVectorIcon, isActive: Bool, tintOverride: Color? = nil, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 2) {
+            VStack(spacing: 1.5) {
                 icon
                     .foregroundStyle(tintOverride ?? palette.pillIcon)
-                    .frame(width: 34, height: 28)
+                    .frame(width: 28, height: 23)
                 RoundedRectangle(cornerRadius: 1.5)
                     .fill(isActive ? (tintOverride ?? palette.accentBlue) : Color.clear)
-                    .frame(width: 20, height: 2.5)
+                    .frame(width: 17, height: 2.2)
             }
         }
         .buttonStyle(.plain)

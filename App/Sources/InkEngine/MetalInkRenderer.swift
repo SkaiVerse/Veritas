@@ -61,6 +61,8 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
     public var contentMatchesTheme = true
     public var isHighlighterBehindText = true
     public var clearBackgroundColor: ColorRGBA = .clear
+    public var selectedStrokeIDs: Set<UUID> = []
+    public var selectedStrokeTranslation: Vec2 = .zero
 
     public var committedStrokesProvider: ((RectD) -> [InkStroke])?
     public var activeStrokeSnapshot: (
@@ -187,8 +189,19 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
 
         let viewSize = view.bounds.size
         let visibleRect = viewport.visibleCanvasRect(viewSize: viewSize)
-        let visibleStrokes = committedStrokesProvider?(visibleRect) ?? []
+        var queryRect = visibleRect
+        if !selectedStrokeIDs.isEmpty && (abs(selectedStrokeTranslation.x) > 0.5 || abs(selectedStrokeTranslation.y) > 0.5) {
+            let shifted = RectD(
+                x: visibleRect.x - selectedStrokeTranslation.x,
+                y: visibleRect.y - selectedStrokeTranslation.y,
+                width: visibleRect.width,
+                height: visibleRect.height
+            )
+            queryRect = visibleRect.union(shifted)
+        }
+        let visibleStrokes = committedStrokesProvider?(queryRect) ?? []
         let proj = makeProjectionMatrix(viewSize: viewSize)
+        let projSelected = makeProjectionMatrix(viewSize: viewSize, canvasTranslation: selectedStrokeTranslation)
 
         let highlighterStrokes = visibleStrokes.filter { $0.tool == .highlighter }
         let foregroundStrokes = visibleStrokes.filter { $0.tool != .highlighter }
@@ -206,7 +219,8 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
             if let hiEncoder = cmdBuffer.makeRenderCommandEncoder(descriptor: hiPass) {
                 hiEncoder.setRenderPipelineState(highlighterOffscreenPipeline)
                 for stroke in highlighterStrokes {
-                    encodeCommittedStroke(stroke, encoder: hiEncoder, proj: proj, alphaOverride: 1.0)
+                    let mat = selectedStrokeIDs.contains(stroke.id) ? projSelected : proj
+                    encodeCommittedStroke(stroke, encoder: hiEncoder, proj: mat, alphaOverride: 1.0)
                 }
                 if let active = activeStrokeSnapshot, active.tool == .highlighter {
                     encodeSegmentGroup(
@@ -237,7 +251,8 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
 
         encoder.setRenderPipelineState(inkPipeline)
         for stroke in foregroundStrokes {
-            encodeCommittedStroke(stroke, encoder: encoder, proj: proj, alphaOverride: nil)
+            let mat = selectedStrokeIDs.contains(stroke.id) ? projSelected : proj
+            encodeCommittedStroke(stroke, encoder: encoder, proj: mat, alphaOverride: nil)
         }
 
         if let active = activeStrokeSnapshot, active.tool != .highlighter {
@@ -380,12 +395,12 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
         return 3
     }
 
-    private func makeProjectionMatrix(viewSize: CGSize) -> simd_float4x4 {
+    private func makeProjectionMatrix(viewSize: CGSize, canvasTranslation: Vec2 = .zero) -> simd_float4x4 {
         let w = max(Float(viewSize.width), 1.0)
         let h = max(Float(viewSize.height), 1.0)
         let s = Float(viewport.zoom)
-        let ox = Float(viewport.offset.x)
-        let oy = Float(viewport.offset.y)
+        let ox = Float(viewport.offset.x) + Float(canvasTranslation.x) * s
+        let oy = Float(viewport.offset.y) + Float(canvasTranslation.y) * s
 
         // Maps canvas (x, y) -> view (x*s + ox, y*s + oy) -> Metal NDC ([-1,1], [1,-1])
         let sx = (2.0 * s) / w
@@ -488,9 +503,11 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
         VertexOut in [[stage_in]],
         constant StrokeUniforms& uniforms [[buffer(1)]]
     ) {
+        // Screen-pixel analytic antialiasing: guarantees solid continuous center even on fast hairline strokes
+        float screenHalfPx = max(in.halfWidth * uniforms.zoomScale, 0.55f);
         float edgeDist = abs(in.edgeSign);
-        float feather = max(fwidth(edgeDist), 0.02f);
-        float coverage = 1.0f - smoothstep(1.0f - feather, 1.0f + feather * 0.35f, edgeDist);
+        float pixelInsideDist = (1.0f - edgeDist) * screenHalfPx;
+        float coverage = clamp(pixelInsideDist + 0.5f, 0.0f, 1.0f);
 
         float alpha = uniforms.color.a * coverage;
 

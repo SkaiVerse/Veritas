@@ -48,10 +48,10 @@ public enum InkWidthPhysics {
             let forceCurve = pow(normalizedForce, preset.pressureExponent)
             let forceBlend = 0.72 + 0.38 * forceCurve
 
-            // Combine velocity and force cleanly using calibration weight
+            // Combine velocity and force cleanly using calibration weight (keep minimum >= 0.40x so fast fountain strokes stay bold & solid)
             let velWeight = min(max(sens, 0.0), 1.0)
             let combined = velocityMultiplier * velWeight + (velocityMultiplier * forceBlend) * (1.0 - velWeight * 0.35)
-            return max(0.35, baseWidth * min(max(combined, 0.22), 1.85))
+            return max(0.75, baseWidth * min(max(combined, 0.40), 1.70))
 
         case .pencil:
             // Matches GLMetalKit.PencilStroke.drawnWidthPath:
@@ -181,14 +181,14 @@ public final class LiveInkStrokeBuilder {
         for raw in samples {
             let filtered = pointFilter.filter(sample: raw, stabilizationStrength: preset.stabilizationStrength)
 
-            // Deduplicate sub-pixel jitter samples
+            // Deduplicate sub-pixel 240Hz jitter samples so velocity derivatives never spike on slow strokes
             if let prev = committedSamples.last {
                 let dist = filtered.position.distance(to: prev.position)
-                let dt = max(filtered.timestamp - prev.timestamp, 0.001)
-                if dist < 0.25 && dt < 0.05 {
+                let dt = max(filtered.timestamp - prev.timestamp, 0.002)
+                if dist < 1.15 && dt < 0.03 {
                     continue
                 }
-                let speed = min(dist / dt, 1000.0)
+                let speed = min(dist / dt, 900.0)
                 let delta = filtered.position - prev.position
                 let angle = atan2(delta.y, delta.x)
                 let rawWidth = InkWidthPhysics.computeWidth(
@@ -316,7 +316,19 @@ public final class LiveInkStrokeBuilder {
         predictedSegments.removeAll(keepingCapacity: true)
         guard !predictedSamples.isEmpty, let lastCommitted = committedSamples.last else { return }
 
-        let combined = [lastCommitted] + predictedSamples
+        // Smooth predicted touches continuously from a copy of pointFilter so live pen-tip never kinks
+        var tempFilter = pointFilter
+        var smoothedPred: [StrokeInputSample] = []
+        smoothedPred.reserveCapacity(predictedSamples.count)
+        for p in predictedSamples {
+            let f = tempFilter.filter(sample: p, stabilizationStrength: preset.stabilizationStrength)
+            if f.position.distance(to: smoothedPred.last?.position ?? lastCommitted.position) >= 1.0 {
+                smoothedPred.append(f)
+            }
+        }
+        guard !smoothedPred.isEmpty else { return }
+
+        let combined = [lastCommitted] + smoothedPred
         let lastWidth = committedWidths.last ?? baseWidth
         for i in 0..<(combined.count - 1) {
             let s0 = combined[i]
@@ -462,6 +474,7 @@ public enum StrokeTessellator {
         for i in 0..<count {
             let cur = samples[i]
             let tangent: Vec2
+            var isSharpTurn = false
             if i == 0 {
                 tangent = (samples[1].pos - cur.pos).normalized()
             } else if i == count - 1 {
@@ -469,12 +482,33 @@ public enum StrokeTessellator {
             } else {
                 let dPrev = (cur.pos - samples[i - 1].pos).normalized()
                 let dNext = (samples[i + 1].pos - cur.pos).normalized()
+                let dotPN = dPrev.x * dNext.x + dPrev.y * dNext.y
                 let avg = dPrev + dNext
-                tangent = avg.lengthSquared > 1e-6 ? avg.normalized() : prevTangent
+                if dotPN < 0.25 || avg.lengthSquared <= 0.08 {
+                    isSharpTurn = true
+                    tangent = dNext
+                } else {
+                    tangent = avg.normalized()
+                }
+                if isSharpTurn {
+                    // Emit a smooth circular joint pivot to eliminate bowtie ribbon twists on sharp corners
+                    let rJoint = max(cur.width * 0.5, 0.45)
+                    appendCap(
+                        center: cur.pos,
+                        forward: dPrev,
+                        normal: Vec2(-dPrev.y, dPrev.x),
+                        radius: rJoint,
+                        arc: cur.arc,
+                        force: cur.force,
+                        alt: cur.alt,
+                        az: cur.az,
+                        into: &vertices
+                    )
+                }
             }
             prevTangent = tangent
             let normal = Vec2(-tangent.y, tangent.x)
-            let hw = Float(max(cur.width * 0.5, 0.15))
+            let hw = Float(max(cur.width * 0.5, 0.45))
 
             // Optional dashed / dotted visibility encoded via zero half-width gaps
             let gapVisible: Bool

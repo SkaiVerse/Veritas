@@ -32,8 +32,12 @@ public protocol InkCanvasInteractionDelegate: AnyObject {
     func canvasDidEraseWholeStrokes(_ ids: [UUID])
     func canvasDidPartialErase(removed: [UUID], replacements: [InkStroke])
     func canvasDidCompleteLasso(polygon: [Vec2], selectedIDs: [UUID])
+    func canvasDidUpdateLassoDrag(translation: Vec2, ended: Bool)
+    func canvasDidClearLassoSelection()
     func canvasDidTapStrokeWithAudio(offsetSeconds: Double)
-    func canvasDidCreateTapeStrip(start: Vec2, end: Vec2)
+    func canvasDidCreateTapeStrip(points: [Vec2])
+    func canvasDidTapTapeStrip(id: UUID)
+    func canvasDidTapTextCanvas(at point: Vec2)
     func canvasDidTapFillShape(at point: Vec2)
     func canvasDidRequestTwoFingerUndo()
     func canvasDidRequestThreeFingerRedo()
@@ -65,7 +69,9 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
     public var activePointerColor: ColorRGBA = ColorRGBA(hex: "#F05F50")
     public var activePointerHasTail: Bool = true
     public var lassoBoxMode: Bool = false
+    public var currentLassoSelectionRect: RectD?
     public var activeRulerGeometry: ActiveRulerGeometry?
+    public var existingTapes: [TapeStrip] = []
 
     public var calibrationPreset: InkCalibrationPreset = .notabilityDefault
     public var settings: VeritasSettings = VeritasSettings()
@@ -80,11 +86,13 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
     private var snappedRulerEdge: (start: Vec2, dir: Vec2)?
     private var lastErasePoint: Vec2?
     private var lassoPoints: [Vec2] = []
+    private var isDraggingLassoSelection = false
+    private var lassoDragAnchor: Vec2?
     private var shapeStartPoint: Vec2?
     private var shapeCurrentPoint: Vec2?
-    private var tapeStartPoint: Vec2?
-    private var tapeCurrentPoint: Vec2?
+    private var tapePoints: [Vec2] = []
     private var pointerTrail: [Vec2] = []
+    private var pointerFadeWorkItem: DispatchWorkItem?
     private var holdSnapWorkItem: DispatchWorkItem?
     private var holdFillWorkItem: DispatchWorkItem?
     private var lastHoldMotionAnchor: Vec2?
@@ -100,6 +108,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
     // Gestures (explicitly restricted to .direct finger touches so .pencil strokes are never cancelled)
     private var panGesture: UIPanGestureRecognizer!
     private var pinchGesture: UIPinchGestureRecognizer!
+    private var singleFingerTap: UITapGestureRecognizer!
     private var twoFingerTap: UITapGestureRecognizer!
     private var threeFingerTap: UITapGestureRecognizer!
     private var leftEdgePanGesture: UIScreenEdgePanGestureRecognizer!
@@ -154,24 +163,30 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
         tapePreviewLayer.strokeColor = UIColor.systemYellow.withAlphaComponent(0.75).cgColor
         tapePreviewLayer.lineWidth = 28.0
         tapePreviewLayer.lineCap = .round
+        tapePreviewLayer.lineJoin = .round
         layer.addSublayer(tapePreviewLayer)
 
         pointerOverlayLayer.fillColor = UIColor.clear.cgColor
-        pointerOverlayLayer.strokeColor = UIColor.systemRed.withAlphaComponent(0.85).cgColor
+        pointerOverlayLayer.strokeColor = UIColor.systemRed.withAlphaComponent(0.92).cgColor
         pointerOverlayLayer.lineWidth = 5.0
         pointerOverlayLayer.lineCap = .round
         pointerOverlayLayer.lineJoin = .round
+        pointerOverlayLayer.shadowColor = UIColor.systemRed.cgColor
+        pointerOverlayLayer.shadowRadius = 9.0
+        pointerOverlayLayer.shadowOpacity = 0.85
+        pointerOverlayLayer.shadowOffset = .zero
         layer.addSublayer(pointerOverlayLayer)
 
         let fingerOnly = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
 
-        // Two-finger pan & pinch zoom
+        // Single-finger / multi-finger pan & pinch zoom (never steals or cancels Apple Pencil)
         panGesture = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
-        panGesture.minimumNumberOfTouches = 2
+        panGesture.minimumNumberOfTouches = 1
         panGesture.maximumNumberOfTouches = 2
         panGesture.allowedTouchTypes = fingerOnly
         panGesture.delaysTouchesBegan = false
         panGesture.delaysTouchesEnded = false
+        panGesture.cancelsTouchesInView = false
         panGesture.delegate = self
         addGestureRecognizer(panGesture)
 
@@ -179,8 +194,20 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
         pinchGesture.allowedTouchTypes = fingerOnly
         pinchGesture.delaysTouchesBegan = false
         pinchGesture.delaysTouchesEnded = false
+        pinchGesture.cancelsTouchesInView = false
         pinchGesture.delegate = self
         addGestureRecognizer(pinchGesture)
+
+        // Single-finger tap (Tape reveal, Text placement, or outside Lasso clear)
+        singleFingerTap = UITapGestureRecognizer(target: self, action: #selector(handleSingleFingerTap(_:)))
+        singleFingerTap.numberOfTouchesRequired = 1
+        singleFingerTap.numberOfTapsRequired = 1
+        singleFingerTap.allowedTouchTypes = fingerOnly
+        singleFingerTap.delaysTouchesBegan = false
+        singleFingerTap.delaysTouchesEnded = false
+        singleFingerTap.cancelsTouchesInView = false
+        singleFingerTap.delegate = self
+        addGestureRecognizer(singleFingerTap)
 
         // Two-finger tap -> Undo, Three-finger tap -> Redo
         twoFingerTap = UITapGestureRecognizer(target: self, action: #selector(handleTwoFingerTap(_:)))
@@ -189,6 +216,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
         twoFingerTap.allowedTouchTypes = fingerOnly
         twoFingerTap.delaysTouchesBegan = false
         twoFingerTap.delaysTouchesEnded = false
+        twoFingerTap.cancelsTouchesInView = false
         twoFingerTap.delegate = self
         addGestureRecognizer(twoFingerTap)
 
@@ -198,9 +226,11 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
         threeFingerTap.allowedTouchTypes = fingerOnly
         threeFingerTap.delaysTouchesBegan = false
         threeFingerTap.delaysTouchesEnded = false
+        threeFingerTap.cancelsTouchesInView = false
         threeFingerTap.delegate = self
         addGestureRecognizer(threeFingerTap)
 
+        singleFingerTap.require(toFail: twoFingerTap)
         twoFingerTap.require(toFail: threeFingerTap)
 
         // Left-edge finger swipe to open multi-note switcher without interfering with Pencil ink
@@ -208,6 +238,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
         leftEdgePanGesture.edges = .left
         leftEdgePanGesture.allowedTouchTypes = fingerOnly
         leftEdgePanGesture.delaysTouchesBegan = false
+        leftEdgePanGesture.cancelsTouchesInView = false
         leftEdgePanGesture.delegate = self
         addGestureRecognizer(leftEdgePanGesture)
 
@@ -226,7 +257,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
     }
 
     public func setPanOneFingerEnabled(_ enabled: Bool) {
-        panGesture.minimumNumberOfTouches = enabled ? 1 : 2
+        panGesture.minimumNumberOfTouches = (enabled || settings.fingerPansOnly) ? 1 : 2
     }
 
     // MARK: - UIScribbleInteractionDelegate
@@ -249,6 +280,11 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
             return
         }
 
+        // Strict Finger-Pan Mode: finger touches only pan/pinch/tap (never draw strokes/lasso/tape)
+        if settings.fingerPansOnly {
+            return
+        }
+
         if activePencilTouch != nil || isPencilHovering || (event?.allTouches?.count ?? 0) > 1 {
             return
         }
@@ -258,7 +294,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
         }
 
         if let firstDirect = touches.first(where: { $0.type == .direct }) {
-            if firstDirect.majorRadius > 35.0 {
+            if firstDirect.majorRadius > 32.0 {
                 return
             }
             if activeTool == .shapes, let renderer {
@@ -353,19 +389,37 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
             performErase(from: first.position, to: first.position)
 
         case .lasso:
-            lassoPoints = samples.map { $0.position }
+            if let selRect = currentLassoSelectionRect, selRect.width > 0, selRect.height > 0 {
+                let pad = 16.0 / max(Double(renderer.viewport.zoom), 0.25)
+                if selRect.insetBy(dx: -pad, dy: -pad).contains(first.position) {
+                    isDraggingLassoSelection = true
+                    lassoDragAnchor = first.position
+                    lassoPoints.removeAll()
+                    lassoOverlayLayer.path = nil
+                    return
+                }
+            }
+            isDraggingLassoSelection = false
+            lassoDragAnchor = nil
+            lassoPoints = [first.position]
             updateLassoOverlay()
 
         case .tape:
-            tapeStartPoint = first.position
-            tapeCurrentPoint = first.position
+            tapePoints = [first.position]
             updateTapePreviewOverlay()
 
         case .pointer:
+            pointerFadeWorkItem?.cancel()
+            pointerFadeWorkItem = nil
+            pointerOverlayLayer.removeAnimation(forKey: "fadePointer")
+            pointerOverlayLayer.opacity = 1.0
             pointerTrail = [first.position]
             updatePointerOverlay()
 
-        case .textBox, .ruler, .pan:
+        case .textBox:
+            interactionDelegate?.canvasDidTapTextCanvas(at: first.position)
+
+        case .ruler, .pan:
             break
         }
     }
@@ -413,6 +467,12 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
             }
 
         case .lasso:
+            if isDraggingLassoSelection, let anchor = lassoDragAnchor, let last = samples.last {
+                let delta = last.position - anchor
+                renderer.selectedStrokeTranslation = delta
+                interactionDelegate?.canvasDidUpdateLassoDrag(translation: delta, ended: false)
+                return
+            }
             if lassoBoxMode {
                 if let last = samples.last, let first = lassoPoints.first {
                     lassoPoints = [
@@ -423,21 +483,26 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
                     ]
                 }
             } else {
-                lassoPoints.append(contentsOf: samples.map { $0.position })
+                for s in samples {
+                    if let prev = lassoPoints.last, prev.distance(to: s.position) < 2.0 { continue }
+                    lassoPoints.append(s.position)
+                }
             }
             updateLassoOverlay()
 
         case .tape:
-            if let last = samples.last {
-                tapeCurrentPoint = last.position
-                updateTapePreviewOverlay()
+            for s in samples {
+                if let prev = tapePoints.last, prev.distance(to: s.position) < 2.5 { continue }
+                tapePoints.append(s.position)
             }
+            updateTapePreviewOverlay()
 
         case .pointer:
             if activePointerHasTail {
-                pointerTrail.append(contentsOf: samples.map { $0.position })
-                if pointerTrail.count > 28 {
-                    pointerTrail.removeFirst(pointerTrail.count - 28)
+                // Keep FULL tail from first contact until lift!
+                for s in samples {
+                    if let prev = pointerTrail.last, prev.distance(to: s.position) < 1.5 { continue }
+                    pointerTrail.append(s.position)
                 }
             } else if let last = samples.last {
                 pointerTrail = [last.position]
@@ -498,7 +563,30 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
             lastErasePoint = nil
 
         case .lasso:
-            if lassoPoints.count >= 3 {
+            if isDraggingLassoSelection {
+                let finalDelta: Vec2
+                if let anchor = lassoDragAnchor, let last = samples.last?.position {
+                    finalDelta = last - anchor
+                } else {
+                    finalDelta = renderer.selectedStrokeTranslation
+                }
+                isDraggingLassoSelection = false
+                lassoDragAnchor = nil
+                renderer.selectedStrokeTranslation = .zero
+                interactionDelegate?.canvasDidUpdateLassoDrag(translation: finalDelta, ended: true)
+                return
+            }
+
+            let bounds = RectD.bounding(points: lassoPoints)
+            let span = hypot(bounds.width, bounds.height)
+            if span < 8.0 {
+                // Tap cleanly outside selection clears selection and resets
+                if let pt = lassoPoints.first, let hitTape = hitTestTapeStrip(at: pt) {
+                    interactionDelegate?.canvasDidTapTapeStrip(id: hitTape.id)
+                } else {
+                    interactionDelegate?.canvasDidClearLassoSelection()
+                }
+            } else if lassoPoints.count >= 3 {
                 let closedPoly = lassoPoints + [lassoPoints[0]]
                 let selected = spatialIndex?.strokesInsidePolygon(closedPoly, pageIndex: nil).map { $0.id } ?? []
                 interactionDelegate?.canvasDidCompleteLasso(polygon: closedPoly, selectedIDs: selected)
@@ -508,19 +596,40 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
 
         case .tape:
             tapePreviewLayer.path = nil
-            if let start = tapeStartPoint, let end = samples.last?.position ?? tapeCurrentPoint {
-                if start.distance(to: end) > 8 {
-                    interactionDelegate?.canvasDidCreateTapeStrip(start: start, end: end)
-                }
+            if let last = samples.last, (tapePoints.last?.distance(to: last.position) ?? 0) > 1.5 {
+                tapePoints.append(last.position)
             }
-            tapeStartPoint = nil
-            tapeCurrentPoint = nil
+            let bounds = RectD.bounding(points: tapePoints)
+            let span = hypot(bounds.width, bounds.height)
+            if span < 8.0, let tapPt = tapePoints.first {
+                if let hitTape = hitTestTapeStrip(at: tapPt) {
+                    interactionDelegate?.canvasDidTapTapeStrip(id: hitTape.id)
+                }
+            } else if tapePoints.count >= 2 {
+                interactionDelegate?.canvasDidCreateTapeStrip(points: tapePoints)
+            }
+            tapePoints.removeAll()
 
         case .pointer:
-            DispatchQueue.main.asyncAfter(deadline: .now() + (activePointerHasTail ? 0.55 : 0.12)) { [weak self] in
-                self?.pointerTrail.removeAll()
-                self?.pointerOverlayLayer.path = nil
+            let item = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                let fade = CABasicAnimation(keyPath: "opacity")
+                fade.fromValue = 1.0
+                fade.toValue = 0.0
+                fade.duration = 0.45
+                fade.isRemovedOnCompletion = true
+                self.pointerOverlayLayer.add(fade, forKey: "fadePointer")
+                self.pointerOverlayLayer.opacity = 0.0
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.46) { [weak self] in
+                    guard let self, self.activePencilTouch == nil else { return }
+                    self.pointerTrail.removeAll()
+                    self.pointerOverlayLayer.path = nil
+                    self.pointerOverlayLayer.opacity = 1.0
+                }
             }
+            pointerFadeWorkItem?.cancel()
+            pointerFadeWorkItem = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + (activePointerHasTail ? 0.50 : 0.16), execute: item)
 
         default:
             break
@@ -550,15 +659,30 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
         snappedRulerEdge = nil
         lastHoldMotionAnchor = nil
         renderer?.activeStrokeSnapshot = nil
+        renderer?.selectedStrokeTranslation = .zero
+        isDraggingLassoSelection = false
+        lassoDragAnchor = nil
         lassoPoints.removeAll()
         lassoOverlayLayer.path = nil
         shapeStartPoint = nil
         shapeCurrentPoint = nil
         shapePreviewLayer.path = nil
-        tapeStartPoint = nil
-        tapeCurrentPoint = nil
+        tapePoints.removeAll()
         tapePreviewLayer.path = nil
         lastErasePoint = nil
+    }
+
+    private func hitTestTapeStrip(at point: Vec2) -> TapeStrip? {
+        for tape in existingTapes.reversed() {
+            let pts = tape.pathPoints
+            let hitR = max(16.0, tape.thickness * 0.65)
+            for idx in 0..<max(0, pts.count - 1) {
+                if HoldToSnapRecognizer.pointToSegmentDistance(point, pts[idx], pts[idx + 1]) <= hitR {
+                    return tape
+                }
+            }
+        }
+        return nil
     }
 
     private func currentInkToolKind() -> InkToolKind {
@@ -777,14 +901,23 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
     }
 
     private func updateTapePreviewOverlay() {
-        guard let renderer, let start = tapeStartPoint, let cur = tapeCurrentPoint else {
+        guard let renderer, tapePoints.count >= 2 else {
             tapePreviewLayer.path = nil
             return
         }
         let path = UIBezierPath()
-        path.move(to: renderer.viewport.canvasToView(start))
-        path.addLine(to: renderer.viewport.canvasToView(cur))
-        tapePreviewLayer.strokeColor = UIColor(rgba: activeTapeColor).withAlphaComponent(0.82).cgColor
+        let vPts = tapePoints.map { renderer.viewport.canvasToView($0) }
+        path.move(to: vPts[0])
+        if vPts.count == 2 {
+            path.addLine(to: vPts[1])
+        } else {
+            for i in 1..<(vPts.count - 1) {
+                let mid = CGPoint(x: (vPts[i].x + vPts[i + 1].x) * 0.5, y: (vPts[i].y + vPts[i + 1].y) * 0.5)
+                path.addQuadCurve(to: mid, controlPoint: vPts[i])
+            }
+            if let last = vPts.last { path.addLine(to: last) }
+        }
+        tapePreviewLayer.strokeColor = UIColor(rgba: activeTapeColor).withAlphaComponent(0.84).cgColor
         tapePreviewLayer.lineWidth = CGFloat(activeTapeThickness) * renderer.viewport.zoom
         tapePreviewLayer.path = path.cgPath
     }
@@ -794,20 +927,31 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
             pointerOverlayLayer.path = nil
             return
         }
-        pointerOverlayLayer.strokeColor = UIColor(rgba: activePointerColor).withAlphaComponent(0.88).cgColor
+        let glowCol = UIColor(rgba: activePointerColor)
+        pointerOverlayLayer.strokeColor = glowCol.withAlphaComponent(0.95).cgColor
+        pointerOverlayLayer.shadowColor = glowCol.cgColor
+        pointerOverlayLayer.shadowRadius = 9.0
+        pointerOverlayLayer.shadowOpacity = 0.85
         if !activePointerHasTail || pointerTrail.count == 1, let last = pointerTrail.last {
             let vp = renderer.viewport.canvasToView(last)
             let r = max(7.0, CGFloat(activeBaseWidth) * renderer.viewport.zoom * 1.4)
-            pointerOverlayLayer.fillColor = UIColor(rgba: activePointerColor).withAlphaComponent(0.88).cgColor
+            pointerOverlayLayer.fillColor = glowCol.withAlphaComponent(0.92).cgColor
             pointerOverlayLayer.path = UIBezierPath(ovalIn: CGRect(x: vp.x - r, y: vp.y - r, width: r * 2, height: r * 2)).cgPath
             return
         }
         pointerOverlayLayer.fillColor = UIColor.clear.cgColor
         pointerOverlayLayer.lineWidth = max(4.5, CGFloat(activeBaseWidth) * renderer.viewport.zoom)
+        let vPts = pointerTrail.map { renderer.viewport.canvasToView($0) }
         let path = UIBezierPath()
-        path.move(to: renderer.viewport.canvasToView(pointerTrail[0]))
-        for pt in pointerTrail.dropFirst() {
-            path.addLine(to: renderer.viewport.canvasToView(pt))
+        path.move(to: vPts[0])
+        if vPts.count == 2 {
+            path.addLine(to: vPts[1])
+        } else {
+            for i in 1..<(vPts.count - 1) {
+                let mid = CGPoint(x: (vPts[i].x + vPts[i + 1].x) * 0.5, y: (vPts[i].y + vPts[i + 1].y) * 0.5)
+                path.addQuadCurve(to: mid, controlPoint: vPts[i])
+            }
+            if let last = vPts.last { path.addLine(to: last) }
         }
         pointerOverlayLayer.path = path.cgPath
     }
@@ -864,6 +1008,27 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
         }
     }
 
+    @objc private func handleSingleFingerTap(_ gesture: UITapGestureRecognizer) {
+        guard gesture.state == .ended, let renderer else { return }
+        let loc = gesture.location(in: self)
+        let pt = renderer.viewport.viewToCanvas(loc)
+        // Always allow tapping Tape strips to toggle reveal/hide without blocking other tools!
+        if let hitTape = hitTestTapeStrip(at: pt) {
+            interactionDelegate?.canvasDidTapTapeStrip(id: hitTape.id)
+            return
+        }
+        if activeTool == .lasso,
+           let selRect = currentLassoSelectionRect,
+           selRect.width > 0,
+           !selRect.insetBy(dx: -16.0 / max(Double(renderer.viewport.zoom), 0.25), dy: -16.0 / max(Double(renderer.viewport.zoom), 0.25)).contains(pt) {
+            interactionDelegate?.canvasDidClearLassoSelection()
+            return
+        }
+        if activeTool == .textBox {
+            interactionDelegate?.canvasDidTapTextCanvas(at: pt)
+        }
+    }
+
     @objc private func handleTwoFingerTap(_ gesture: UITapGestureRecognizer) {
         guard settings.twoFingerTapUndoEnabled, gesture.state == .ended else { return }
         interactionDelegate?.canvasDidRequestTwoFingerUndo()
@@ -878,6 +1043,24 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
         if gesture.state == .recognized {
             interactionDelegate?.canvasDidRequestMultiNoteSwitcher()
         }
+    }
+
+    public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if gestureRecognizer == hoverRecognizer {
+            return true
+        }
+        // Strictly ignore Apple Pencil in all pan/pinch/tap gestures so Pencil ink can never be cancelled
+        if touch.type == .pencil {
+            return false
+        }
+        // Prevent palm rest from triggering pan while holding/writing with Pencil
+        if activePencilTouch != nil {
+            return false
+        }
+        if gestureRecognizer == panGesture && touch.majorRadius > 30.0 {
+            return false
+        }
+        return true
     }
 
     public func gestureRecognizer(

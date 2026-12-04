@@ -58,12 +58,22 @@ public struct ColorRGBA: Codable, Hashable, Sendable {
         if luminance > 0.92 {
             return ColorRGBA(r: 0.06, g: 0.06, b: 0.08, a: a)
         }
-        // Invert lightness slightly for achromatic grays while preserving chromatic saturation
         let maxC = max(r, max(g, b))
         let minC = min(r, min(g, b))
+        // Invert lightness slightly for achromatic grays while preserving chromatic saturation
         if maxC - minC < 0.12 {
             let v = max(0.08, min(0.95, 1.0 - luminance))
             return ColorRGBA(r: v, g: v, b: v, a: a)
+        }
+        // Boost dark chromatic inks (e.g. deep navy) so they stay crisp & vivid on jet-black paper
+        if luminance < 0.34 {
+            let boost = min(1.85, 0.38 / max(luminance, 0.06))
+            return ColorRGBA(
+                r: min(1.0, r * boost + 0.08),
+                g: min(1.0, g * boost + 0.08),
+                b: min(1.0, b * boost + 0.08),
+                a: a
+            )
         }
         return self
     }
@@ -378,16 +388,22 @@ public struct TapeStrip: Identifiable, Codable, Hashable, Sendable {
     public var id: UUID
     public var start: Vec2
     public var end: Vec2
+    public var points: [Vec2]
     public var thickness: Double
     public var color: ColorRGBA
     public var pattern: TapePatternStyle
     public var isRevealed: Bool
     public var pageIndex: Int
 
+    public var pathPoints: [Vec2] {
+        points.count >= 2 ? points : [start, end]
+    }
+
     public init(
         id: UUID = UUID(),
         start: Vec2,
         end: Vec2,
+        points: [Vec2] = [],
         thickness: Double = 28.0,
         color: ColorRGBA = ColorRGBA(hex: "#414754"),
         pattern: TapePatternStyle = .diagonalStripes,
@@ -395,8 +411,9 @@ public struct TapeStrip: Identifiable, Codable, Hashable, Sendable {
         pageIndex: Int = 0
     ) {
         self.id = id
-        self.start = start
-        self.end = end
+        self.start = points.first ?? start
+        self.end = points.last ?? end
+        self.points = points.count >= 2 ? points : [start, end]
         self.thickness = thickness
         self.color = color
         self.pattern = pattern
@@ -405,7 +422,7 @@ public struct TapeStrip: Identifiable, Codable, Hashable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, start, end, thickness, color, pattern, isRevealed, pageIndex
+        case id, start, end, points, thickness, color, pattern, isRevealed, pageIndex
     }
 
     public init(from decoder: Decoder) throws {
@@ -413,6 +430,8 @@ public struct TapeStrip: Identifiable, Codable, Hashable, Sendable {
         id = try c.decode(UUID.self, forKey: .id)
         start = try c.decode(Vec2.self, forKey: .start)
         end = try c.decode(Vec2.self, forKey: .end)
+        let decodedPts = try c.decodeIfPresent([Vec2].self, forKey: .points) ?? []
+        points = decodedPts.count >= 2 ? decodedPts : [start, end]
         thickness = try c.decode(Double.self, forKey: .thickness)
         color = try c.decode(ColorRGBA.self, forKey: .color)
         pattern = try c.decodeIfPresent(TapePatternStyle.self, forKey: .pattern) ?? .diagonalStripes
@@ -425,30 +444,71 @@ public struct NoteTextBox: Identifiable, Codable, Hashable, Sendable {
     public var id: UUID
     public var rect: RectD
     public var text: String
+    public var fontFamily: String
     public var fontSize: Double
     public var color: ColorRGBA
+    public var isBold: Bool
+    public var isItalic: Bool
+    public var isUnderline: Bool
+    public var textAlignmentRaw: Int
     public var isRTL: Bool
     public var narrowMargins: Bool
+    public var isDocumentFlow: Bool
     public var pageIndex: Int
 
     public init(
         id: UUID = UUID(),
         rect: RectD,
         text: String,
+        fontFamily: String = "Inter",
         fontSize: Double = 14.0,
         color: ColorRGBA = .black,
+        isBold: Bool = false,
+        isItalic: Bool = false,
+        isUnderline: Bool = false,
+        textAlignmentRaw: Int = 0,
         isRTL: Bool = false,
         narrowMargins: Bool = false,
+        isDocumentFlow: Bool = false,
         pageIndex: Int = 0
     ) {
         self.id = id
         self.rect = rect
         self.text = text
+        self.fontFamily = fontFamily
         self.fontSize = fontSize
         self.color = color
+        self.isBold = isBold
+        self.isItalic = isItalic
+        self.isUnderline = isUnderline
+        self.textAlignmentRaw = textAlignmentRaw
         self.isRTL = isRTL
         self.narrowMargins = narrowMargins
+        self.isDocumentFlow = isDocumentFlow
         self.pageIndex = pageIndex
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, rect, text, fontFamily, fontSize, color, isBold, isItalic, isUnderline
+        case textAlignmentRaw, isRTL, narrowMargins, isDocumentFlow, pageIndex
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        rect = try c.decode(RectD.self, forKey: .rect)
+        text = try c.decode(String.self, forKey: .text)
+        fontFamily = try c.decodeIfPresent(String.self, forKey: .fontFamily) ?? "Inter"
+        fontSize = try c.decode(Double.self, forKey: .fontSize)
+        color = try c.decode(ColorRGBA.self, forKey: .color)
+        isBold = try c.decodeIfPresent(Bool.self, forKey: .isBold) ?? false
+        isItalic = try c.decodeIfPresent(Bool.self, forKey: .isItalic) ?? false
+        isUnderline = try c.decodeIfPresent(Bool.self, forKey: .isUnderline) ?? false
+        textAlignmentRaw = try c.decodeIfPresent(Int.self, forKey: .textAlignmentRaw) ?? 0
+        isRTL = try c.decodeIfPresent(Bool.self, forKey: .isRTL) ?? false
+        narrowMargins = try c.decodeIfPresent(Bool.self, forKey: .narrowMargins) ?? false
+        isDocumentFlow = try c.decodeIfPresent(Bool.self, forKey: .isDocumentFlow) ?? false
+        pageIndex = try c.decodeIfPresent(Int.self, forKey: .pageIndex) ?? 0
     }
 }
 
@@ -754,6 +814,33 @@ public struct VeritasSettings: Codable, Hashable, Sendable {
     public var threeFingerTapRedoEnabled: Bool = true
     public var applePencilHoverEnabled: Bool = true
     public var pencilDoubleTapTogglesEraser: Bool = true
+    public var fingerPansOnly: Bool = true
 
     public init() {}
+
+    enum CodingKeys: String, CodingKey {
+        case theme, matchSystemAppearance, contentMatchesTheme, colorfulFolders, keepScreenAwake
+        case toolbarDock, defaultLayoutMode, narrowMargins, sharpMediaCorners, showStatusBarInEditor
+        case twoFingerTapUndoEnabled, threeFingerTapRedoEnabled, applePencilHoverEnabled
+        case pencilDoubleTapTogglesEraser, fingerPansOnly
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        theme = try c.decodeIfPresent(VeritasThemeID.self, forKey: .theme) ?? .coreLight
+        matchSystemAppearance = try c.decodeIfPresent(Bool.self, forKey: .matchSystemAppearance) ?? false
+        contentMatchesTheme = try c.decodeIfPresent(Bool.self, forKey: .contentMatchesTheme) ?? true
+        colorfulFolders = try c.decodeIfPresent(Bool.self, forKey: .colorfulFolders) ?? true
+        keepScreenAwake = try c.decodeIfPresent(Bool.self, forKey: .keepScreenAwake) ?? false
+        toolbarDock = try c.decodeIfPresent(ToolbarDockEdge.self, forKey: .toolbarDock) ?? .top
+        defaultLayoutMode = try c.decodeIfPresent(CanvasLayoutMode.self, forKey: .defaultLayoutMode) ?? .seamless
+        narrowMargins = try c.decodeIfPresent(Bool.self, forKey: .narrowMargins) ?? false
+        sharpMediaCorners = try c.decodeIfPresent(Bool.self, forKey: .sharpMediaCorners) ?? true
+        showStatusBarInEditor = try c.decodeIfPresent(Bool.self, forKey: .showStatusBarInEditor) ?? false
+        twoFingerTapUndoEnabled = try c.decodeIfPresent(Bool.self, forKey: .twoFingerTapUndoEnabled) ?? true
+        threeFingerTapRedoEnabled = try c.decodeIfPresent(Bool.self, forKey: .threeFingerTapRedoEnabled) ?? true
+        applePencilHoverEnabled = try c.decodeIfPresent(Bool.self, forKey: .applePencilHoverEnabled) ?? true
+        pencilDoubleTapTogglesEraser = try c.decodeIfPresent(Bool.self, forKey: .pencilDoubleTapTogglesEraser) ?? true
+        fingerPansOnly = try c.decodeIfPresent(Bool.self, forKey: .fingerPansOnly) ?? true
+    }
 }

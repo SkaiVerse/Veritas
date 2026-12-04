@@ -88,17 +88,32 @@ public final class NotabilityArchiveImporter {
         var layoutMode: CanvasLayoutMode = .seamless
         var paperSize: PaperSizePreset = .letter
         var pages: [VeritasPage] = []
-        var strokes: [InkStroke] = []
         var skippedUnknownOps = 0
-        var inkPayloadType15Count = 0
 
-        for op in ops {
+        struct DecodedInkRecord {
+            let opID: UInt64
+            var timestamp: UInt64
+            var origin: Vec2
+            var rawTool: UInt8
+            var rawStyle: UInt8
+            var rawTapePattern: UInt8
+            var colorRaw: UInt32
+            var width: Double
+            var elements: [PathElementDecoder.DecodedElement]
+            var isDeleted: Bool = false
+        }
+
+        var inkOrder: [UInt64] = []
+        var inkRecords: [UInt64: DecodedInkRecord] = [:]
+
+        for (opIndex, op) in ops.enumerated() {
             let payloadType = op.uint8(slot: 4)
             guard let payload = op.indirectTable(slot: 5) else {
                 skippedUnknownOps += 1
                 continue
             }
             let opTimestamp = op.uint64(slot: 1) ?? createdAtMs
+            let opEntityID = op.uint64(slot: 2) ?? UInt64(opIndex)
 
             switch payloadType {
             case 1:
@@ -131,63 +146,162 @@ public final class NotabilityArchiveImporter {
                 pages.append(VeritasPage(index: pages.count, width: sz.width, height: sz.height))
 
             case 15:
-                // CreateInk
-                inkPayloadType15Count += 1
+                // CreateInk (exact Model.framework slots: 1=origin, 4=tool, 5=style, 6=tapePattern, 7=color, 8=width, 9=centerPath)
                 let originTuple = payload.pointF32(slot: 1) ?? (0, 0)
                 let origin = Vec2(originTuple.0, originTuple.1)
+                let rawTool = payload.uint8(slot: 4, default: 0)
+                let rawStyle = payload.uint8(slot: 5, default: 0)
+                let rawTapePattern = payload.uint8(slot: 6, default: 0)
                 let colorRaw = payload.uint32(slot: 7) ?? 0xFF000000
-                let color = ColorRGBA(notabilityABGR: colorRaw)
                 let width = Double(payload.float32(slot: 8) ?? 3.1875)
-                let rawTool = payload.uint8(slot: 5, default: 0)
-                let rawStyle = payload.uint8(slot: 6, default: 0)
 
-                guard let pathBytes = payload.byteVector(slot: 9) else {
-                    warnings.append("CreateInk op missing centerPath bytes")
-                    continue
-                }
-                do {
-                    let elements = try PathElementDecoder.decodeElements(from: pathBytes)
-                    let subpathGroups = PathElementDecoder.toSubpathCubicSegmentGroups(elements: elements, origin: origin, strokeWidth: width)
-                    guard !subpathGroups.isEmpty else { continue }
-
-                    let inferredTool: InkToolKind
-                    if color.a < 0.92 || rawTool == 1 {
-                        inferredTool = .highlighter
-                    } else if rawStyle == 4 {
-                        inferredTool = .calligraphy
-                    } else if rawStyle == 5 {
-                        inferredTool = .pencil
-                    } else if elements.contains(where: { abs($0.widthFraction - 1.0) > 0.02 || abs($0.force - 1.0) > 0.02 }) {
-                        inferredTool = .fountain
-                    } else {
-                        inferredTool = .pen
+                var initialElements: [PathElementDecoder.DecodedElement] = []
+                if let pathBytes = payload.byteVector(slot: 9) ?? payload.byteVector(slot: 10), !pathBytes.isEmpty {
+                    do {
+                        initialElements = try PathElementDecoder.decodeElements(from: pathBytes)
+                    } catch {
+                        warnings.append("Skipped malformed CreateInk path: \(error.localizedDescription)")
                     }
-
-                    let dash: InkDashPattern
-                    if rawStyle == 2 { dash = .dashed }
-                    else if rawStyle == 3 { dash = .dotted }
-                    else { dash = .solid }
-
-                    for segs in subpathGroups where !segs.isEmpty {
-                        let stroke = InkStroke(
-                            id: UUID(),
-                            tool: inferredTool,
-                            dashPattern: dash,
-                            color: color,
-                            baseWidth: width,
-                            pageIndex: 0,
-                            createdAtMs: opTimestamp,
-                            segments: segs
-                        )
-                        strokes.append(stroke)
-                    }
-                } catch {
-                    warnings.append("Skipped malformed CreateInk path: \(error.localizedDescription)")
                 }
+                let record = DecodedInkRecord(
+                    opID: opEntityID,
+                    timestamp: opTimestamp,
+                    origin: origin,
+                    rawTool: rawTool,
+                    rawStyle: rawStyle,
+                    rawTapePattern: rawTapePattern,
+                    colorRaw: colorRaw,
+                    width: width,
+                    elements: initialElements,
+                    isDeleted: false
+                )
+                if inkRecords[opEntityID] == nil {
+                    inkOrder.append(opEntityID)
+                }
+                inkRecords[opEntityID] = record
+
+            case 16:
+                // AddPathElements (appends live-recorded elements to a prior CreateInk)
+                guard let targetID = payload.uint64(slot: 0),
+                      let extraBytes = payload.byteVector(slot: 1),
+                      !extraBytes.isEmpty else { continue }
+                if let extraEls = try? PathElementDecoder.decodeElements(from: extraBytes) {
+                    inkRecords[targetID]?.elements.append(contentsOf: extraEls)
+                }
+
+            case 17:
+                // ModifyInk (replaces path elements on Partial Eraser, moves origin, or restyles strokes)
+                let targetIDs = payload.u64Vector(slot: 0)
+                guard !targetIDs.isEmpty else { continue }
+                let newOrigin = payload.pointF32(slot: 2).map { Vec2($0.0, $0.1) }
+                let hasStyle = payload.fieldOffset(slot: 5) != nil
+                let newStyle = payload.uint8(slot: 5, default: 0)
+                let newColor = payload.uint32(slot: 6)
+                let newWidth = payload.float32(slot: 7).map { Double($0) }
+                let replacedBytes = payload.byteVector(slot: 8)
+                let replacedElements = replacedBytes.flatMap { bytes -> [PathElementDecoder.DecodedElement]? in
+                    bytes.isEmpty ? [] : (try? PathElementDecoder.decodeElements(from: bytes))
+                }
+                let hasTapePat = payload.fieldOffset(slot: 16) != nil
+                let newTapePat = payload.uint8(slot: 16, default: 0)
+
+                for id in targetIDs where inkRecords[id] != nil {
+                    if let newOrigin { inkRecords[id]?.origin = newOrigin }
+                    if hasStyle { inkRecords[id]?.rawStyle = newStyle }
+                    if let newColor { inkRecords[id]?.colorRaw = newColor }
+                    if let newWidth { inkRecords[id]?.width = newWidth }
+                    if let replacedElements { inkRecords[id]?.elements = replacedElements }
+                    if hasTapePat { inkRecords[id]?.rawTapePattern = newTapePat }
+                }
+
+            case 25:
+                // DeleteEntities (Whole Eraser / Lasso Delete / Undo-Delete CRDT tombs)
+                for delID in payload.u64Vector(slot: 0) {
+                    inkRecords[delID]?.isDeleted = true
+                }
+                for revID in payload.u64Vector(slot: 1) {
+                    inkRecords[revID]?.isDeleted = false
+                }
+
+            case 0...29:
+                // Recognized non-ink structural Notability operations (text edits, blocks, shapes, etc.)
+                break
 
             default:
                 // Forward-compatible graceful fallback for unsupported or newer op payloads
                 skippedUnknownOps += 1
+            }
+        }
+
+        var strokes: [InkStroke] = []
+        var tapes: [TapeStrip] = []
+
+        for entityID in inkOrder {
+            guard let record = inkRecords[entityID], !record.isDeleted, !record.elements.isEmpty else { continue }
+            let color = ColorRGBA(notabilityABGR: record.colorRaw)
+
+            // Tool 3 = Study Tape in Notability Model.InkTool
+            if record.rawTool == 3 {
+                let pts = PathElementDecoder.polylinePoints(elements: record.elements, origin: record.origin)
+                if let first = pts.first, let last = pts.last, pts.count >= 2 {
+                    let pat: TapePatternStyle
+                    switch record.rawTapePattern {
+                    case 0: pat = .solid
+                    case 1: pat = .diagonalStripes
+                    case 2: pat = .checkerboard
+                    case 3: pat = .dots
+                    default: pat = .crosshatch
+                    }
+                    tapes.append(TapeStrip(
+                        start: first,
+                        end: last,
+                        points: pts,
+                        thickness: max(8.0, record.width),
+                        color: color,
+                        pattern: pat,
+                        isRevealed: false,
+                        pageIndex: 0
+                    ))
+                }
+                continue
+            }
+
+            let subpathGroups = PathElementDecoder.toSubpathCubicSegmentGroups(
+                elements: record.elements,
+                origin: record.origin,
+                strokeWidth: record.width
+            )
+            guard !subpathGroups.isEmpty else { continue }
+
+            let inferredTool: InkToolKind
+            if record.rawTool == 2 || color.a < 0.92 {
+                inferredTool = .highlighter
+            } else if record.rawTool == 1 || record.rawStyle == 5 {
+                inferredTool = .pencil
+            } else if record.rawStyle == 4 {
+                inferredTool = .calligraphy
+            } else if record.elements.contains(where: { abs($0.widthFraction - 1.0) > 0.02 || abs($0.force - 1.0) > 0.02 }) {
+                inferredTool = .fountain
+            } else {
+                inferredTool = .pen
+            }
+
+            let dash: InkDashPattern
+            if record.rawStyle == 2 { dash = .dashed }
+            else if record.rawStyle == 3 { dash = .dotted }
+            else { dash = .solid }
+
+            for segs in subpathGroups where !segs.isEmpty {
+                strokes.append(InkStroke(
+                    id: UUID(),
+                    tool: inferredTool,
+                    dashPattern: dash,
+                    color: color,
+                    baseWidth: record.width,
+                    pageIndex: 0,
+                    createdAtMs: record.timestamp,
+                    segments: segs
+                ))
             }
         }
 
@@ -235,7 +349,8 @@ public final class NotabilityArchiveImporter {
             defaultFontSize: defaultFontSize,
             handwritingLanguage: handwritingLanguage,
             pages: pages,
-            strokes: strokes
+            strokes: strokes,
+            tapes: tapes
         )
 
         let report = NotabilityImportReport(
