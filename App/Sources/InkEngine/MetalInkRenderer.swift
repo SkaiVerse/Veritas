@@ -75,13 +75,28 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
 
     public init?(mtkView: MTKView) {
         guard let dev = mtkView.device ?? MTLCreateSystemDefaultDevice(),
-              let queue = dev.makeCommandQueue(),
-              let library = dev.makeDefaultLibrary(),
-              let inkVert = library.makeFunction(name: "inkVertexShader"),
+              let queue = dev.makeCommandQueue() else {
+            AppLogManager.shared.log(.error, category: "METAL", "Failed initializing Metal device or command queue.")
+            return nil
+        }
+
+        let library: MTLLibrary
+        if let defaultLib = dev.makeDefaultLibrary() {
+            library = defaultLib
+        } else {
+            do {
+                library = try dev.makeLibrary(source: Self.embeddedInkShaderSource, options: nil)
+            } catch {
+                AppLogManager.shared.log(.error, category: "METAL", "Failed compiling runtime Metal shader library: \(error.localizedDescription)")
+                return nil
+            }
+        }
+
+        guard let inkVert = library.makeFunction(name: "inkVertexShader"),
               let inkFrag = library.makeFunction(name: "inkFragmentShader"),
               let quadVert = library.makeFunction(name: "fullscreenQuadVertex"),
               let compFrag = library.makeFunction(name: "compositeLayerFragment") else {
-            AppLogManager.shared.log(.error, category: "METAL", "Failed initializing Metal device, command queue, or default shader library.")
+            AppLogManager.shared.log(.error, category: "METAL", "Failed locating shader functions in MTLLibrary.")
             return nil
         }
 
@@ -397,4 +412,136 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
         desc.storageMode = .private
         highlighterTexture = device.makeTexture(descriptor: desc)
     }
+
+    /// Embedded Metal Shading Language source matching InkShaders.metal so CI/iPad builds never fail
+    /// when external macOS MetalToolchain cryptex components are absent on CI runners.
+    private static let embeddedInkShaderSource = """
+    #include <metal_stdlib>
+    using namespace metal;
+
+    struct InkVertexIn {
+        float x;
+        float y;
+        float edgeSign;
+        float arcLength;
+        float halfWidth;
+        float force;
+        float altitude;
+        float azimuth;
+    };
+
+    struct StrokeUniforms {
+        float4x4 viewProjMatrix;
+        float4 color;
+        float zoomScale;
+        float toolKind;      // 0=pen, 1=fountain, 2=pencil, 3=calligraphy, 4=highlighter
+        float timePhase;
+        float grainStrength;
+    };
+
+    struct VertexOut {
+        float4 position [[position]];
+        float2 worldPos;
+        float edgeSign;
+        float arcLength;
+        float halfWidth;
+        float force;
+        float altitude;
+    };
+
+    static inline float hash21(float2 p) {
+        float3 p3 = fract(float3(p.xyx) * 0.1031f);
+        p3 += dot(p3, p3.yzx + 33.33f);
+        return fract((p3.x + p3.y) * p3.z);
+    }
+
+    static inline float valueNoise(float2 p) {
+        float2 i = floor(p);
+        float2 f = fract(p);
+        float2 u = f * f * (3.0f - 2.0f * f);
+        float a = hash21(i);
+        float b = hash21(i + float2(1.0f, 0.0f));
+        float c = hash21(i + float2(0.0f, 1.0f));
+        float d = hash21(i + float2(1.0f, 1.0f));
+        return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+    }
+
+    vertex VertexOut inkVertexShader(
+        uint vertexID [[vertex_id]],
+        const device InkVertexIn* vertices [[buffer(0)]],
+        constant StrokeUniforms& uniforms [[buffer(1)]]
+    ) {
+        InkVertexIn v = vertices[vertexID];
+        float4 world = float4(v.x, v.y, 0.0f, 1.0f);
+        VertexOut out;
+        out.position = uniforms.viewProjMatrix * world;
+        out.worldPos = float2(v.x, v.y);
+        out.edgeSign = v.edgeSign;
+        out.arcLength = v.arcLength;
+        out.halfWidth = v.halfWidth;
+        out.force = v.force;
+        out.altitude = v.altitude;
+        return out;
+    }
+
+    fragment float4 inkFragmentShader(
+        VertexOut in [[stage_in]],
+        constant StrokeUniforms& uniforms [[buffer(1)]]
+    ) {
+        float edgeDist = abs(in.edgeSign);
+        float feather = max(fwidth(edgeDist), 0.02f);
+        float coverage = 1.0f - smoothstep(1.0f - feather, 1.0f + feather * 0.35f, edgeDist);
+
+        float alpha = uniforms.color.a * coverage;
+
+        if (uniforms.toolKind > 1.5f && uniforms.toolKind < 2.5f) {
+            float grain1 = valueNoise(in.worldPos * 0.85f);
+            float grain2 = valueNoise(in.worldPos * 2.3f);
+            float paperTooth = grain1 * 0.65f + grain2 * 0.35f;
+
+            float tiltFactor = clamp((1.570796f - in.altitude) / (0.3f * 3.1415926f), 0.0f, 1.0f);
+            float forceDensity = clamp(in.force * 0.65f + 0.35f, 0.25f, 1.0f);
+            float threshold = mix(0.22f, 0.48f, tiltFactor) * (1.15f - forceDensity * 0.45f);
+            float grainMask = smoothstep(threshold - 0.18f, threshold + 0.22f, paperTooth);
+            float pencilEdge = 1.0f - smoothstep(0.65f, 1.0f, edgeDist);
+            alpha *= mix(0.45f, 1.0f, grainMask) * mix(0.75f, 1.0f, pencilEdge);
+        }
+
+        return float4(uniforms.color.rgb * alpha, alpha);
+    }
+
+    struct QuadVertexOut {
+        float4 position [[position]];
+        float2 uv;
+    };
+
+    vertex QuadVertexOut fullscreenQuadVertex(uint vertexID [[vertex_id]]) {
+        const float2 positions[4] = {
+            float2(-1.0f, -1.0f),
+            float2( 1.0f, -1.0f),
+            float2(-1.0f,  1.0f),
+            float2( 1.0f,  1.0f)
+        };
+        const float2 uvs[4] = {
+            float2(0.0f, 1.0f),
+            float2(1.0f, 1.0f),
+            float2(0.0f, 0.0f),
+            float2(1.0f, 0.0f)
+        };
+        QuadVertexOut out;
+        out.position = float4(positions[vertexID], 0.0f, 1.0f);
+        out.uv = uvs[vertexID];
+        return out;
+    }
+
+    fragment float4 compositeLayerFragment(
+        QuadVertexOut in [[stage_in]],
+        texture2d<float> layerTexture [[texture(0)]],
+        constant float& opacity [[buffer(0)]]
+    ) {
+        constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);
+        float4 texel = layerTexture.sample(s, in.uv);
+        return texel * opacity;
+    }
+    """
 }

@@ -34,6 +34,7 @@ targets:
       - path: App
         excludes:
           - "**/*.md"
+          - "**/*.metal"
           - "Info.plist"
           - "Veritas.entitlements"
     settings:
