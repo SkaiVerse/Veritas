@@ -181,11 +181,11 @@ public final class LiveInkStrokeBuilder {
         for raw in samples {
             let filtered = pointFilter.filter(sample: raw, stabilizationStrength: preset.stabilizationStrength)
 
-            // Deduplicate sub-pixel 240Hz jitter samples so velocity derivatives never spike on slow strokes
+            // Deduplicate only sub-quarter-pixel jitter so slow tiny handwriting strokes never feel magnetic or sticky
             if let prev = committedSamples.last {
                 let dist = filtered.position.distance(to: prev.position)
                 let dt = max(filtered.timestamp - prev.timestamp, 0.002)
-                if dist < 1.15 && dt < 0.03 {
+                if dist < 0.25 && dt < 0.012 {
                     continue
                 }
                 let speed = min(dist / dt, 900.0)
@@ -454,7 +454,7 @@ public enum StrokeTessellator {
         let count = samples.count
         guard count >= 2 else { return [] }
 
-        // Start semi-circle rounded endcap
+        // Start semi-circle rounded endcap (bridged with degenerate vertex into spine strip)
         let first = samples[0]
         let firstDir = (samples[1].pos - first.pos).normalized()
         let firstN = Vec2(-firstDir.y, firstDir.x)
@@ -462,50 +462,56 @@ public enum StrokeTessellator {
             center: first.pos,
             forward: Vec2(-firstDir.x, -firstDir.y),
             normal: firstN,
-            radius: first.width * 0.5,
+            radius: max(first.width * 0.5, 0.45),
             arc: 0,
             force: first.force,
             alt: first.alt,
             az: first.az,
             into: &vertices
         )
+        if let lastCapV = vertices.last {
+            // Degenerate bridge keeps triangle-strip parity intact when entering spine pairs
+            vertices.append(lastCapV)
+            let hw0 = Float(max(first.width * 0.5, 0.45))
+            let bridgeLeft = Vec2(first.pos.x + firstN.x * Double(hw0), first.pos.y + firstN.y * Double(hw0))
+            vertices.append(InkVertexData(
+                x: Float(bridgeLeft.x), y: Float(bridgeLeft.y), edgeSign: 1,
+                arcLength: 0, halfWidth: hw0,
+                force: Float(first.force), altitude: Float(first.alt), azimuth: Float(first.az)
+            ))
+        }
 
+        // Keep strictly paired (pLeft, pRight) vertices along the entire spine so triangle strip never inverts
+        var lastValidDir = firstDir
         for i in 0..<count {
             let cur = samples[i]
             let tangent: Vec2
-            var isSharpTurn = false
+            var bevelPairs: [Vec2]? = nil
             if i == 0 {
-                tangent = (samples[1].pos - cur.pos).normalized()
+                let d = samples[1].pos - cur.pos
+                tangent = d.lengthSquared > 1e-10 ? d.normalized() : lastValidDir
             } else if i == count - 1 {
-                tangent = (cur.pos - samples[i - 1].pos).normalized()
+                let d = cur.pos - samples[i - 1].pos
+                tangent = d.lengthSquared > 1e-10 ? d.normalized() : lastValidDir
             } else {
-                let dPrev = (cur.pos - samples[i - 1].pos).normalized()
-                let dNext = (samples[i + 1].pos - cur.pos).normalized()
+                let segPrev = cur.pos - samples[i - 1].pos
+                let segNext = samples[i + 1].pos - cur.pos
+                let dPrev = segPrev.lengthSquared > 1e-10 ? segPrev.normalized() : lastValidDir
+                let dNext = segNext.lengthSquared > 1e-10 ? segNext.normalized() : dPrev
                 let dotPN = dPrev.x * dNext.x + dPrev.y * dNext.y
                 let avg = dPrev + dNext
                 if dotPN < 0.25 || avg.lengthSquared <= 0.08 {
-                    isSharpTurn = true
+                    // Emit clean intermediate paired tangent normals (never breaking +1/-1 strip pairing)
+                    let midN = (dPrev - dNext).lengthSquared > 1e-8
+                        ? Vec2(-(dPrev + dNext).y, (dPrev + dNext).x).normalized()
+                        : dPrev
+                    bevelPairs = [dPrev, (dPrev + midN).normalized(), dNext]
                     tangent = dNext
                 } else {
                     tangent = avg.normalized()
                 }
-                if isSharpTurn {
-                    // Emit a smooth circular joint pivot to eliminate bowtie ribbon twists on sharp corners
-                    let rJoint = max(cur.width * 0.5, 0.45)
-                    appendCap(
-                        center: cur.pos,
-                        forward: dPrev,
-                        normal: Vec2(-dPrev.y, dPrev.x),
-                        radius: rJoint,
-                        arc: cur.arc,
-                        force: cur.force,
-                        alt: cur.alt,
-                        az: cur.az,
-                        into: &vertices
-                    )
-                }
             }
-            let normal = Vec2(-tangent.y, tangent.x)
+            lastValidDir = tangent
             let hw = Float(max(cur.width * 0.5, 0.45))
 
             // Optional dashed / dotted visibility encoded via zero half-width gaps
@@ -522,30 +528,43 @@ public enum StrokeTessellator {
             }
             let effectiveHW = gapVisible ? hw : 0.0
 
-            let pLeft = Vec2(cur.pos.x + normal.x * Double(effectiveHW), cur.pos.y + normal.y * Double(effectiveHW))
-            let pRight = Vec2(cur.pos.x - normal.x * Double(effectiveHW), cur.pos.y - normal.y * Double(effectiveHW))
+            let dirsToEmit = bevelPairs ?? [tangent]
+            for dir in dirsToEmit {
+                let normal = Vec2(-dir.y, dir.x)
+                let pLeft = Vec2(cur.pos.x + normal.x * Double(effectiveHW), cur.pos.y + normal.y * Double(effectiveHW))
+                let pRight = Vec2(cur.pos.x - normal.x * Double(effectiveHW), cur.pos.y - normal.y * Double(effectiveHW))
 
-            vertices.append(InkVertexData(
-                x: Float(pLeft.x), y: Float(pLeft.y), edgeSign: 1,
-                arcLength: Float(cur.arc), halfWidth: hw,
-                force: Float(cur.force), altitude: Float(cur.alt), azimuth: Float(cur.az)
-            ))
-            vertices.append(InkVertexData(
-                x: Float(pRight.x), y: Float(pRight.y), edgeSign: -1,
-                arcLength: Float(cur.arc), halfWidth: hw,
-                force: Float(cur.force), altitude: Float(cur.alt), azimuth: Float(cur.az)
-            ))
+                vertices.append(InkVertexData(
+                    x: Float(pLeft.x), y: Float(pLeft.y), edgeSign: 1,
+                    arcLength: Float(cur.arc), halfWidth: hw,
+                    force: Float(cur.force), altitude: Float(cur.alt), azimuth: Float(cur.az)
+                ))
+                vertices.append(InkVertexData(
+                    x: Float(pRight.x), y: Float(pRight.y), edgeSign: -1,
+                    arcLength: Float(cur.arc), halfWidth: hw,
+                    force: Float(cur.force), altitude: Float(cur.alt), azimuth: Float(cur.az)
+                ))
+            }
         }
 
-        // End semi-circle rounded endcap
+        // End semi-circle rounded endcap (bridged via degenerate vertex from spine)
         let last = samples[count - 1]
-        let lastDir = (last.pos - samples[count - 2].pos).normalized()
+        let lastSeg = last.pos - samples[count - 2].pos
+        let lastDir = lastSeg.lengthSquared > 1e-10 ? lastSeg.normalized() : lastValidDir
         let lastN = Vec2(-lastDir.y, lastDir.x)
+        if let prevSpineV = vertices.last {
+            vertices.append(prevSpineV)
+            vertices.append(InkVertexData(
+                x: Float(last.pos.x), y: Float(last.pos.y), edgeSign: 0,
+                arcLength: Float(last.arc), halfWidth: Float(max(last.width * 0.5, 0.45)),
+                force: Float(last.force), altitude: Float(last.alt), azimuth: Float(last.az)
+            ))
+        }
         appendCap(
             center: last.pos,
             forward: lastDir,
             normal: lastN,
-            radius: last.width * 0.5,
+            radius: max(last.width * 0.5, 0.45),
             arc: last.arc,
             force: last.force,
             alt: last.alt,
@@ -605,46 +624,83 @@ public enum HoldToSnapRecognizer {
     public enum RecognizedShape: Sendable {
         case line(start: Vec2, end: Vec2)
         case circle(center: Vec2, radius: Double)
+        case ellipse(rect: RectD)
         case rectangle(rect: RectD)
         case triangle(vertices: [Vec2])
     }
 
-    /// Inspects a completed freehand stroke on pause-and-hold and snaps if it clearly forms a clean shape.
+    /// Inspects a completed freehand stroke on pause-and-hold and snaps to clean geometry while preserving ellipses and right-angle triangles.
     public static func recognize(stroke: InkStroke) -> RecognizedShape? {
         let pts = stroke.segments.map { $0.p0 } + (stroke.segments.last.map { [$0.p1] } ?? [])
         guard pts.count >= 4, let first = pts.first, let last = pts.last else { return nil }
 
         let totalLen = zip(pts, pts.dropFirst()).reduce(0.0) { $0 + $1.0.distance(to: $1.1) }
-        guard totalLen > 24.0 else { return nil }
+        guard totalLen > 28.0 else { return nil }
 
         let endDist = first.distance(to: last)
         let bounds = RectD.bounding(points: pts)
         let diag = hypot(bounds.width, bounds.height)
 
         // 1. Open Straight Line check (end-to-end ratio >= 0.94)
-        if endDist / max(totalLen, 1.0) >= 0.94 && endDist > 20.0 {
+        if endDist / max(totalLen, 1.0) >= 0.94 && endDist > 24.0 {
             return .line(start: first, end: last)
         }
 
         // Closed shape threshold: start and end reasonably close
-        guard endDist <= max(28.0, diag * 0.28), bounds.width > 16, bounds.height > 16 else {
+        guard endDist <= max(30.0, diag * 0.28), bounds.width > 18, bounds.height > 18 else {
             return nil
         }
 
-        // 2. Circle check: variance of radii from centroid
+        // 2. Circle vs Ellipse check: normalized radial ellipse equation ((dx/rx)^2 + (dy/ry)^2 ≈ 1)
         let center = Vec2(bounds.midX, bounds.midY)
-        let radii = pts.map { $0.distance(to: center) }
-        let meanR = radii.reduce(0, +) / Double(radii.count)
-        let maxDev = radii.map { abs($0 - meanR) }.max() ?? 0
+        let rx = max(bounds.width * 0.5, 4.0)
+        let ry = max(bounds.height * 0.5, 4.0)
+        let radialNorms = pts.map { hypot(($0.x - center.x) / rx, ($0.y - center.y) / ry) }
+        let ellipseDev = radialNorms.map { abs($0 - 1.0) }.max() ?? 1.0
         let aspect = min(bounds.width, bounds.height) / max(bounds.width, bounds.height)
-        if meanR > 10 && maxDev / meanR < 0.22 && aspect > 0.72 {
-            return .circle(center: center, radius: meanR)
+
+        if ellipseDev < 0.24 {
+            if aspect >= 0.84 {
+                return .circle(center: center, radius: (rx + ry) * 0.5)
+            } else {
+                return .ellipse(rect: bounds)
+            }
         }
 
-        // 3. Corner counting via RDP simplification -> Triangle or Rectangle
-        let corners = simplifyCorners(pts, epsilon: max(8.0, diag * 0.08))
-        if corners.count == 3 || corners.count == 4 && corners.first!.distance(to: corners.last!) < 24 {
-            return .triangle(vertices: Array(corners.prefix(3)))
+        // 3. Corner counting via RDP simplification -> Right-Angle/General Triangle or Rectangle
+        let corners = simplifyCorners(pts, epsilon: max(8.0, diag * 0.075))
+        let isClosed3 = corners.count == 3 || (corners.count == 4 && corners[0].distance(to: corners[3]) < max(26.0, diag * 0.16))
+        if isClosed3 {
+            var tri = Array(corners.prefix(3))
+            // Snap nearly-right angles (~72°..108°) to an exact 90° right-angle corner preserving drawn orientation
+            for k in 0..<3 {
+                let a = tri[(k + 2) % 3]
+                let b = tri[k]
+                let c = tri[(k + 1) % 3]
+                let v1 = a - b
+                let v2 = c - b
+                let len1 = v1.length, len2 = v2.length
+                if len1 > 8 && len2 > 8 {
+                    let cosA = (v1.x * v2.x + v1.y * v2.y) / (len1 * len2)
+                    if abs(cosA) < 0.30 {
+                        // Snap longest leg axis if near-horizontal/vertical and project second leg perpendicular
+                        let u1: Vec2
+                        if abs(v1.x) > abs(v1.y) * 5.0 {
+                            u1 = Vec2(v1.x >= 0 ? 1 : -1, 0)
+                        } else if abs(v1.y) > abs(v1.x) * 5.0 {
+                            u1 = Vec2(0, v1.y >= 0 ? 1 : -1)
+                        } else {
+                            u1 = v1.normalized()
+                        }
+                        let perpSign = (u1.x * v2.y - u1.y * v2.x) >= 0 ? 1.0 : -1.0
+                        let u2 = Vec2(-u1.y * perpSign, u1.x * perpSign)
+                        tri[(k + 2) % 3] = b + u1 * len1
+                        tri[(k + 1) % 3] = b + u2 * len2
+                        break
+                    }
+                }
+            }
+            return .triangle(vertices: tri)
         }
         return .rectangle(rect: bounds)
     }

@@ -1,28 +1,32 @@
 import SwiftUI
+import UIKit
 import DocumentModel
 
 /// Procedural Notability-matched paper background renderer (Dot, College/Narrow/Wide Rule, Grid, Cornell, Isometric),
-/// template preview thumbnails, geometric shapes (with centered text labels), patterned active-recall tape strips,
-/// and search match bounding box highlights.
+/// template preview thumbnails, geometric shapes (with centered wrapped text labels), tileable patterned tape strips,
+/// embedded images/scans, and search match bounding box highlights.
 public struct PaperCanvasUnderlayView: View {
     public let document: VeritasDocument
     public let palette: VeritasThemePalette
     public let viewport: CanvasViewportTransform
     public let contentMatchesTheme: Bool
     public let highlightedHitRect: (pageIndex: Int, normRect: RectD)?
+    public let assetDirectory: URL?
 
     public init(
         document: VeritasDocument,
         palette: VeritasThemePalette,
         viewport: CanvasViewportTransform,
         contentMatchesTheme: Bool = true,
-        highlightedHitRect: (pageIndex: Int, normRect: RectD)?
+        highlightedHitRect: (pageIndex: Int, normRect: RectD)?,
+        assetDirectory: URL? = nil
     ) {
         self.document = document
         self.palette = palette
         self.viewport = viewport
         self.contentMatchesTheme = contentMatchesTheme
         self.highlightedHitRect = highlightedHitRect
+        self.assetDirectory = assetDirectory
     }
 
     private var effectivePaperBackground: Color {
@@ -95,10 +99,13 @@ public struct PaperCanvasUnderlayView: View {
                 }
             }
 
-            // 2. Geometric Shapes + centered labels
+            // 2. Embedded Photos & Scanned Document Images (drawn below ink and shapes)
+            drawEmbeddedImages(in: &ctx)
+
+            // 3. Geometric Shapes + centered wrapped labels
             drawShapes(in: &ctx)
 
-            // 3. Patterned Active-Recall Tape Strips
+            // 4. Seamless Tileable Active-Recall Tape Strips
             drawTapes(in: &ctx)
         }
         .allowsHitTesting(false)
@@ -234,7 +241,49 @@ public struct PaperCanvasUnderlayView: View {
         }
     }
 
-    // MARK: - Shapes & Labels
+    // MARK: - Embedded Photos & Scanned Document Images
+
+    private static let imageCache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 96
+        return c
+    }()
+
+    private func drawEmbeddedImages(in ctx: inout GraphicsContext) {
+        guard let assetDirectory, !document.images.isEmpty else { return }
+        for imgObj in document.images {
+            let fileURL = assetDirectory.appendingPathComponent(imgObj.assetFilename)
+            let cacheKey = fileURL.path as NSString
+            let uiImage: UIImage?
+            if let cached = Self.imageCache.object(forKey: cacheKey) {
+                uiImage = cached
+            } else if let loaded = UIImage(contentsOfFile: fileURL.path) {
+                Self.imageCache.setObject(loaded, forKey: cacheKey)
+                uiImage = loaded
+            } else {
+                uiImage = nil
+            }
+            guard let uiImage else { continue }
+
+            let tl = viewport.canvasToView(Vec2(imgObj.rect.x, imgObj.rect.y))
+            let rect = CGRect(
+                x: tl.x,
+                y: tl.y,
+                width: CGFloat(imgObj.rect.width) * viewport.zoom,
+                height: CGFloat(imgObj.rect.height) * viewport.zoom
+            )
+            ctx.drawLayer { layer in
+                if abs(imgObj.rotation) > 1e-4 {
+                    layer.translateBy(x: rect.midX, y: rect.midY)
+                    layer.rotate(by: .radians(imgObj.rotation))
+                    layer.translateBy(x: -rect.midX, y: -rect.midY)
+                }
+                layer.draw(Image(uiImage: uiImage), in: rect)
+            }
+        }
+    }
+
+    // MARK: - Shapes & Clipped Wrapped Labels
 
     private func drawShapes(in ctx: inout GraphicsContext) {
         for shape in document.shapes {
@@ -264,7 +313,7 @@ public struct PaperCanvasUnderlayView: View {
                 width: CGFloat(shape.rect.width) * viewport.zoom,
                 height: CGFloat(shape.rect.height) * viewport.zoom
             )
-            let path = Self.shapePath(for: shape.kind, in: rect)
+            let path = Self.shapePath(for: shape, in: rect)
             if let fill = shape.fillColor {
                 ctx.fill(path, with: .color(Color(rgba: fill).opacity(0.36)))
             }
@@ -287,12 +336,42 @@ public struct PaperCanvasUnderlayView: View {
                     }
                     return (palette.isDark && contentMatchesTheme) ? .white : .black
                 }()
-                let t = Text(label)
-                    .font(.system(size: max(10, 14 * viewport.zoom), weight: .medium))
-                    .foregroundStyle(textCol)
-                ctx.draw(t, at: CGPoint(x: rect.midX, y: rect.midY), anchor: .center)
+                let inset = min(rect.width * 0.16, 10 * viewport.zoom)
+                let textRect = rect.insetBy(dx: inset, dy: max(4, inset * 0.8))
+                if textRect.width > 8 && textRect.height > 8 {
+                    ctx.drawLayer { layer in
+                        layer.clip(to: path)
+                        let styledText = Text(label)
+                            .font(.system(size: max(9, 14 * viewport.zoom), weight: .medium))
+                            .foregroundColor(textCol)
+                        let resolved = layer.resolve(styledText)
+                        let measured = resolved.measure(in: textRect.size)
+                        let boxW = min(textRect.width, measured.width + 2)
+                        let boxH = min(textRect.height, measured.height + 2)
+                        let centeredRect = CGRect(
+                            x: textRect.minX + max(0, (textRect.width - boxW) * 0.5),
+                            y: textRect.minY + max(0, (textRect.height - boxH) * 0.5),
+                            width: boxW,
+                            height: boxH
+                        )
+                        layer.draw(resolved, in: centeredRect)
+                    }
+                }
             }
         }
+    }
+
+    public static func shapePath(for shape: ShapeObject, in rect: CGRect) -> Path {
+        if let verts = shape.customVertices, verts.count >= 3 {
+            var poly = Path()
+            poly.move(to: CGPoint(x: rect.minX + verts[0].x * rect.width, y: rect.minY + verts[0].y * rect.height))
+            for v in verts.dropFirst() {
+                poly.addLine(to: CGPoint(x: rect.minX + v.x * rect.width, y: rect.minY + v.y * rect.height))
+            }
+            poly.closeSubpath()
+            return poly
+        }
+        return shapePath(for: shape.kind, in: rect)
     }
 
     public static func shapePath(for kind: GeometricShapeKind, in rect: CGRect) -> Path {
@@ -340,7 +419,83 @@ public struct PaperCanvasUnderlayView: View {
         return path
     }
 
-    // MARK: - Patterned Active-Recall Tape Strips
+    // MARK: - Seamless Tileable Patterned Active-Recall Tape Strips
+
+    private static let tapeTileCache = NSCache<NSString, UIImage>()
+
+    public static func makeTapeTileImage(pattern: TapePatternStyle, baseColor: ColorRGBA) -> UIImage {
+        let key = "\(pattern.rawValue)-\(Int(baseColor.r * 255))-\(Int(baseColor.g * 255))-\(Int(baseColor.b * 255))" as NSString
+        if let cached = tapeTileCache.object(forKey: key) {
+            return cached
+        }
+
+        let tileSide: CGFloat = 24.0
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 2.0
+        format.opaque = true
+
+        let lum = 0.2126 * baseColor.r + 0.7152 * baseColor.g + 0.0722 * baseColor.b
+        let accentUIColor = (lum > 0.58)
+            ? UIColor(white: 0.0, alpha: 0.20)
+            : UIColor(white: 1.0, alpha: 0.28)
+        let baseUIColor = UIColor(rgba: ColorRGBA(r: baseColor.r, g: baseColor.g, b: baseColor.b, a: 1.0))
+
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: tileSide, height: tileSide), format: format)
+        let img = renderer.image { ctx in
+            let cg = ctx.cgContext
+            cg.setFillColor(baseUIColor.cgColor)
+            cg.fill(CGRect(x: 0, y: 0, width: tileSide, height: tileSide))
+
+            switch pattern {
+            case .solid:
+                break
+
+            case .diagonalStripes:
+                cg.setStrokeColor(accentUIColor.cgColor)
+                cg.setLineWidth(4.5)
+                cg.setLineCap(.square)
+                // Draw wrapped 45-degree stripes across neighbors so tile borders join cleanly
+                for offset in stride(from: -tileSide * 2, through: tileSide * 2, by: 12.0) {
+                    cg.move(to: CGPoint(x: offset, y: tileSide + 4))
+                    cg.addLine(to: CGPoint(x: offset + tileSide + 8, y: -4))
+                }
+                cg.strokePath()
+
+            case .checkerboard:
+                cg.setFillColor(accentUIColor.cgColor)
+                let half = tileSide * 0.5
+                cg.fill(CGRect(x: 0, y: 0, width: half, height: half))
+                cg.fill(CGRect(x: half, y: half, width: half, height: half))
+
+            case .dots:
+                cg.setFillColor(accentUIColor.cgColor)
+                let r: CGFloat = 2.8
+                let pts = [
+                    CGPoint(x: 6, y: 6),
+                    CGPoint(x: 18, y: 18),
+                    CGPoint(x: 18, y: 6),
+                    CGPoint(x: 6, y: 18)
+                ]
+                for pt in pts {
+                    cg.fillEllipse(in: CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2))
+                }
+
+            case .crosshatch:
+                cg.setStrokeColor(accentUIColor.cgColor)
+                cg.setLineWidth(1.6)
+                let step = tileSide * 0.5
+                for pos in [step * 0.5, step * 1.5] {
+                    cg.move(to: CGPoint(x: pos, y: 0))
+                    cg.addLine(to: CGPoint(x: pos, y: tileSide))
+                    cg.move(to: CGPoint(x: 0, y: pos))
+                    cg.addLine(to: CGPoint(x: tileSide, y: pos))
+                }
+                cg.strokePath()
+            }
+        }
+        tapeTileCache.setObject(img, forKey: key)
+        return img
+    }
 
     private func drawTapes(in ctx: inout GraphicsContext) {
         for tape in document.tapes {
@@ -369,40 +524,22 @@ public struct PaperCanvasUnderlayView: View {
                 continue
             }
 
-            // Opaque primary tape brush stroke body
-            ctx.stroke(
-                path,
-                with: .color(Color(rgba: tape.color)),
-                style: StrokeStyle(lineWidth: thickness, lineCap: .round, lineJoin: .round)
-            )
-
-            // Pattern accent overlay matching Notability Study Tape
-            switch tape.pattern {
-            case .solid:
-                break
-            case .diagonalStripes:
+            if tape.pattern == .solid {
                 ctx.stroke(
                     path,
-                    with: .color(Color.white.opacity(0.28)),
-                    style: StrokeStyle(lineWidth: thickness * 0.72, lineCap: .butt, lineJoin: .round, dash: [6 * viewport.zoom, 6 * viewport.zoom])
+                    with: .color(Color(rgba: tape.color)),
+                    style: StrokeStyle(lineWidth: thickness, lineCap: .round, lineJoin: .round)
                 )
-            case .checkerboard:
+            } else {
+                let tileImg = Self.makeTapeTileImage(pattern: tape.pattern, baseColor: tape.color)
                 ctx.stroke(
                     path,
-                    with: .color(Color.black.opacity(0.22)),
-                    style: StrokeStyle(lineWidth: thickness * 0.5, lineCap: .butt, lineJoin: .round, dash: [thickness * 0.5, thickness * 0.5])
-                )
-            case .dots:
-                ctx.stroke(
-                    path,
-                    with: .color(Color.white.opacity(0.45)),
-                    style: StrokeStyle(lineWidth: max(2, thickness * 0.25), lineCap: .round, lineJoin: .round, dash: [1, max(8, thickness * 0.55)])
-                )
-            case .crosshatch:
-                ctx.stroke(
-                    path,
-                    with: .color(Color.white.opacity(0.32)),
-                    style: StrokeStyle(lineWidth: thickness * 0.85, lineCap: .butt, lineJoin: .round, dash: [2 * viewport.zoom, 6 * viewport.zoom])
+                    with: .tiledImage(
+                        Image(uiImage: tileImg),
+                        origin: viewport.offset,
+                        scale: max(0.25, viewport.zoom)
+                    ),
+                    style: StrokeStyle(lineWidth: thickness, lineCap: .round, lineJoin: .round)
                 )
             }
         }

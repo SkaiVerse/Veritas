@@ -114,19 +114,25 @@ public final class VisionOCRIndexer: @unchecked Sendable {
                     let pdfOCR = performVisionOCR(
                         on: scannedCG,
                         languageCode: document.handwritingLanguage,
-                        sourceType: "pdf"
+                        sourceType: "pdf",
+                        drawRect: nil,
+                        pageSize: CGSize(width: page.width, height: page.height)
                     )
                     snippets.append(contentsOf: pdfOCR)
                 }
+                AppLogManager.shared.log(.info, category: "OCR", "Indexed PDF page \(pageIndex + 1) of '\(document.title)': \(snippets.count) snippets")
             }
         }
 
-        // 3. Render handwritten ink to offscreen high-contrast monochrome bitmap & run VNRecognizeTextRequest
-        if !pageStrokes.isEmpty, let cgImage = renderStrokesForOCR(pageStrokes, pageSize: CGSize(width: page.width, height: page.height)) {
+        // 3. Render handwritten ink to offscreen high-contrast monochrome bitmap (3x scale + 36pt margin) & run VNRecognizeTextRequest
+        if !pageStrokes.isEmpty,
+           let rendered = renderStrokesForOCR(pageStrokes, pageSize: CGSize(width: page.width, height: page.height)) {
             let inkOCR = performVisionOCR(
-                on: cgImage,
+                on: rendered.image,
                 languageCode: document.handwritingLanguage,
-                sourceType: "handwriting"
+                sourceType: "handwriting",
+                drawRect: rendered.drawRect,
+                pageSize: CGSize(width: page.width, height: page.height)
             )
             snippets.append(contentsOf: inkOCR)
         }
@@ -139,11 +145,19 @@ public final class VisionOCRIndexer: @unchecked Sendable {
         )
     }
 
-    private func performVisionOCR(on cgImage: CGImage, languageCode: String, sourceType: String) -> [RecognizedPageSnippet] {
+    private func performVisionOCR(
+        on cgImage: CGImage,
+        languageCode: String,
+        sourceType: String,
+        drawRect: CGRect?,
+        pageSize: CGSize
+    ) -> [RecognizedPageSnippet] {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = true
-        request.recognitionLanguages = [languageCode.replacingOccurrences(of: "_", with: "-")]
+        request.automaticallyDetectsLanguage = true
+        let primaryLang = languageCode.replacingOccurrences(of: "_", with: "-")
+        request.recognitionLanguages = primaryLang == "en-US" ? ["en-US"] : [primaryLang, "en-US"]
 
         let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
         guard (try? handler.perform([request])) != nil,
@@ -152,16 +166,30 @@ public final class VisionOCRIndexer: @unchecked Sendable {
         }
 
         var out: [RecognizedPageSnippet] = []
+        let hasValidDrawRect = (drawRect != nil && pageSize.width > 1 && pageSize.height > 1)
         for obs in observations {
             guard let top = obs.topCandidates(1).first else { continue }
             let box = obs.boundingBox
             let topLeftY = 1.0 - box.origin.y - box.size.height
-            let nr = RectD(
-                x: Double(box.origin.x),
-                y: Double(topLeftY),
-                width: Double(box.size.width),
-                height: Double(box.size.height)
-            )
+            let nr: RectD
+            if hasValidDrawRect, let dr = drawRect {
+                let absX = dr.origin.x + Double(box.origin.x) * Double(dr.width)
+                let absY = dr.origin.y + Double(topLeftY) * Double(dr.height)
+                let absW = Double(box.size.width) * Double(dr.width)
+                let absH = Double(box.size.height) * Double(dr.height)
+                let nx = max(0.0, min(0.98, absX / Double(pageSize.width)))
+                let ny = max(0.0, min(0.98, absY / Double(pageSize.height)))
+                let nw = max(0.02, min(1.0 - nx, absW / Double(pageSize.width)))
+                let nh = max(0.02, min(1.0 - ny, absH / Double(pageSize.height)))
+                nr = RectD(x: nx, y: ny, width: nw, height: nh)
+            } else {
+                nr = RectD(
+                    x: Double(box.origin.x),
+                    y: Double(topLeftY),
+                    width: Double(box.size.width),
+                    height: Double(box.size.height)
+                )
+            }
             out.append(RecognizedPageSnippet(text: top.string, normalizedRect: nr, sourceType: sourceType))
         }
         return out
@@ -170,9 +198,9 @@ public final class VisionOCRIndexer: @unchecked Sendable {
     private func renderPDFPageForOCR(_ pdfPage: PDFPage) -> CGImage? {
         let crop = pdfPage.bounds(for: .cropBox)
         guard crop.width > 1, crop.height > 1 else { return nil }
-        let targetW = min(max(Int(crop.width * 1.5), 768), 2000)
+        let targetW = min(max(Int(crop.width * 2.5), 1100), 2600)
         let scale = CGFloat(targetW) / crop.width
-        let targetH = max(256, min(2800, Int(crop.height * scale)))
+        let targetH = max(256, min(3600, Int(crop.height * scale)))
 
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1.0
@@ -190,16 +218,17 @@ public final class VisionOCRIndexer: @unchecked Sendable {
         return img.cgImage
     }
 
-    private func renderStrokesForOCR(_ strokes: [InkStroke], pageSize: CGSize) -> CGImage? {
-        // Compute tight ink bounds in whiteboard or paged mode so OCR works smoothly on huge canvases too
+    private func renderStrokesForOCR(_ strokes: [InkStroke], pageSize: CGSize) -> (image: CGImage, drawRect: CGRect)? {
+        let margin: CGFloat = 36.0
         let unionRect = strokes.dropFirst().reduce(strokes[0].bounds) { $0.union($1.bounds) }
-        let drawBounds = pageSize.width > 1600
+        let rawBounds = pageSize.width > 1600
             ? CGRect(x: unionRect.x, y: unionRect.y, width: max(unionRect.width, 100), height: max(unionRect.height, 100))
             : CGRect(origin: .zero, size: pageSize)
+        let drawBounds = rawBounds.insetBy(dx: -margin, dy: -margin)
 
-        let targetW = min(max(Int(drawBounds.width * 1.5), 512), 2400)
+        let targetW = min(max(Int(drawBounds.width * 3.0), 1024), 3200)
         let scale = CGFloat(targetW) / max(drawBounds.width, 1)
-        let targetH = max(256, min(3200, Int(drawBounds.height * scale)))
+        let targetH = max(320, min(4200, Int(drawBounds.height * scale)))
 
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1.0
@@ -215,22 +244,29 @@ public final class VisionOCRIndexer: @unchecked Sendable {
             cg.setLineCap(.round)
             cg.setLineJoin(.round)
             cg.setStrokeColor(UIColor.black.cgColor)
+            cg.setFillColor(UIColor.black.cgColor)
 
             for stroke in strokes where stroke.tool != .highlighter {
                 for seg in stroke.segments {
-                    let path = UIBezierPath()
-                    path.move(to: CGPoint(x: seg.p0.x, y: seg.p0.y))
-                    path.addCurve(
-                        to: CGPoint(x: seg.p1.x, y: seg.p1.y),
-                        controlPoint1: CGPoint(x: seg.cp1.x, y: seg.cp1.y),
-                        controlPoint2: CGPoint(x: seg.cp2.x, y: seg.cp2.y)
-                    )
-                    cg.addPath(path.cgPath)
-                    cg.setLineWidth(CGFloat(max(1.5, (seg.width0 + seg.width1) * 0.5)))
-                    cg.strokePath()
+                    let w = CGFloat(max(2.4, (seg.width0 + seg.width1) * 0.65))
+                    if seg.p0.distance(to: seg.p1) < 1.2 {
+                        let r = w * 0.5
+                        cg.fillEllipse(in: CGRect(x: seg.p0.x - r, y: seg.p0.y - r, width: w, height: w))
+                    } else {
+                        cg.beginPath()
+                        cg.move(to: CGPoint(x: seg.p0.x, y: seg.p0.y))
+                        cg.addCurve(
+                            to: CGPoint(x: seg.p1.x, y: seg.p1.y),
+                            control1: CGPoint(x: seg.cp1.x, y: seg.cp1.y),
+                            control2: CGPoint(x: seg.cp2.x, y: seg.cp2.y)
+                        )
+                        cg.setLineWidth(w)
+                        cg.strokePath()
+                    }
                 }
             }
         }
-        return image.cgImage
+        guard let cgImg = image.cgImage else { return nil }
+        return (cgImg, drawBounds)
     }
 }

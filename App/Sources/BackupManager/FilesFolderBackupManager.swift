@@ -11,8 +11,9 @@ public final class FilesFolderBackupManager: ObservableObject {
     private let bookmarkKey = "com.veritas.backup.folderBookmark"
     @Published public private(set) var destinationName: String?
     @Published public private(set) var lastBackupDate: Date?
-    @Published public private(set) var statusMessage: String = "No backup folder selected"
+    @Published public private(set) var statusMessage: String = "No custom folder selected (use Built-in Files or Connect Folder)"
     private var activePickerCoordinator: NativeFolderPickerCoordinator?
+    private var isPresentingPicker = false
 
     public init() {
         restoreSavedFolderDisplayName()
@@ -20,14 +21,17 @@ public final class FilesFolderBackupManager: ObservableObject {
 
     @MainActor
     public func presentNativeFolderPicker() {
+        guard !isPresentingPicker else { return }
         guard let presenter = Self.topMostViewController() else {
             statusMessage = "Unable to open Files folder picker (no active window)"
             AppLogManager.shared.log(.error, category: "BACKUP", "Native folder picker aborted: no topmost UIViewController")
             return
         }
 
+        isPresentingPicker = true
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder])
         picker.allowsMultipleSelection = false
+        picker.directoryURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
         picker.modalPresentationStyle = .formSheet
 
         let coordinator = NativeFolderPickerCoordinator(
@@ -42,12 +46,76 @@ public final class FilesFolderBackupManager: ObservableObject {
             },
             onFinish: { [weak self] in
                 self?.activePickerCoordinator = nil
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(350))
+                    self?.isPresentingPicker = false
+                }
             }
         )
         activePickerCoordinator = coordinator
         picker.delegate = coordinator
         AppLogManager.shared.log(.info, category: "BACKUP", "Presenting native UIDocumentPickerViewController for folder selection")
         presenter.present(picker, animated: true)
+    }
+
+    /// Presents UIDocumentPicker(forExporting:) so saving inside empty iCloud Drive / Google Drive folders works reliably.
+    @MainActor
+    public func exportBackupToFilesApp(store: VeritasLibraryStore) {
+        guard !isPresentingPicker else { return }
+        guard let presenter = Self.topMostViewController() else {
+            statusMessage = "Unable to open export sheet"
+            return
+        }
+
+        let stagingRoot = FileManager.default.temporaryDirectory.appendingPathComponent("VeritasBackup", isDirectory: true)
+        do {
+            if FileManager.default.fileExists(atPath: stagingRoot.path) {
+                try FileManager.default.removeItem(at: stagingRoot)
+            }
+            let count = try writeCompleteBackup(toBackupRoot: stagingRoot, store: store)
+            isPresentingPicker = true
+            let picker = UIDocumentPickerViewController(forExporting: [stagingRoot], asCopy: true)
+            picker.modalPresentationStyle = .formSheet
+            let coordinator = NativeFolderPickerCoordinator(
+                onPick: { [weak self] url in
+                    self?.lastBackupDate = Date()
+                    self?.statusMessage = "Exported \(count) notes & assets to \(url?.lastPathComponent ?? "Files")"
+                    AppLogManager.shared.log(.info, category: "BACKUP", "Exported VeritasBackup (\(count) notes) to Files")
+                },
+                onFinish: { [weak self] in
+                    self?.activePickerCoordinator = nil
+                    Task { @MainActor [weak self] in
+                        try? await Task.sleep(for: .milliseconds(350))
+                        self?.isPresentingPicker = false
+                    }
+                }
+            )
+            activePickerCoordinator = coordinator
+            picker.delegate = coordinator
+            presenter.present(picker, animated: true)
+        } catch {
+            isPresentingPicker = false
+            statusMessage = "Backup package error: \(error.localizedDescription)"
+            AppLogManager.shared.log(.error, category: "BACKUP", "Export backup package failed: \(error.localizedDescription)")
+        }
+    }
+
+    /// Zero-fail one-tap backup directly into On My iPad -> Veritas -> Backups (exposed via UIFileSharingEnabled).
+    public func backupToAppDocumentsFolder(store: VeritasLibraryStore) {
+        guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
+            statusMessage = "Documents folder unavailable"
+            return
+        }
+        let target = docs.appendingPathComponent("Backups/VeritasBackup", isDirectory: true)
+        do {
+            let count = try writeCompleteBackup(toBackupRoot: target, store: store)
+            lastBackupDate = Date()
+            statusMessage = "Saved \(count) notes + assets to On My iPad -> Veritas -> Backups"
+            AppLogManager.shared.log(.info, category: "BACKUP", "Saved built-in Files backup (\(count) notes)")
+        } catch {
+            statusMessage = "Built-in Files backup error: \(error.localizedDescription)"
+            AppLogManager.shared.log(.error, category: "BACKUP", "Built-in Files backup failed: \(error.localizedDescription)")
+        }
     }
 
     @MainActor
@@ -118,36 +186,64 @@ public final class FilesFolderBackupManager: ObservableObject {
 
         do {
             let backupDir = url.appendingPathComponent("VeritasBackup", isDirectory: true)
-            let notesBackup = backupDir.appendingPathComponent("Notes", isDirectory: true)
-            try FileManager.default.createDirectory(at: notesBackup, withIntermediateDirectories: true)
-
-            let manifestSrc = store.rootDirectory.appendingPathComponent("manifest.json")
-            if FileManager.default.fileExists(atPath: manifestSrc.path) {
-                let manifestDst = backupDir.appendingPathComponent("manifest.json")
-                if FileManager.default.fileExists(atPath: manifestDst.path) {
-                    try FileManager.default.removeItem(at: manifestDst)
-                }
-                try FileManager.default.copyItem(at: manifestSrc, to: manifestDst)
-            }
-
-            let files = (try? FileManager.default.contentsOfDirectory(at: store.notesDirectory, includingPropertiesForKeys: nil)) ?? []
-            var copiedCount = 0
-            for file in files {
-                let dst = notesBackup.appendingPathComponent(file.lastPathComponent)
-                if FileManager.default.fileExists(atPath: dst.path) {
-                    try? FileManager.default.removeItem(at: dst)
-                }
-                try FileManager.default.copyItem(at: file, to: dst)
-                copiedCount += 1
-            }
-
+            let copiedCount = try writeCompleteBackup(toBackupRoot: backupDir, store: store)
             lastBackupDate = Date()
-            statusMessage = "Backed up \(copiedCount) notes to \(url.lastPathComponent)"
-            AppLogManager.shared.log(.info, category: "BACKUP", "Backed up \(copiedCount) notes to \(url.lastPathComponent)")
+            statusMessage = "Backed up \(copiedCount) notes + assets to \(url.lastPathComponent)"
+            AppLogManager.shared.log(.info, category: "BACKUP", "Backed up \(copiedCount) notes & assets to \(url.lastPathComponent)")
         } catch {
             statusMessage = "Backup error: \(error.localizedDescription)"
             AppLogManager.shared.log(.error, category: "BACKUP", "Backup error: \(error.localizedDescription)")
         }
+    }
+
+    private func writeCompleteBackup(toBackupRoot backupDir: URL, store: VeritasLibraryStore) throws -> Int {
+        let fm = FileManager.default
+        let notesBackup = backupDir.appendingPathComponent("Notes", isDirectory: true)
+        let assetsBackup = backupDir.appendingPathComponent("Assets", isDirectory: true)
+        let subjectsBackup = backupDir.appendingPathComponent("Subjects", isDirectory: true)
+        try fm.createDirectory(at: notesBackup, withIntermediateDirectories: true)
+        try fm.createDirectory(at: assetsBackup, withIntermediateDirectories: true)
+        try fm.createDirectory(at: subjectsBackup, withIntermediateDirectories: true)
+
+        let manifestSrc = store.rootDirectory.appendingPathComponent("manifest.json")
+        if fm.fileExists(atPath: manifestSrc.path) {
+            let manifestDst = backupDir.appendingPathComponent("manifest.json")
+            if fm.fileExists(atPath: manifestDst.path) { try? fm.removeItem(at: manifestDst) }
+            try fm.copyItem(at: manifestSrc, to: manifestDst)
+        }
+
+        let files = (try? fm.contentsOfDirectory(at: store.notesDirectory, includingPropertiesForKeys: nil)) ?? []
+        var copiedCount = 0
+        for file in files {
+            let dst = notesBackup.appendingPathComponent(file.lastPathComponent)
+            if fm.fileExists(atPath: dst.path) { try? fm.removeItem(at: dst) }
+            try fm.copyItem(at: file, to: dst)
+            copiedCount += 1
+        }
+
+        // Full Asset Parity: PDFs, embedded photos, scans, and audio recordings
+        let assetFolders = (try? fm.contentsOfDirectory(at: store.assetsDirectory, includingPropertiesForKeys: nil)) ?? []
+        for folder in assetFolders {
+            let dst = assetsBackup.appendingPathComponent(folder.lastPathComponent, isDirectory: true)
+            if fm.fileExists(atPath: dst.path) { try? fm.removeItem(at: dst) }
+            try? fm.copyItem(at: folder, to: dst)
+        }
+
+        // Subject-organized human-readable Vector PDF mirror
+        let manifest = store.loadManifestOrBootstrap()
+        let subjectNames = Dictionary(uniqueKeysWithValues: manifest.subjects.map { ($0.id, $0.name) })
+        for summary in manifest.summaries where summary.deletedAt == nil {
+            guard let doc = try? store.loadDocument(id: summary.id) else { continue }
+            let rawSubject = summary.subjectId.flatMap { subjectNames[$0] } ?? "Unfiled"
+            let safeSubject = rawSubject.replacingOccurrences(of: "/", with: "-")
+            let subjDir = subjectsBackup.appendingPathComponent(safeSubject, isDirectory: true)
+            try? fm.createDirectory(at: subjDir, withIntermediateDirectories: true)
+            let safeTitle = (doc.title.isEmpty ? "Note" : doc.title).replacingOccurrences(of: "/", with: "-")
+            let pdfOut = subjDir.appendingPathComponent("\(safeTitle)-\(doc.id.uuidString.prefix(6)).pdf")
+            let pdfData = PDFAndExportManager.exportVectorPDF(document: doc, assetDirectory: store.assetDirectory(for: doc.id))
+            try? pdfData.write(to: pdfOut, options: .atomic)
+        }
+        return copiedCount
     }
 
     public func restoreFromBackup(into store: VeritasLibraryStore) -> Int {
@@ -160,7 +256,8 @@ public final class FilesFolderBackupManager: ObservableObject {
             if accessed { url.stopAccessingSecurityScopedResource() }
         }
 
-        let notesBackup = url.appendingPathComponent("VeritasBackup/Notes", isDirectory: true)
+        let backupRoot = url.appendingPathComponent("VeritasBackup", isDirectory: true)
+        let notesBackup = backupRoot.appendingPathComponent("Notes", isDirectory: true)
         guard let files = try? FileManager.default.contentsOfDirectory(at: notesBackup, includingPropertiesForKeys: nil) else {
             statusMessage = "No VeritasBackup/Notes folder found."
             return 0
@@ -176,7 +273,19 @@ public final class FilesFolderBackupManager: ObservableObject {
                 restored += 1
             }
         }
-        statusMessage = "Restored \(restored) notes"
+
+        let assetsBackup = backupRoot.appendingPathComponent("Assets", isDirectory: true)
+        if let assetFolders = try? FileManager.default.contentsOfDirectory(at: assetsBackup, includingPropertiesForKeys: nil) {
+            for folder in assetFolders {
+                let dst = store.assetsDirectory.appendingPathComponent(folder.lastPathComponent, isDirectory: true)
+                if FileManager.default.fileExists(atPath: dst.path) {
+                    try? FileManager.default.removeItem(at: dst)
+                }
+                try? FileManager.default.copyItem(at: folder, to: dst)
+            }
+        }
+
+        statusMessage = "Restored \(restored) notes & assets"
         return restored
     }
 

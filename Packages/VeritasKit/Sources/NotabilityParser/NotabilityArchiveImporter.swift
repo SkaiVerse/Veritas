@@ -94,6 +94,8 @@ public final class NotabilityArchiveImporter {
             let opID: UInt64
             var timestamp: UInt64
             var origin: Vec2
+            var rotation: Double = 0
+            var scale: Vec2 = Vec2(1, 1)
             var rawTool: UInt8
             var rawStyle: UInt8
             var rawTapePattern: UInt8
@@ -112,8 +114,9 @@ public final class NotabilityArchiveImporter {
                 skippedUnknownOps += 1
                 continue
             }
-            let opTimestamp = op.uint64(slot: 1) ?? createdAtMs
-            let opEntityID = op.uint64(slot: 2) ?? UInt64(opIndex)
+            // Model.Op exact FlatBuffer slots: 0=id, 1=serverTime, 2=clientTime, 4=op_type, 5=op_payload
+            let opEntityID = op.uint64(slot: 0) ?? UInt64(opIndex)
+            let opTimestamp = op.uint64(slot: 1) ?? op.uint64(slot: 2) ?? createdAtMs
 
             switch payloadType {
             case 1:
@@ -146,9 +149,17 @@ public final class NotabilityArchiveImporter {
                 pages.append(VeritasPage(index: pages.count, width: sz.width, height: sz.height))
 
             case 15:
-                // CreateInk (exact Model.framework slots: 1=origin, 4=tool, 5=style, 6=tapePattern, 7=color, 8=width, 9=centerPath)
+                // CreateInk (exact Model.framework slots: 1=origin, 2=rotation, 3=scale, 4=tool, 5=style, 6=tapePattern, 7=color, 8=width, 9=centerPath, 10=customPath)
                 let originTuple = payload.pointF32(slot: 1) ?? (0, 0)
                 let origin = Vec2(originTuple.0, originTuple.1)
+                let rawRot = payload.float32(slot: 2)
+                let rotation = (rawRot.map { $0.isFinite ? Double($0) : 0 }) ?? 0
+                let rawScale = payload.pointF32(slot: 3)
+                let scale: Vec2 = rawScale.flatMap {
+                    ($0.0.isFinite && $0.1.isFinite && abs($0.0) > 1e-4 && abs($0.1) > 1e-4)
+                        ? Vec2(Double($0.0), Double($0.1))
+                        : nil
+                } ?? Vec2(1, 1)
                 let rawTool = payload.uint8(slot: 4, default: 0)
                 let rawStyle = payload.uint8(slot: 5, default: 0)
                 let rawTapePattern = payload.uint8(slot: 6, default: 0)
@@ -167,6 +178,8 @@ public final class NotabilityArchiveImporter {
                     opID: opEntityID,
                     timestamp: opTimestamp,
                     origin: origin,
+                    rotation: rotation,
+                    scale: scale,
                     rawTool: rawTool,
                     rawStyle: rawStyle,
                     rawTapePattern: rawTapePattern,
@@ -181,24 +194,32 @@ public final class NotabilityArchiveImporter {
                 inkRecords[opEntityID] = record
 
             case 16:
-                // AddPathElements (appends live-recorded elements to a prior CreateInk)
+                // AddPathElements (slot 0=ink, slot 1=centerElements, slot 2=estimatedElements)
                 guard let targetID = payload.uint64(slot: 0),
-                      let extraBytes = payload.byteVector(slot: 1),
+                      let extraBytes = payload.byteVector(slot: 1) ?? payload.byteVector(slot: 2),
                       !extraBytes.isEmpty else { continue }
                 if let extraEls = try? PathElementDecoder.decodeElements(from: extraBytes) {
                     inkRecords[targetID]?.elements.append(contentsOf: extraEls)
                 }
 
             case 17:
-                // ModifyInk (replaces path elements on Partial Eraser, moves origin, or restyles strokes)
+                // ModifyInk (replaces path elements on Partial Eraser, transforms, moves origin, or restyles strokes)
                 let targetIDs = payload.u64Vector(slot: 0)
                 guard !targetIDs.isEmpty else { continue }
                 let newOrigin = payload.pointF32(slot: 2).map { Vec2($0.0, $0.1) }
+                let rawNewRot = payload.indirectTable(slot: 3)?.float32(slot: 0) ?? payload.float32(slot: 3)
+                let newRotation = rawNewRot.flatMap { $0.isFinite ? Double($0) : nil }
+                let rawNewScale = payload.indirectTable(slot: 4)?.pointF32(slot: 0) ?? payload.pointF32(slot: 4)
+                let newScale: Vec2? = rawNewScale.flatMap {
+                    ($0.0.isFinite && $0.1.isFinite && abs($0.0) > 1e-4 && abs($0.1) > 1e-4)
+                        ? Vec2(Double($0.0), Double($0.1))
+                        : nil
+                }
                 let hasStyle = payload.fieldOffset(slot: 5) != nil
                 let newStyle = payload.uint8(slot: 5, default: 0)
                 let newColor = payload.uint32(slot: 6)
                 let newWidth = payload.float32(slot: 7).map { Double($0) }
-                let replacedBytes = payload.byteVector(slot: 8)
+                let replacedBytes = payload.byteVector(slot: 8) ?? payload.byteVector(slot: 9)
                 let replacedElements = replacedBytes.flatMap { bytes -> [PathElementDecoder.DecodedElement]? in
                     bytes.isEmpty ? [] : (try? PathElementDecoder.decodeElements(from: bytes))
                 }
@@ -207,11 +228,36 @@ public final class NotabilityArchiveImporter {
 
                 for id in targetIDs where inkRecords[id] != nil {
                     if let newOrigin { inkRecords[id]?.origin = newOrigin }
+                    if let newRotation { inkRecords[id]?.rotation = newRotation }
+                    if let newScale { inkRecords[id]?.scale = newScale }
                     if hasStyle { inkRecords[id]?.rawStyle = newStyle }
                     if let newColor { inkRecords[id]?.colorRaw = newColor }
                     if let newWidth { inkRecords[id]?.width = newWidth }
                     if let replacedElements { inkRecords[id]?.elements = replacedElements }
                     if hasTapePat { inkRecords[id]?.rawTapePattern = newTapePat }
+                }
+
+            case 24:
+                // ModifyPositions (updates moved entity origins via table vector or delta translation)
+                let entryTables = payload.tableVector(slot: 0)
+                if !entryTables.isEmpty {
+                    for entry in entryTables {
+                        guard let entityID = entry.uint64(slot: 0),
+                              let pt = entry.pointF32(slot: 1) ?? entry.pointF32(slot: 2),
+                              pt.0.isFinite, pt.1.isFinite,
+                              abs(pt.0) < 250_000, abs(pt.1) < 250_000 else { continue }
+                        inkRecords[entityID]?.origin = Vec2(Double(pt.0), Double(pt.1))
+                    }
+                } else {
+                    let targetIDs = payload.u64Vector(slot: 0)
+                    if let delta = payload.pointF32(slot: 1) ?? payload.pointF32(slot: 2),
+                       delta.0.isFinite, delta.1.isFinite,
+                       abs(delta.0) < 50_000, abs(delta.1) < 50_000 {
+                        for id in targetIDs where inkRecords[id] != nil {
+                            inkRecords[id]?.origin.x += Double(delta.0)
+                            inkRecords[id]?.origin.y += Double(delta.1)
+                        }
+                    }
                 }
 
             case 25:
@@ -239,24 +285,32 @@ public final class NotabilityArchiveImporter {
         for entityID in inkOrder {
             guard let record = inkRecords[entityID], !record.isDeleted, !record.elements.isEmpty else { continue }
             let color = ColorRGBA(notabilityABGR: record.colorRaw)
+            let effectiveScale = 0.5 * (abs(record.scale.x) + abs(record.scale.y))
+            let effectiveWidth = max(0.3, record.width * effectiveScale)
 
             // Tool 3 = Study Tape in Notability Model.InkTool
             if record.rawTool == 3 {
-                let pts = PathElementDecoder.polylinePoints(elements: record.elements, origin: record.origin)
+                let pts = PathElementDecoder.polylinePoints(
+                    elements: record.elements,
+                    origin: record.origin,
+                    rotation: record.rotation,
+                    scale: record.scale
+                )
                 if let first = pts.first, let last = pts.last, pts.count >= 2 {
                     let pat: TapePatternStyle
                     switch record.rawTapePattern {
-                    case 0: pat = .solid
-                    case 1: pat = .diagonalStripes
-                    case 2: pat = .checkerboard
-                    case 3: pat = .dots
-                    default: pat = .crosshatch
+                    case 0: pat = .diagonalStripes  // Model.TapePattern.stripes
+                    case 1: pat = .crosshatch       // Model.TapePattern.grid
+                    case 2: pat = .dots             // Model.TapePattern.dots
+                    case 3: pat = .solid            // Model.TapePattern.plain
+                    case 8: pat = .checkerboard     // Model.TapePattern.checkers
+                    default: pat = .diagonalStripes
                     }
                     tapes.append(TapeStrip(
                         start: first,
                         end: last,
                         points: pts,
-                        thickness: max(8.0, record.width),
+                        thickness: max(8.0, effectiveWidth),
                         color: color,
                         pattern: pat,
                         isRevealed: false,
@@ -269,7 +323,9 @@ public final class NotabilityArchiveImporter {
             let subpathGroups = PathElementDecoder.toSubpathCubicSegmentGroups(
                 elements: record.elements,
                 origin: record.origin,
-                strokeWidth: record.width
+                strokeWidth: effectiveWidth,
+                rotation: record.rotation,
+                scale: record.scale
             )
             guard !subpathGroups.isEmpty else { continue }
 
@@ -297,7 +353,7 @@ public final class NotabilityArchiveImporter {
                     tool: inferredTool,
                     dashPattern: dash,
                     color: color,
-                    baseWidth: record.width,
+                    baseWidth: effectiveWidth,
                     pageIndex: 0,
                     createdAtMs: record.timestamp,
                     segments: segs
@@ -320,9 +376,13 @@ public final class NotabilityArchiveImporter {
                 let py = max(0, strokes[i].bounds.midY)
                 strokes[i].pageIndex = min(neededPages - 1, Int(py / pageH))
             }
-        } else if pages.isEmpty {
+        } else {
             let sz = PaperSizePreset.whiteboard.pointSize
-            pages = [VeritasPage(index: 0, width: sz.width, height: sz.height)]
+            let maxX = strokes.map { $0.bounds.maxX }.max() ?? sz.width
+            let maxY = strokes.map { $0.bounds.maxY }.max() ?? sz.height
+            let wbW = max(sz.width, ceil(maxX + 256))
+            let wbH = max(sz.height, ceil(maxY + 256))
+            pages = [VeritasPage(index: 0, width: wbW, height: wbH)]
         }
 
         // Collect extra embedded assets (PDFs / images / audio) gracefully

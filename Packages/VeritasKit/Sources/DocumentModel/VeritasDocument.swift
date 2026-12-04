@@ -354,6 +354,8 @@ public struct ShapeObject: Identifiable, Codable, Hashable, Sendable {
     public var dashPattern: InkDashPattern
     public var pageIndex: Int
     public var labelText: String?
+    /// Exact snapped polygon vertices in canvas coordinates (used for right-angle or oblique snapped triangles).
+    public var customVertices: [Vec2]?
 
     public init(
         id: UUID = UUID(),
@@ -365,7 +367,8 @@ public struct ShapeObject: Identifiable, Codable, Hashable, Sendable {
         strokeWidth: Double = 3.1875,
         dashPattern: InkDashPattern = .solid,
         pageIndex: Int = 0,
-        labelText: String? = nil
+        labelText: String? = nil,
+        customVertices: [Vec2]? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -377,6 +380,7 @@ public struct ShapeObject: Identifiable, Codable, Hashable, Sendable {
         self.dashPattern = dashPattern
         self.pageIndex = pageIndex
         self.labelText = labelText
+        self.customVertices = customVertices
     }
 }
 
@@ -513,6 +517,29 @@ public struct NoteTextBox: Identifiable, Codable, Hashable, Sendable {
         narrowMargins = try c.decodeIfPresent(Bool.self, forKey: .narrowMargins) ?? false
         isDocumentFlow = try c.decodeIfPresent(Bool.self, forKey: .isDocumentFlow) ?? false
         pageIndex = try c.decodeIfPresent(Int.self, forKey: .pageIndex) ?? 0
+    }
+}
+
+/// An embedded raster photo, scanned page image, or PNG/JPEG asset placed on a note canvas.
+public struct VeritasImageObject: Identifiable, Codable, Hashable, Sendable {
+    public var id: UUID
+    public var assetFilename: String
+    public var rect: RectD
+    public var rotation: Double
+    public var pageIndex: Int
+
+    public init(
+        id: UUID = UUID(),
+        assetFilename: String,
+        rect: RectD,
+        rotation: Double = 0,
+        pageIndex: Int = 0
+    ) {
+        self.id = id
+        self.assetFilename = assetFilename
+        self.rect = rect
+        self.rotation = rotation
+        self.pageIndex = pageIndex
     }
 }
 
@@ -665,6 +692,7 @@ public struct VeritasDocument: Identifiable, Codable, Hashable, Sendable {
     public var shapes: [ShapeObject]
     public var tapes: [TapeStrip]
     public var textBoxes: [NoteTextBox]
+    public var images: [VeritasImageObject]
     public var audioTracks: [VeritasAudioTrack]
 
     public init(
@@ -689,6 +717,7 @@ public struct VeritasDocument: Identifiable, Codable, Hashable, Sendable {
         shapes: [ShapeObject] = [],
         tapes: [TapeStrip] = [],
         textBoxes: [NoteTextBox] = [],
+        images: [VeritasImageObject] = [],
         audioTracks: [VeritasAudioTrack] = []
     ) {
         self.id = id
@@ -708,12 +737,57 @@ public struct VeritasDocument: Identifiable, Codable, Hashable, Sendable {
         self.isHighlighterBehindText = isHighlighterBehindText
         self.narrowMargins = narrowMargins
         let sz = paperSize.pointSize
-        self.pages = pages ?? [VeritasPage(index: 0, width: sz.width, height: sz.height)]
+        if let pages {
+            self.pages = pages
+        } else if layoutMode == .whiteboard {
+            self.pages = [VeritasPage(index: 0, width: sz.width, height: sz.height)]
+        } else {
+            self.pages = [
+                VeritasPage(index: 0, width: sz.width, height: sz.height),
+                VeritasPage(index: 1, width: sz.width, height: sz.height)
+            ]
+        }
         self.strokes = strokes
         self.shapes = shapes
         self.tapes = tapes
         self.textBoxes = textBoxes
+        self.images = images
         self.audioTracks = audioTracks
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, subjectId, isFavorite, createdAt, modifiedAt, deletedAt
+        case layoutMode, paperSize, paperPattern, paperColor
+        case defaultFontFamily, defaultFontSize, handwritingLanguage
+        case isHighlighterBehindText, narrowMargins
+        case pages, strokes, shapes, tapes, textBoxes, images, audioTracks
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        title = try c.decode(String.self, forKey: .title)
+        subjectId = try c.decodeIfPresent(UUID.self, forKey: .subjectId)
+        isFavorite = try c.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
+        createdAt = try c.decode(Date.self, forKey: .createdAt)
+        modifiedAt = try c.decode(Date.self, forKey: .modifiedAt)
+        deletedAt = try c.decodeIfPresent(Date.self, forKey: .deletedAt)
+        layoutMode = try c.decode(CanvasLayoutMode.self, forKey: .layoutMode)
+        paperSize = try c.decode(PaperSizePreset.self, forKey: .paperSize)
+        paperPattern = try c.decode(PaperTemplatePattern.self, forKey: .paperPattern)
+        paperColor = try c.decode(PaperThemeColor.self, forKey: .paperColor)
+        defaultFontFamily = try c.decodeIfPresent(String.self, forKey: .defaultFontFamily) ?? "Inter"
+        defaultFontSize = try c.decodeIfPresent(Double.self, forKey: .defaultFontSize) ?? 14.0
+        handwritingLanguage = try c.decodeIfPresent(String.self, forKey: .handwritingLanguage) ?? "en_US"
+        isHighlighterBehindText = try c.decodeIfPresent(Bool.self, forKey: .isHighlighterBehindText) ?? true
+        narrowMargins = try c.decodeIfPresent(Bool.self, forKey: .narrowMargins) ?? false
+        pages = try c.decode([VeritasPage].self, forKey: .pages)
+        strokes = try c.decodeIfPresent([InkStroke].self, forKey: .strokes) ?? []
+        shapes = try c.decodeIfPresent([ShapeObject].self, forKey: .shapes) ?? []
+        tapes = try c.decodeIfPresent([TapeStrip].self, forKey: .tapes) ?? []
+        textBoxes = try c.decodeIfPresent([NoteTextBox].self, forKey: .textBoxes) ?? []
+        images = try c.decodeIfPresent([VeritasImageObject].self, forKey: .images) ?? []
+        audioTracks = try c.decodeIfPresent([VeritasAudioTrack].self, forKey: .audioTracks) ?? []
     }
 }
 

@@ -67,6 +67,8 @@ targets:
       - sdk: Vision.framework
       - sdk: AVFoundation.framework
       - sdk: Speech.framework
+      - sdk: PhotosUI.framework
+      - sdk: VisionKit.framework
       - sdk: UniformTypeIdentifiers.framework
     scheme:
       testTargets: []

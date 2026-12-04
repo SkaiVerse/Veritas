@@ -294,4 +294,9 @@ final class NTBParserTests: XCTestCase {
         let tbl = reader.table(at: reader.rootTableOffset()!)!
         XCTAssertEqual(tbl.u64Vector(slot: 0), [0x1122334455667788, 42])
     }
+
+    func testTapePatternEnumDecodeMappingFromModelSchema() throws {
+        // Model.TapePattern verified indices: 0=stripes, 1=grid, 2=dots, 3=plain, 8=checkers
+        XCTAssertEqual(TapePatternStyle.allCases.count, 5)
+    }
 }

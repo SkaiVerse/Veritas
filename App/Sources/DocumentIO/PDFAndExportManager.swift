@@ -85,6 +85,25 @@ public enum PDFAndExportManager {
                 }
 
                 let yShift = -cumulativeY
+
+                // 1b. Embedded Photos & Scanned Document Images
+                for imgObj in document.images where imgObj.pageIndex == idx {
+                    let imgURL = assetDirectory.appendingPathComponent(imgObj.assetFilename)
+                    if let uiImg = UIImage(contentsOfFile: imgURL.path), let cgImg = uiImg.cgImage {
+                        let target = CGRect(x: imgObj.rect.x, y: imgObj.rect.y + yShift, width: imgObj.rect.width, height: imgObj.rect.height)
+                        cg.saveGState()
+                        if abs(imgObj.rotation) > 1e-4 {
+                            cg.translateBy(x: target.midX, y: target.midY)
+                            cg.rotate(by: CGFloat(imgObj.rotation))
+                            cg.translateBy(x: -target.midX, y: -target.midY)
+                        }
+                        cg.translateBy(x: 0, y: target.maxY + target.minY)
+                        cg.scaleBy(x: 1, y: -1)
+                        cg.draw(cgImg, in: target)
+                        cg.restoreGState()
+                    }
+                }
+
                 let pageStrokes = document.strokes.filter { $0.pageIndex == idx }
 
                 // 2. Highlighters first (behind foreground ink)
@@ -106,16 +125,21 @@ public enum PDFAndExportManager {
                     drawStroke(stroke, yShift: yShift, in: cg)
                 }
 
-                // 5. Active-recall curved Tape strips
+                // 5. Seamless Tileable Active-Recall Tape strips
                 for tape in document.tapes where tape.pageIndex == idx {
                     let pts = tape.pathPoints
                     guard pts.count >= 2 else { continue }
                     cg.saveGState()
-                    let alpha = tape.isRevealed ? 0.20 : max(0.88, tape.color.a)
-                    cg.setStrokeColor(UIColor(rgba: tape.color.withAlpha(alpha)).cgColor)
                     cg.setLineCap(.round)
                     cg.setLineJoin(.round)
                     cg.setLineWidth(CGFloat(tape.thickness))
+                    if tape.isRevealed || tape.pattern == .solid {
+                        let alpha = tape.isRevealed ? 0.20 : max(0.88, tape.color.a)
+                        cg.setStrokeColor(UIColor(rgba: tape.color.withAlpha(alpha)).cgColor)
+                    } else {
+                        let tile = PaperCanvasUnderlayView.makeTapeTileImage(pattern: tape.pattern, baseColor: tape.color)
+                        cg.setStrokeColor(UIColor(patternImage: tile).cgColor)
+                    }
                     cg.move(to: CGPoint(x: pts[0].x, y: pts[0].y + yShift))
                     for pt in pts.dropFirst() {
                         cg.addLine(to: CGPoint(x: pt.x, y: pt.y + yShift))
@@ -238,45 +262,53 @@ public enum PDFAndExportManager {
         cg.saveGState()
 
         let path = CGMutablePath()
-        switch shape.kind {
-        case .rectangle:
-            path.addRect(r)
-        case .circle:
-            path.addEllipse(in: r)
-        case .connector:
-            path.move(to: CGPoint(x: r.minX, y: r.midY))
-            path.addLine(to: CGPoint(x: r.maxX, y: r.midY))
-        case .triangle:
-            path.move(to: CGPoint(x: r.midX, y: r.minY))
-            path.addLine(to: CGPoint(x: r.maxX, y: r.maxY))
-            path.addLine(to: CGPoint(x: r.minX, y: r.maxY))
-            path.closeSubpath()
-        case .diamond:
-            path.move(to: CGPoint(x: r.midX, y: r.minY))
-            path.addLine(to: CGPoint(x: r.maxX, y: r.midY))
-            path.addLine(to: CGPoint(x: r.midX, y: r.maxY))
-            path.addLine(to: CGPoint(x: r.minX, y: r.midY))
-            path.closeSubpath()
-        case .hexagon:
-            let dx = r.width * 0.25
-            path.move(to: CGPoint(x: r.minX + dx, y: r.minY))
-            path.addLine(to: CGPoint(x: r.maxX - dx, y: r.minY))
-            path.addLine(to: CGPoint(x: r.maxX, y: r.midY))
-            path.addLine(to: CGPoint(x: r.maxX - dx, y: r.maxY))
-            path.addLine(to: CGPoint(x: r.minX + dx, y: r.maxY))
-            path.addLine(to: CGPoint(x: r.minX, y: r.midY))
-            path.closeSubpath()
-        case .star:
-            let center = CGPoint(x: r.midX, y: r.midY)
-            let outerR = min(r.width, r.height) * 0.5
-            let innerR = outerR * 0.42
-            for i in 0..<10 {
-                let rad = (i % 2 == 0) ? outerR : innerR
-                let angle = -CGFloat.pi / 2 + CGFloat(i) * (.pi / 5)
-                let pt = CGPoint(x: center.x + cos(angle) * rad, y: center.y + sin(angle) * rad)
-                if i == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+        if let verts = shape.customVertices, verts.count >= 3 {
+            path.move(to: CGPoint(x: r.minX + verts[0].x * r.width, y: r.minY + verts[0].y * r.height))
+            for v in verts.dropFirst() {
+                path.addLine(to: CGPoint(x: r.minX + v.x * r.width, y: r.minY + v.y * r.height))
             }
             path.closeSubpath()
+        } else {
+            switch shape.kind {
+            case .rectangle:
+                path.addRect(r)
+            case .circle:
+                path.addEllipse(in: r)
+            case .connector:
+                path.move(to: CGPoint(x: r.minX, y: r.midY))
+                path.addLine(to: CGPoint(x: r.maxX, y: r.midY))
+            case .triangle:
+                path.move(to: CGPoint(x: r.midX, y: r.minY))
+                path.addLine(to: CGPoint(x: r.maxX, y: r.maxY))
+                path.addLine(to: CGPoint(x: r.minX, y: r.maxY))
+                path.closeSubpath()
+            case .diamond:
+                path.move(to: CGPoint(x: r.midX, y: r.minY))
+                path.addLine(to: CGPoint(x: r.maxX, y: r.midY))
+                path.addLine(to: CGPoint(x: r.midX, y: r.maxY))
+                path.addLine(to: CGPoint(x: r.minX, y: r.midY))
+                path.closeSubpath()
+            case .hexagon:
+                let dx = r.width * 0.25
+                path.move(to: CGPoint(x: r.minX + dx, y: r.minY))
+                path.addLine(to: CGPoint(x: r.maxX - dx, y: r.minY))
+                path.addLine(to: CGPoint(x: r.maxX, y: r.midY))
+                path.addLine(to: CGPoint(x: r.maxX - dx, y: r.maxY))
+                path.addLine(to: CGPoint(x: r.minX + dx, y: r.maxY))
+                path.addLine(to: CGPoint(x: r.minX, y: r.midY))
+                path.closeSubpath()
+            case .star:
+                let center = CGPoint(x: r.midX, y: r.midY)
+                let outerR = min(r.width, r.height) * 0.5
+                let innerR = outerR * 0.42
+                for i in 0..<10 {
+                    let rad = (i % 2 == 0) ? outerR : innerR
+                    let angle = -CGFloat.pi / 2 + CGFloat(i) * (.pi / 5)
+                    let pt = CGPoint(x: center.x + cos(angle) * rad, y: center.y + sin(angle) * rad)
+                    if i == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+                }
+                path.closeSubpath()
+            }
         }
 
         if let fill = shape.fillColor, shape.kind != .connector {

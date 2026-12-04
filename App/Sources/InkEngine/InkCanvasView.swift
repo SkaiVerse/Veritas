@@ -69,7 +69,9 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
     public var activePointerColor: ColorRGBA = ColorRGBA(hex: "#F05F50")
     public var activePointerHasTail: Bool = true
     public var lassoBoxMode: Bool = false
+    public var lassoCombineModeIsReplace: Bool = true
     public var currentLassoSelectionRect: RectD?
+    public var currentLassoPolygon: [Vec2] = []
     public var activeRulerGeometry: ActiveRulerGeometry?
     public var existingTapes: [TapeStrip] = []
 
@@ -78,11 +80,15 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
     public var spatialIndex: SpatialStrokeIndex?
     public var activeAudioOffsetProvider: (() -> Double?)?
     public var pageHeightProvider: ((Vec2) -> Int)?
+    public var pageBoundsForPoint: ((Vec2) -> RectD?)?
+
+    public var isActivelyDraggingLasso: Bool { isDraggingLassoSelection }
 
     // Live state
     private weak var activePencilTouch: UITouch?
     private weak var activeFingerDrawTouch: UITouch?
     private var liveBuilder: LiveInkStrokeBuilder?
+    private var activeDrawingPageBounds: RectD?
     private var snappedRulerEdge: (start: Vec2, dir: Vec2)?
     private var lastErasePoint: Vec2?
     private var lassoPoints: [Vec2] = []
@@ -271,6 +277,9 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
     public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         let pencilTouches = touches.filter { $0.type == .pencil }
         if !pencilTouches.isEmpty {
+            if activeTool != .textBox {
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            }
             activeFingerDrawTouch = nil
             if activePencilTouch == nil, let firstPencil = pencilTouches.first {
                 activePencilTouch = firstPencil
@@ -349,6 +358,38 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
         }
     }
 
+    private func clampPoint(_ pt: Vec2, to rect: RectD) -> Vec2 {
+        Vec2(
+            min(max(pt.x, rect.minX), rect.maxX),
+            min(max(pt.y, rect.minY), rect.maxY)
+        )
+    }
+
+    private func clampSample(_ sample: StrokeInputSample, to rect: RectD?) -> StrokeInputSample {
+        guard let rect else { return sample }
+        let clamped = clampPoint(sample.position, to: rect)
+        if clamped == sample.position { return sample }
+        return StrokeInputSample(
+            position: clamped,
+            timestamp: sample.timestamp,
+            force: sample.force,
+            altitude: sample.altitude,
+            azimuth: sample.azimuth,
+            isPredicted: sample.isPredicted,
+            estimationIndex: sample.estimationIndex
+        )
+    }
+
+    private func pointHitsCurrentLassoSelection(_ pt: Vec2, pad: Double) -> Bool {
+        if !lassoBoxMode && currentLassoPolygon.count >= 3, let spatialIndex {
+            return spatialIndex.polygonContains(pt, in: currentLassoPolygon, padding: pad)
+        }
+        if let selRect = currentLassoSelectionRect, selRect.width > 0, selRect.height > 0 {
+            return selRect.insetBy(dx: -pad, dy: -pad).contains(pt)
+        }
+        return false
+    }
+
     private func beginDrawingTouch(_ touch: UITouch, event: UIEvent?) {
         guard let renderer else { return }
         let coalesced = event?.coalescedTouches(for: touch) ?? [touch]
@@ -357,14 +398,26 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
 
         switch activeTool {
         case .pen, .fountain, .pencil, .calligraphy, .highlighter:
-            snappedRulerEdge = matchingRulerEdge(near: first.position)
+            if let lookup = pageBoundsForPoint {
+                guard let sheet = lookup(first.position) else {
+                    activeDrawingPageBounds = nil
+                    return
+                }
+                activeDrawingPageBounds = sheet
+                samples = samples.map { clampSample($0, to: sheet) }
+            } else {
+                activeDrawingPageBounds = nil
+            }
+            guard let boundedFirst = samples.first else { return }
+
+            snappedRulerEdge = matchingRulerEdge(near: boundedFirst.position)
             if let edge = snappedRulerEdge {
-                samples = samples.map { projectSample($0, onto: edge) }
+                samples = samples.map { clampSample(projectSample($0, onto: edge), to: activeDrawingPageBounds) }
             }
             lastHoldMotionAnchor = samples.first?.position
 
             let toolKind = currentInkToolKind()
-            let pageIdx = pageHeightProvider?(first.position) ?? 0
+            let pageIdx = pageHeightProvider?(boundedFirst.position) ?? 0
             let builder = LiveInkStrokeBuilder(
                 tool: toolKind,
                 dashPattern: activeDashPattern,
@@ -380,24 +433,38 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
             updateRendererActiveSnapshot()
 
         case .shapes:
-            shapeStartPoint = first.position
-            shapeCurrentPoint = first.position
+            if let lookup = pageBoundsForPoint {
+                guard let sheet = lookup(first.position) else {
+                    activeDrawingPageBounds = nil
+                    return
+                }
+                activeDrawingPageBounds = sheet
+            } else {
+                activeDrawingPageBounds = nil
+            }
+            let clamped = activeDrawingPageBounds.map { clampPoint(first.position, to: $0) } ?? first.position
+            shapeStartPoint = clamped
+            shapeCurrentPoint = clamped
             updateShapePreviewOverlay()
 
         case .eraser:
+            activeDrawingPageBounds = nil
             lastErasePoint = first.position
             performErase(from: first.position, to: first.position)
 
         case .lasso:
-            if let selRect = currentLassoSelectionRect, selRect.width > 0, selRect.height > 0 {
-                let pad = 16.0 / max(Double(renderer.viewport.zoom), 0.25)
-                if selRect.insetBy(dx: -pad, dy: -pad).contains(first.position) {
-                    isDraggingLassoSelection = true
-                    lassoDragAnchor = first.position
-                    lassoPoints.removeAll()
-                    lassoOverlayLayer.path = nil
-                    return
-                }
+            activeDrawingPageBounds = nil
+            let pad = 16.0 / max(Double(renderer.viewport.zoom), 0.25)
+            let hasActiveSel = (currentLassoSelectionRect?.width ?? 0) > 0 || currentLassoPolygon.count >= 3
+            if hasActiveSel && pointHitsCurrentLassoSelection(first.position, pad: pad) {
+                isDraggingLassoSelection = true
+                lassoDragAnchor = first.position
+                lassoPoints.removeAll()
+                lassoOverlayLayer.path = nil
+                return
+            }
+            if hasActiveSel && lassoCombineModeIsReplace {
+                interactionDelegate?.canvasDidClearLassoSelection()
             }
             isDraggingLassoSelection = false
             lassoDragAnchor = nil
@@ -405,10 +472,21 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
             updateLassoOverlay()
 
         case .tape:
-            tapePoints = [first.position]
+            if let lookup = pageBoundsForPoint {
+                guard let sheet = lookup(first.position) else {
+                    activeDrawingPageBounds = nil
+                    return
+                }
+                activeDrawingPageBounds = sheet
+            } else {
+                activeDrawingPageBounds = nil
+            }
+            let clamped = activeDrawingPageBounds.map { clampPoint(first.position, to: $0) } ?? first.position
+            tapePoints = [clamped]
             updateTapePreviewOverlay()
 
         case .pointer:
+            activeDrawingPageBounds = nil
             pointerFadeWorkItem?.cancel()
             pointerFadeWorkItem = nil
             pointerOverlayLayer.removeAnimation(forKey: "fadePointer")
@@ -417,10 +495,14 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
             updatePointerOverlay()
 
         case .textBox:
+            activeDrawingPageBounds = nil
+            if let lookup = pageBoundsForPoint, lookup(first.position) == nil {
+                return
+            }
             interactionDelegate?.canvasDidTapTextCanvas(at: first.position)
 
         case .ruler, .pan:
-            break
+            activeDrawingPageBounds = nil
         }
     }
 
@@ -434,9 +516,13 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
         switch activeTool {
         case .pen, .fountain, .pencil, .calligraphy, .highlighter:
             guard let builder = liveBuilder else { return }
+            if let sheet = activeDrawingPageBounds {
+                samples = samples.map { clampSample($0, to: sheet) }
+                predictedSamples = predictedSamples.map { clampSample($0, to: sheet) }
+            }
             if let edge = snappedRulerEdge {
-                samples = samples.map { projectSample($0, onto: edge) }
-                predictedSamples = predictedSamples.map { projectSample($0, onto: edge) }
+                samples = samples.map { clampSample(projectSample($0, onto: edge), to: activeDrawingPageBounds) }
+                predictedSamples = predictedSamples.map { clampSample(projectSample($0, onto: edge), to: activeDrawingPageBounds) }
             }
             if let lastPos = samples.last?.position,
                let anchor = lastHoldMotionAnchor,
@@ -454,8 +540,10 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
             updateRendererActiveSnapshot()
 
         case .shapes:
+            guard shapeStartPoint != nil else { return }
             if let last = samples.last {
-                shapeCurrentPoint = last.position
+                let pt = activeDrawingPageBounds.map { clampPoint(last.position, to: $0) } ?? last.position
+                shapeCurrentPoint = pt
                 updateShapePreviewOverlay()
             }
 
@@ -491,9 +579,11 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
             updateLassoOverlay()
 
         case .tape:
+            guard !tapePoints.isEmpty else { return }
             for s in samples {
-                if let prev = tapePoints.last, prev.distance(to: s.position) < 2.5 { continue }
-                tapePoints.append(s.position)
+                let pt = activeDrawingPageBounds.map { clampPoint(s.position, to: $0) } ?? s.position
+                if let prev = tapePoints.last, prev.distance(to: pt) < 2.5 { continue }
+                tapePoints.append(pt)
             }
             updateTapePreviewOverlay()
 
@@ -518,12 +608,17 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
         guard let renderer else { return }
         let coalesced = event?.coalescedTouches(for: touch) ?? [touch]
         var samples = makeSamples(from: coalesced, viewport: renderer.viewport, isPredicted: false)
+        let sheetBounds = activeDrawingPageBounds
+        activeDrawingPageBounds = nil
 
         switch activeTool {
         case .pen, .fountain, .pencil, .calligraphy, .highlighter:
             guard let builder = liveBuilder else { return }
+            if let sheetBounds {
+                samples = samples.map { clampSample($0, to: sheetBounds) }
+            }
             if let edge = snappedRulerEdge {
-                samples = samples.map { projectSample($0, onto: edge) }
+                samples = samples.map { clampSample(projectSample($0, onto: edge), to: sheetBounds) }
             }
             builder.appendCoalesced(samples)
             let finished = builder.finalizeStroke()
@@ -539,7 +634,8 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
 
         case .shapes:
             shapePreviewLayer.path = nil
-            if let start = shapeStartPoint, let end = samples.last?.position ?? shapeCurrentPoint {
+            if let start = shapeStartPoint, let rawEnd = samples.last?.position ?? shapeCurrentPoint {
+                let end = sheetBounds.map { clampPoint(rawEnd, to: $0) } ?? rawEnd
                 let minX = min(start.x, end.x)
                 let minY = min(start.y, end.y)
                 let w = abs(end.x - start.x)
@@ -572,7 +668,6 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
                 }
                 isDraggingLassoSelection = false
                 lassoDragAnchor = nil
-                renderer.selectedStrokeTranslation = .zero
                 interactionDelegate?.canvasDidUpdateLassoDrag(translation: finalDelta, ended: true)
                 return
             }
@@ -596,8 +691,12 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
 
         case .tape:
             tapePreviewLayer.path = nil
-            if let last = samples.last, (tapePoints.last?.distance(to: last.position) ?? 0) > 1.5 {
-                tapePoints.append(last.position)
+            guard !tapePoints.isEmpty else { return }
+            if let last = samples.last {
+                let pt = sheetBounds.map { clampPoint(last.position, to: $0) } ?? last.position
+                if (tapePoints.last?.distance(to: pt) ?? 0) > 1.5 {
+                    tapePoints.append(pt)
+                }
             }
             let bounds = RectD.bounding(points: tapePoints)
             let span = hypot(bounds.width, bounds.height)
@@ -656,6 +755,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
 
     private func cancelActiveDrawing() {
         liveBuilder = nil
+        activeDrawingPageBounds = nil
         snappedRulerEdge = nil
         lastHoldMotionAnchor = nil
         renderer?.activeStrokeSnapshot = nil
@@ -735,14 +835,17 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
         let item = DispatchWorkItem { [weak self] in
             guard let self, let activeBuilder = self.liveBuilder, activeBuilder === builder else { return }
             let previewStroke = activeBuilder.finalizeStroke()
+            let totalArc = previewStroke.segments.reduce(0.0) { $0 + $1.p0.distance(to: $1.p1) }
+            guard totalArc >= 30.0 else { return }
             if HoldToSnapRecognizer.recognize(stroke: previewStroke) != nil {
                 self.liveBuilder = nil
+                self.activeDrawingPageBounds = nil
                 self.renderer?.activeStrokeSnapshot = nil
                 self.interactionDelegate?.canvasDidRequestHoldShapeSnap(for: previewStroke)
             }
         }
         holdSnapWorkItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.56, execute: item)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.72, execute: item)
     }
 
     private func scheduleTapHoldFill(at point: Vec2) {
@@ -1010,6 +1113,9 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
 
     @objc private func handleSingleFingerTap(_ gesture: UITapGestureRecognizer) {
         guard gesture.state == .ended, let renderer else { return }
+        if activeTool != .textBox {
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        }
         let loc = gesture.location(in: self)
         let pt = renderer.viewport.viewToCanvas(loc)
         // Always allow tapping Tape strips to toggle reveal/hide without blocking other tools!

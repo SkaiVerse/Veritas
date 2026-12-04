@@ -212,6 +212,21 @@ public final class SpatialStrokeIndex {
         return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))
     }
 
+    /// Returns true if `pt` lies inside `polygon` (or within `padding` distance of any edge).
+    public func polygonContains(_ pt: Vec2, in polygon: [Vec2], padding: Double = 0) -> Bool {
+        guard polygon.count >= 3 else { return false }
+        if pointInPolygon(pt, polygon) { return true }
+        guard padding > 0 else { return false }
+        var j = polygon.count - 1
+        for i in 0..<polygon.count {
+            if HoldToSnapRecognizer.pointToSegmentDistance(pt, polygon[j], polygon[i]) <= padding {
+                return true
+            }
+            j = i
+        }
+        return false
+    }
+
     private func pointInPolygon(_ pt: Vec2, _ polygon: [Vec2]) -> Bool {
         var inside = false
         var j = polygon.count - 1

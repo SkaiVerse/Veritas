@@ -73,13 +73,29 @@ public struct RichTextBoxHostView: UIViewRepresentable {
         tv.delegate = context.coordinator
         tv.backgroundColor = .clear
         tv.isScrollEnabled = false
+        tv.clipsToBounds = true
+        tv.textContainer.widthTracksTextView = true
         tv.textContainer.lineBreakMode = .byWordWrapping
         tv.textContainer.lineFragmentPadding = 0
+        tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        tv.setContentHuggingPriority(.defaultLow, for: .horizontal)
         tv.autocorrectionType = .default
         tv.autocapitalizationType = .sentences
         tv.inputAccessoryView = context.coordinator.buildAccessoryToolbar(for: tv)
         applyProperties(to: tv)
         return tv
+    }
+
+    public func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+        let maxCanvasScreenW = max(60, CGFloat(canvasWidth) * zoom)
+        let targetW = proposal.width.map { min($0, maxCanvasScreenW) } ?? maxCanvasScreenW
+        let pad: CGFloat = narrowMargins ? 2 : 6
+        uiView.textContainer.size = CGSize(width: max(20, targetW - pad * 2), height: .greatestFiniteMagnitude)
+        let fitted = uiView.sizeThatFits(CGSize(width: targetW, height: .greatestFiniteMagnitude))
+        if let fixedH = proposal.height, fixedH > 0, onMeasuredCanvasHeight == nil {
+            return CGSize(width: targetW, height: fixedH)
+        }
+        return CGSize(width: targetW, height: max(28, fitted.height))
     }
 
     public func updateUIView(_ uiView: UITextView, context: Context) {
@@ -149,6 +165,12 @@ public struct RichTextBoxHostView: UIViewRepresentable {
         }
         let pad: CGFloat = narrowMargins ? 2 : 6
         tv.textContainerInset = UIEdgeInsets(top: pad, left: pad, bottom: pad, right: pad)
+        let maxW = max(60, CGFloat(canvasWidth) * zoom)
+        let containerW = max(20, maxW - pad * 2)
+        if abs(tv.textContainer.size.width - containerW) > 0.5 {
+            tv.textContainer.size = CGSize(width: containerW, height: .greatestFiniteMagnitude)
+        }
+        tv.clipsToBounds = true
         tv.isEditable = isEditing
         tv.isSelectable = isEditing
         tv.isUserInteractionEnabled = isEditing
@@ -165,7 +187,9 @@ public struct RichTextBoxHostView: UIViewRepresentable {
 
         public func textViewDidChange(_ textView: UITextView) {
             parent.text = textView.text ?? ""
-            let targetWidth = max(120, CGFloat(parent.canvasWidth) * parent.zoom)
+            let targetWidth = max(60, CGFloat(parent.canvasWidth) * parent.zoom)
+            let pad: CGFloat = parent.narrowMargins ? 2 : 6
+            textView.textContainer.size = CGSize(width: max(20, targetWidth - pad * 2), height: .greatestFiniteMagnitude)
             let fitted = textView.sizeThatFits(CGSize(width: targetWidth, height: .greatestFiniteMagnitude))
             let canvasH = Double(fitted.height / max(parent.zoom, 0.1))
             parent.onMeasuredCanvasHeight?(max(36, canvasH + 8))

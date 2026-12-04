@@ -182,10 +182,22 @@ public struct SettingsSheetView: View {
                 .padding(.vertical, 4)
 
                 Button {
+                    backupManager.backupToAppDocumentsFolder(store: store)
+                } label: {
+                    Label("Back Up to Files App (On My iPad -> Veritas)", systemImage: "internaldrive")
+                }
+
+                Button {
+                    backupManager.exportBackupToFilesApp(store: store)
+                } label: {
+                    Label("Save Backup Copy to iCloud / Drive / Files...", systemImage: "square.and.arrow.up.on.square")
+                }
+
+                Button {
                     backupManager.presentNativeFolderPicker()
                 } label: {
                     Label(
-                        backupManager.destinationName == nil ? "Connect Backup Folder..." : "Change Backup Folder...",
+                        backupManager.destinationName == nil ? "Connect Auto-Sync Backup Folder..." : "Change Backup Folder...",
                         systemImage: "folder.badge.plus"
                     )
                 }
@@ -194,14 +206,14 @@ public struct SettingsSheetView: View {
                     Button {
                         backupManager.backupLibrary(store: store)
                     } label: {
-                        Label("Back Up All Notes Now", systemImage: "arrow.clockwise.icloud")
+                        Label("Sync Notes, Assets & PDFs Now", systemImage: "arrow.clockwise.icloud")
                     }
 
                     Button {
                         let count = backupManager.restoreFromBackup(into: store)
                         onRestoreCompleted(count)
                     } label: {
-                        Label("Restore Notes from Backup Folder", systemImage: "square.and.arrow.down")
+                        Label("Restore Notes & Assets from Folder", systemImage: "square.and.arrow.down")
                     }
 
                     Button("Disconnect Folder", role: .destructive) {
@@ -209,9 +221,9 @@ public struct SettingsSheetView: View {
                     }
                 }
             } header: {
-                Text("Offline & Sideload-Safe Backup")
+                Text("Offline & Sideload-Safe Backup (Notes + Assets + Subject PDFs)")
             } footer: {
-                Text("Uses native iPadOS Files Security-Scoped Bookmarks so you can back up to iCloud Drive, Google Drive, OneDrive, or local storage even on free-account Sideloadly builds—no paid entitlements required.")
+                Text("Tip: On iPadOS, tapping 'Save Backup Copy' works inside any empty iCloud Drive or Google Drive folder. If using 'Connect Folder', tap Done while viewing the parent list with your folder highlighted rather than opening into an empty folder.")
             }
         }
     }

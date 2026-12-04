@@ -98,4 +98,49 @@ final class InkPhysicsTests: XCTestCase {
         XCTAssertEqual(res.removedStrokeIDs, [stroke.id])
         XCTAssertEqual(res.replacementStrokes.count, 2)
     }
+
+    func testEllipseAndRightAngleTrianglePreservedInHoldToSnap() {
+        // 1. Wide ellipse (200x80 -> aspect 0.4 < 0.84) must snap to .ellipse, not circle
+        var ellipseSegs: [CubicInkSegment] = []
+        let count = 36
+        for i in 0..<count {
+            let a0 = (Double(i) / Double(count)) * .pi * 2.0
+            let a1 = (Double(i + 1) / Double(count)) * .pi * 2.0
+            let p0 = Vec2(200 + cos(a0) * 100.0, 200 + sin(a0) * 40.0)
+            let p1 = Vec2(200 + cos(a1) * 100.0, 200 + sin(a1) * 40.0)
+            ellipseSegs.append(CubicInkSegment(p0: p0, cp1: p0, cp2: p1, p1: p1, width0: 3, width1: 3))
+        }
+        let ellipseStroke = InkStroke(tool: .pen, color: .black, baseWidth: 3, pageIndex: 0, segments: ellipseSegs)
+        let ellipseResult = HoldToSnapRecognizer.recognize(stroke: ellipseStroke)
+        if case .ellipse(let rect) = ellipseResult {
+            XCTAssertGreaterThan(rect.width / rect.height, 1.8)
+        } else {
+            XCTFail("Expected .ellipse for wide oval stroke, got \(String(describing: ellipseResult))")
+        }
+
+        // 2. Right-angle triangle (bottom-left (100,300) -> top-left (100,140) -> bottom-right (260,300) -> closed)
+        let triPts = [
+            Vec2(100, 300), Vec2(100, 240), Vec2(100, 180), Vec2(100, 140),
+            Vec2(140, 180), Vec2(200, 240), Vec2(260, 300),
+            Vec2(200, 300), Vec2(150, 300), Vec2(101, 300)
+        ]
+        var triSegs: [CubicInkSegment] = []
+        for i in 0..<(triPts.count - 1) {
+            triSegs.append(CubicInkSegment(p0: triPts[i], cp1: triPts[i], cp2: triPts[i + 1], p1: triPts[i + 1], width0: 3, width1: 3))
+        }
+        let triStroke = InkStroke(tool: .pen, color: .black, baseWidth: 3, pageIndex: 0, segments: triSegs)
+        let triResult = HoldToSnapRecognizer.recognize(stroke: triStroke)
+        if case .triangle(let verts) = triResult {
+            XCTAssertEqual(verts.count, 3)
+        } else {
+            XCTFail("Expected .triangle for right-angle stroke, got \(String(describing: triResult))")
+        }
+    }
+
+    func testNewPagedDocumentStartsWithTwoPages() {
+        let pagedDoc = VeritasDocument(title: "Two Page Note", layoutMode: .seamless)
+        XCTAssertEqual(pagedDoc.pages.count, 2)
+        let whiteboardDoc = VeritasDocument(title: "WB", layoutMode: .whiteboard, paperSize: .whiteboard)
+        XCTAssertEqual(whiteboardDoc.pages.count, 1)
+    }
 }

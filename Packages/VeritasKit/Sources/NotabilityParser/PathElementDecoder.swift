@@ -157,23 +157,46 @@ public enum PathElementDecoder {
         return result
     }
 
+    @inline(__always)
+    public static func transformPoint(
+        _ local: Vec2,
+        origin: Vec2,
+        rotation: Double,
+        scale: Vec2
+    ) -> Vec2 {
+        let sx = scale.x * local.x
+        let sy = scale.y * local.y
+        if abs(rotation) < 1e-6 {
+            return Vec2(origin.x + sx, origin.y + sy)
+        }
+        let c = cos(rotation)
+        let s = sin(rotation)
+        return Vec2(
+            origin.x + sx * c - sy * s,
+            origin.y + sx * s + sy * c
+        )
+    }
+
     /// Converts PathElements to sampled polyline points (used for `.ntb` Tape brush strokes).
     public static func polylinePoints(
         elements: [DecodedElement],
-        origin: Vec2
+        origin: Vec2,
+        rotation: Double = 0,
+        scale: Vec2 = Vec2(1, 1)
     ) -> [Vec2] {
         var pts: [Vec2] = []
         pts.reserveCapacity(elements.count)
         for el in elements {
-            let candidate: Vec2
+            let local: Vec2
             switch el.tag {
             case .moveTo, .moveToAttributed, .line, .lineAttributed:
-                candidate = origin + el.p1
+                local = el.p1
             case .quad, .quadAttributed:
-                candidate = el.p2.map { origin + $0 } ?? (origin + el.p1)
+                local = el.p2 ?? el.p1
             case .cubic, .cubicAttributed:
-                candidate = el.p3.map { origin + $0 } ?? (el.p2.map { origin + $0 } ?? (origin + el.p1))
+                local = el.p3 ?? el.p2 ?? el.p1
             }
+            let candidate = transformPoint(local, origin: origin, rotation: rotation, scale: scale)
             if candidate.x.isFinite && candidate.y.isFinite && abs(candidate.x) < 250_000 && abs(candidate.y) < 250_000 {
                 pts.append(candidate)
             }
@@ -185,7 +208,9 @@ public enum PathElementDecoder {
     public static func toSubpathCubicSegmentGroups(
         elements: [DecodedElement],
         origin: Vec2,
-        strokeWidth: Double
+        strokeWidth: Double,
+        rotation: Double = 0,
+        scale: Vec2 = Vec2(1, 1)
     ) -> [[CubicInkSegment]] {
         @inline(__always)
         func isValidPoint(_ p: Vec2) -> Bool {
@@ -205,7 +230,7 @@ public enum PathElementDecoder {
         for el in elements {
             let safeFracW = (el.widthFraction.isFinite && el.widthFraction > 0) ? min(el.widthFraction, 8.0) : lastFracW
             let safeForce = el.force.isFinite ? min(max(el.force, 0.01), 4.0) : lastForce
-            let absP1 = origin + el.p1
+            let absP1 = transformPoint(el.p1, origin: origin, rotation: rotation, scale: scale)
             guard isValidPoint(absP1) else { continue }
             let w0 = max(0.2, strokeWidth * lastFracW)
             let w1 = max(0.2, strokeWidth * safeFracW)
@@ -236,7 +261,7 @@ public enum PathElementDecoder {
                 current = absP1
 
             case .quad, .quadAttributed:
-                let absEnd = el.p2.map { origin + $0 } ?? absP1
+                let absEnd = el.p2.map { transformPoint($0, origin: origin, rotation: rotation, scale: scale) } ?? absP1
                 guard isValidPoint(absEnd) else { continue }
                 let cp1 = current + (absP1 - current) * (2.0 / 3.0)
                 let cp2 = absEnd + (absP1 - absEnd) * (2.0 / 3.0)
@@ -257,8 +282,8 @@ public enum PathElementDecoder {
                 current = absEnd
 
             case .cubic, .cubicAttributed:
-                let absCP2 = el.p2.map { origin + $0 } ?? absP1
-                let absEnd = el.p3.map { origin + $0 } ?? absCP2
+                let absCP2 = el.p2.map { transformPoint($0, origin: origin, rotation: rotation, scale: scale) } ?? absP1
+                let absEnd = el.p3.map { transformPoint($0, origin: origin, rotation: rotation, scale: scale) } ?? absCP2
                 guard isValidPoint(absCP2), isValidPoint(absEnd) else { continue }
                 activeGroup.append(CubicInkSegment(
                     p0: current,
@@ -292,9 +317,16 @@ public enum PathElementDecoder {
     public static func toCubicSegments(
         elements: [DecodedElement],
         origin: Vec2,
-        strokeWidth: Double
+        strokeWidth: Double,
+        rotation: Double = 0,
+        scale: Vec2 = Vec2(1, 1)
     ) -> [CubicInkSegment] {
-        toSubpathCubicSegmentGroups(elements: elements, origin: origin, strokeWidth: strokeWidth)
-            .flatMap { $0 }
+        toSubpathCubicSegmentGroups(
+            elements: elements,
+            origin: origin,
+            strokeWidth: strokeWidth,
+            rotation: rotation,
+            scale: scale
+        ).flatMap { $0 }
     }
 }

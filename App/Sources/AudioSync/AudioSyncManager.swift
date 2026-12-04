@@ -183,8 +183,10 @@ public final class AudioSyncManager: NSObject, ObservableObject, AVAudioRecorder
     }
 
     public func transcribeOnDevice(url: URL, localeIdentifier: String = "en-US") async -> [AudioTranscriptSegment] {
-        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: localeIdentifier)),
-              recognizer.supportsOnDeviceRecognition else {
+        lastError = nil
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            lastError = "Audio recording file was not found."
+            AppLogManager.shared.log(.error, category: "AUDIO", "Transcription skipped: missing file \(url.lastPathComponent)")
             return []
         }
 
@@ -193,22 +195,57 @@ public final class AudioSyncManager: NSObject, ObservableObject, AVAudioRecorder
                 continuation.resume(returning: status)
             }
         }
-        guard authStatus == .authorized else { return [] }
+        guard authStatus == .authorized else {
+            lastError = "Speech Recognition permission denied. Enable it in iPad Settings -> Veritas -> Speech Recognition."
+            AppLogManager.shared.log(.warning, category: "AUDIO", "Speech authorization status: \(authStatus.rawValue)")
+            return []
+        }
+
+        let normalized = localeIdentifier.replacingOccurrences(of: "_", with: "-")
+        var candidates = [normalized, "en-US", Locale.current.identifier.replacingOccurrences(of: "_", with: "-")]
+        var uniqueCandidates: [String] = []
+        for c in candidates where !c.isEmpty && !uniqueCandidates.contains(c) {
+            uniqueCandidates.append(c)
+        }
+        candidates = uniqueCandidates
+
+        var chosenRecognizer: SFSpeechRecognizer?
+        for locID in candidates {
+            if let r = SFSpeechRecognizer(locale: Locale(identifier: locID)), r.supportsOnDeviceRecognition {
+                chosenRecognizer = r
+                break
+            }
+        }
+        if chosenRecognizer == nil {
+            for locID in candidates {
+                if let r = SFSpeechRecognizer(locale: Locale(identifier: locID)), r.isAvailable {
+                    chosenRecognizer = r
+                    break
+                }
+            }
+        }
+
+        guard let recognizer = chosenRecognizer else {
+            lastError = "Speech recognizer unavailable for \(normalized). Download a Dictation language in iPad Settings -> General -> Keyboard -> Dictation Languages."
+            AppLogManager.shared.log(.error, category: "AUDIO", "No available SFSpeechRecognizer for candidates: \(candidates)")
+            return []
+        }
 
         isTranscribing = true
         defer { isTranscribing = false }
 
         let req = SFSpeechURLRecognitionRequest(url: url)
-        req.requiresOnDeviceRecognition = true
+        req.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition
         req.shouldReportPartialResults = false
+        AppLogManager.shared.log(.info, category: "AUDIO", "Transcribing \(url.lastPathComponent) via \(recognizer.locale.identifier) (onDevice=\(recognizer.supportsOnDeviceRecognition))")
 
-        return await withCheckedContinuation { continuation in
+        let outcome: (segments: [AudioTranscriptSegment], errorMessage: String?) = await withCheckedContinuation { continuation in
             var didResume = false
             recognizer.recognitionTask(with: req) { result, error in
                 if didResume { return }
-                if error != nil {
+                if let error {
                     didResume = true
-                    continuation.resume(returning: [])
+                    continuation.resume(returning: ([], "Transcription failed: \(error.localizedDescription)"))
                     return
                 }
                 if let result, result.isFinal {
@@ -220,10 +257,19 @@ public final class AudioSyncManager: NSObject, ObservableObject, AVAudioRecorder
                             text: seg.substring
                         )
                     }
-                    continuation.resume(returning: segs)
+                    let msg = segs.isEmpty ? "No speech detected in audio recording." : nil
+                    continuation.resume(returning: (segs, msg))
                 }
             }
         }
+
+        if let msg = outcome.errorMessage {
+            lastError = msg
+            AppLogManager.shared.log(.warning, category: "AUDIO", msg)
+        } else {
+            AppLogManager.shared.log(.info, category: "AUDIO", "Transcribed \(outcome.segments.count) segments")
+        }
+        return outcome.segments
     }
 
     private func startTimer() {

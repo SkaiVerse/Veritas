@@ -53,6 +53,8 @@
 	<string>Veritas uses on-device speech recognition to optionally transcribe your recorded lectures locally.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Veritas scans paper documents directly into your offline notes.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Veritas inserts photos from your photo library directly into your offline notes.</string>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>
