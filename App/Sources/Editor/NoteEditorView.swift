@@ -176,7 +176,7 @@ public struct NoteEditorView: View {
             UIApplication.shared.isIdleTimerDisabled = settings.keepScreenAwake
             spatialIndex.rebuild(from: document.strokes)
             syncDefaultColorsToThemeIfNeeded()
-            let pdfPageCount = document.pages.filter { $0.pdfBackgroundFilename != nil }.count
+            let pdfPageCount = document.pages.filter { $0.pdfAssetFilename != nil }.count
             AppLogManager.shared.log(
                 .info,
                 category: "NOTE",

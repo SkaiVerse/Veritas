@@ -1379,7 +1379,7 @@ private struct CachedNoteThumbnailView: View {
         }
     }
 
-    private static func renderThumbnailImage(
+    nonisolated private static func renderThumbnailImage(
         doc: VeritasDocument,
         store: VeritasLibraryStore,
         isDark: Bool,
