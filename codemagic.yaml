@@ -9,25 +9,31 @@ workflows:
       - name: Initialize Build Log
         script: |
           mkdir -p build
+          BUILD_NUM="${PROJECT_BUILD_NUMBER:-${BUILD_NUMBER:-1}}"
+          APP_VERSION="1.${BUILD_NUM}.0"
           {
-            echo "=== Veritas Codemagic Build Log ==="
+            echo "=== Veritas Codemagic Build Log (V${APP_VERSION}) ==="
             echo "Started (UTC): $(date -u)"
             uname -a
             xcodebuild -version
             swift --version
             ls -la
-          } 2>&1 | tee build/build.log
+          } 2>&1 | tee "build/Veritas-build-log-V${APP_VERSION}.log"
       - name: Run VeritasKit Unit Tests
         script: |
           set -o pipefail
+          BUILD_NUM="${PROJECT_BUILD_NUMBER:-${BUILD_NUMBER:-1}}"
+          APP_VERSION="1.${BUILD_NUM}.0"
           {
             echo ""
             echo "=== STEP: swift test ==="
             swift test --package-path Packages/VeritasKit
-          } 2>&1 | tee -a build/build.log
+          } 2>&1 | tee -a "build/Veritas-build-log-V${APP_VERSION}.log"
       - name: Install XcodeGen & Generate Project
         script: |
           set -o pipefail
+          BUILD_NUM="${PROJECT_BUILD_NUMBER:-${BUILD_NUMBER:-1}}"
+          APP_VERSION="1.${BUILD_NUM}.0"
           {
             echo ""
             echo "=== STEP: xcodegen ==="
@@ -36,15 +42,15 @@ workflows:
             fi
             xcodegen --version
             xcodegen generate
-          } 2>&1 | tee -a build/build.log
+          } 2>&1 | tee -a "build/Veritas-build-log-V${APP_VERSION}.log"
       - name: Build Unsigned iPadOS App
         script: |
           set -o pipefail
+          BUILD_NUM="${PROJECT_BUILD_NUMBER:-${BUILD_NUMBER:-1}}"
+          APP_VERSION="1.${BUILD_NUM}.0"
           {
             echo ""
             echo "=== STEP: xcodebuild ==="
-            BUILD_NUM="${PROJECT_BUILD_NUMBER:-${BUILD_NUMBER:-1}}"
-            APP_VERSION="1.${BUILD_NUM}.0"
             echo "Building Veritas Version: V${APP_VERSION} (Build ${BUILD_NUM})"
             xcodebuild \
               -project Veritas.xcodeproj \
@@ -61,10 +67,12 @@ workflows:
               EXPANDED_CODE_SIGN_IDENTITY="" \
               ENABLE_BITCODE=NO \
               build
-          } 2>&1 | tee -a build/build.log
+          } 2>&1 | tee -a "build/Veritas-build-log-V${APP_VERSION}.log"
       - name: Package Unsigned IPA
         script: |
           set -o pipefail
+          BUILD_NUM="${PROJECT_BUILD_NUMBER:-${BUILD_NUMBER:-1}}"
+          APP_VERSION="1.${BUILD_NUM}.0"
           {
             echo ""
             echo "=== STEP: Package IPA ==="
@@ -72,9 +80,9 @@ workflows:
             cp -R build/DerivedData/Build/Products/Release-iphoneos/Veritas.app build/ipa-staging/Payload/
             rm -rf build/ipa-staging/Payload/Veritas.app/_CodeSignature
             cd build/ipa-staging
-            zip -r -y ../Veritas-unsigned.ipa Payload
-            ls -lh ../Veritas-unsigned.ipa
-          } 2>&1 | tee -a build/build.log
+            zip -r -y "../Veritas unsigned V${APP_VERSION}.ipa" Payload
+            ls -lh "../Veritas unsigned V${APP_VERSION}.ipa"
+          } 2>&1 | tee -a "build/Veritas-build-log-V${APP_VERSION}.log"
     artifacts:
-      - build/Veritas-unsigned.ipa
-      - build/build.log
+      - build/Veritas unsigned V*.ipa
+      - build/Veritas-build-log-V*.log

@@ -19,14 +19,18 @@ jobs:
       - name: Initialize Build Log & Environment
         run: |
           mkdir -p build
+          BUILD_NUM="${GITHUB_RUN_NUMBER:-1}"
+          APP_VERSION="1.${BUILD_NUM}.0"
+          echo "BUILD_NUM=${BUILD_NUM}" >> "$GITHUB_ENV"
+          echo "APP_VERSION=${APP_VERSION}" >> "$GITHUB_ENV"
           {
-            echo "=== Veritas GitHub Actions Build Log ==="
+            echo "=== Veritas GitHub Actions Build Log (V${APP_VERSION}) ==="
             echo "Started (UTC): $(date -u)"
             uname -a
             xcodebuild -version
             swift --version
             ls -la
-          } 2>&1 | tee build/build.log
+          } 2>&1 | tee "build/Veritas-build-log-V${APP_VERSION}.log"
 
       - name: Run VeritasKit Unit Tests (Parser, Ink Physics, FTS5 Search)
         run: |
@@ -35,7 +39,7 @@ jobs:
             echo ""
             echo "=== STEP: swift test ==="
             swift test --package-path Packages/VeritasKit
-          } 2>&1 | tee -a build/build.log
+          } 2>&1 | tee -a "build/Veritas-build-log-V${APP_VERSION}.log"
 
       - name: Install XcodeGen & Generate Xcode Project
         run: |
@@ -48,7 +52,7 @@ jobs:
             fi
             xcodegen --version
             xcodegen generate
-          } 2>&1 | tee -a build/build.log
+          } 2>&1 | tee -a "build/Veritas-build-log-V${APP_VERSION}.log"
 
       - name: Build Unsigned iPadOS .app
         run: |
@@ -56,8 +60,6 @@ jobs:
           {
             echo ""
             echo "=== STEP: xcodebuild ==="
-            BUILD_NUM="${GITHUB_RUN_NUMBER:-1}"
-            APP_VERSION="1.${BUILD_NUM}.0"
             echo "Building Veritas Version: V${APP_VERSION} (Build ${BUILD_NUM})"
             xcodebuild \
               -project Veritas.xcodeproj \
@@ -74,7 +76,7 @@ jobs:
               EXPANDED_CODE_SIGN_IDENTITY="" \
               ENABLE_BITCODE=NO \
               build
-          } 2>&1 | tee -a build/build.log
+          } 2>&1 | tee -a "build/Veritas-build-log-V${APP_VERSION}.log"
 
       - name: Package Unsigned .ipa for Sideloadly
         run: |
@@ -93,22 +95,23 @@ jobs:
             # Remove any stale code signature directory if present so Sideloadly signs cleanly
             rm -rf build/ipa-staging/Payload/Veritas.app/_CodeSignature
             cd build/ipa-staging
-            zip -r -y "../Veritas-unsigned.ipa" Payload
-            ls -lh "../Veritas-unsigned.ipa"
-          } 2>&1 | tee -a build/build.log
+            IPA_FILENAME="Veritas unsigned V${APP_VERSION}.ipa"
+            zip -r -y "../${IPA_FILENAME}" Payload
+            ls -lh "../${IPA_FILENAME}"
+          } 2>&1 | tee -a "build/Veritas-build-log-V${APP_VERSION}.log"
 
       - name: Upload Build Log Artifact (Always)
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: Veritas-build-log
-          path: build/build.log
+          name: Veritas-build-log-V${{ env.APP_VERSION }}
+          path: build/Veritas-build-log-V*.log
           if-no-files-found: warn
 
       - name: Upload Unsigned .ipa Artifact
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: Veritas-unsigned-ipa
-          path: build/Veritas-unsigned.ipa
+          name: Veritas-unsigned-V${{ env.APP_VERSION }}
+          path: build/Veritas unsigned V*.ipa
           if-no-files-found: error
