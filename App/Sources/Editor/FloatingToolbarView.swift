@@ -8,7 +8,7 @@ public struct ToolbarToolStyleState {
     public var penColor: ColorRGBA = .white
     public var penWidth: Double = 3.1875
     public var pencilColor: ColorRGBA = ColorRGBA(hex: "#E5E7EC")
-    public var pencilWidth: Double = 3.984375
+    public var pencilWidth: Double = 2.390625
     public var highlighterColor: ColorRGBA = .highlighterYellow
     public var highlighterWidth: Double = 15.9375
     public var dashPattern: InkDashPattern = .solid
@@ -96,9 +96,9 @@ public struct FloatingToolbarView: View {
     public let onOpenEditorSettings: () -> Void
     public let onOpenCalibrationHUD: () -> Void
     public let onColorPickCustom: (Color) -> Void
+    public let onClearAllTapes: () -> Void
     public let onDragDockStateChanged: ((ToolbarDockEdge?) -> Void)?
 
-    @State private var showSecondaryTools = false
     @State private var showPenPopover = false
     @State private var showStyleStabilizationPopover = false
     @State private var showAllWidths = false
@@ -126,6 +126,7 @@ public struct FloatingToolbarView: View {
         onOpenEditorSettings: @escaping () -> Void,
         onOpenCalibrationHUD: @escaping () -> Void,
         onColorPickCustom: @escaping (Color) -> Void,
+        onClearAllTapes: @escaping () -> Void = {},
         onDragDockStateChanged: ((ToolbarDockEdge?) -> Void)? = nil
     ) {
         self._activeTool = activeTool
@@ -144,6 +145,7 @@ public struct FloatingToolbarView: View {
         self.onOpenEditorSettings = onOpenEditorSettings
         self.onOpenCalibrationHUD = onOpenCalibrationHUD
         self.onColorPickCustom = onColorPickCustom
+        self.onClearAllTapes = onClearAllTapes
         self.onDragDockStateChanged = onDragDockStateChanged
     }
 
@@ -209,167 +211,147 @@ public struct FloatingToolbarView: View {
                 }
             }
         }
-        .background(palette.pillBackground, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(palette.pillBackground, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
                 .stroke(palette.pillBorder, lineWidth: 1)
         )
         .shadow(color: .black.opacity(palette.isDark ? 0.42 : 0.12), radius: 10, y: 4)
         .offset(dockDragTranslation)
-        .simultaneousGesture(dockDragGesture)
     }
 
     @ViewBuilder
     private var primaryToolsContainer: some View {
         if isVerticalDock {
-            VStack(spacing: 5) {
+            VStack(spacing: 6) {
                 dragDockGrip(vertical: false)
-                primaryToolButtons
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 8) {
+                        primaryToolButtons
+                    }
+                    .padding(.vertical, 4)
+                }
+                .frame(maxHeight: max(240, containerSize.height - 170))
             }
-            .padding(.horizontal, 6)
+            .padding(.horizontal, 8)
             .padding(.vertical, 8)
         } else {
-            HStack(spacing: 5) {
+            HStack(spacing: 6) {
                 dragDockGrip(vertical: true)
-                primaryToolButtons
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        primaryToolButtons
+                    }
+                    .padding(.horizontal, 4)
+                }
+                .frame(maxWidth: max(320, min(690, containerSize.width - 180)))
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 10)
             .padding(.vertical, 5)
         }
     }
 
     private func dragDockGrip(vertical: Bool) -> some View {
         Capsule()
-            .fill(palette.secondaryText.opacity(0.45))
-            .frame(width: vertical ? 4 : 22, height: vertical ? 20 : 4)
-            .frame(width: vertical ? 18 : 38, height: vertical ? 36 : 18)
+            .fill(palette.secondaryText.opacity(0.55))
+            .frame(width: vertical ? 4.5 : 26, height: vertical ? 24 : 4.5)
+            .frame(width: vertical ? 26 : 44, height: vertical ? 40 : 24)
             .contentShape(Rectangle())
-            .help("Drag anywhere on bar or handle to dock Top, Bottom, Left, or Right")
+            .gesture(dockDragGesture)
+            .help("Drag handle to dock Top, Bottom, Left, or Right")
     }
 
     @ViewBuilder
     private var primaryToolButtons: some View {
-        if !showSecondaryTools {
-            toolButton(.pen, icon: .pen, underline: Color(rgba: displaySwatchColor(styleState.penColor)), isActive: isPenActive) {
-                if isPenActive {
-                    showPenPopover.toggle()
-                } else {
-                    activeTool = styleState.penStyle == .fountain ? .fountain : (styleState.penStyle == .calligraphy ? .calligraphy : .pen)
-                }
-            }
-            .popover(isPresented: $showPenPopover) {
-                penAdvancedPopover
-            }
-
-            toolButton(.pencil, icon: .pencil, underline: Color(rgba: displaySwatchColor(styleState.pencilColor)), isActive: activeTool == .pencil) {
-                activeTool = .pencil
-            }
-
-            toolButton(.highlighter, icon: .highlighter, underline: Color(rgba: styleState.highlighterColor), isActive: activeTool == .highlighter) {
-                activeTool = .highlighter
-            }
-
-            toolButton(.eraser, icon: .eraser, underline: Color.pink, isActive: activeTool == .eraser) {
-                activeTool = .eraser
-            }
-
-            toolButton(.lasso, icon: .lasso, underline: palette.accentBlue, isActive: activeTool == .lasso) {
-                activeTool = .lasso
-            }
-
-            toolButton(.shapes, icon: .shapes, underline: palette.accentBlue, isActive: activeTool == .shapes) {
-                activeTool = .shapes
-            }
-
-            actionButton(icon: .pageManager, isActive: false) {
-                onTogglePageManager()
-            }
-
-            toolButton(.textBox, icon: .textBox, underline: palette.accentBlue, isActive: activeTool == .textBox) {
-                activeTool = .textBox
-            }
-
-            actionButton(icon: .insertMedia, isActive: false) {
-                onInsertAction()
-            }
-
-            toolButton(.ruler, icon: .ruler, underline: palette.accentBlue, isActive: isRulerVisible) {
-                withAnimation(.easeInOut(duration: 0.16)) {
-                    isRulerVisible.toggle()
-                }
-            }
-
-            if isVerticalDock {
-                Divider().frame(width: 20).overlay(palette.pillBorder).padding(.vertical, 2)
+        toolButton(.pen, icon: .pen, underline: Color(rgba: displaySwatchColor(styleState.penColor)), isActive: isPenActive) {
+            if isPenActive {
+                showPenPopover.toggle()
             } else {
-                Rectangle().fill(palette.pillBorder).frame(width: 1, height: 20).padding(.horizontal, 2)
+                activeTool = styleState.penStyle == .fountain ? .fountain : (styleState.penStyle == .calligraphy ? .calligraphy : .pen)
             }
+        }
+        .popover(isPresented: $showPenPopover) {
+            penAdvancedPopover
+        }
 
-            toolButton(.pointer, icon: .pointer, underline: Color(rgba: styleState.pointerColor), isActive: activeTool == .pointer) {
-                activeTool = .pointer
-            }
+        toolButton(.pencil, icon: .pencil, underline: Color(rgba: displaySwatchColor(styleState.pencilColor)), isActive: activeTool == .pencil) {
+            activeTool = .pencil
+        }
 
-            toolButton(.tape, icon: .tape, underline: Color(rgba: styleState.tapeColor), isActive: activeTool == .tape) {
-                activeTool = .tape
-            }
+        toolButton(.highlighter, icon: .highlighter, underline: Color(rgba: styleState.highlighterColor), isActive: activeTool == .highlighter) {
+            activeTool = .highlighter
+        }
 
-            Button {
-                withAnimation(.spring(response: 0.25)) {
-                    showSecondaryTools = true
-                }
-            } label: {
-                Image(systemName: isVerticalDock ? "chevron.down" : "chevron.right")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(palette.pillIcon)
-                    .frame(width: 36, height: 38)
-                    .contentShape(Rectangle())
+        toolButton(.eraser, icon: .eraser, underline: Color.pink, isActive: activeTool == .eraser) {
+            activeTool = .eraser
+        }
+
+        toolButton(.lasso, icon: .lasso, underline: palette.accentBlue, isActive: activeTool == .lasso) {
+            activeTool = .lasso
+        }
+
+        toolButton(.shapes, icon: .shapes, underline: palette.accentBlue, isActive: activeTool == .shapes) {
+            activeTool = .shapes
+        }
+
+        actionButton(icon: .pageManager, isActive: false) {
+            onTogglePageManager()
+        }
+
+        toolButton(.textBox, icon: .textBox, underline: palette.accentBlue, isActive: activeTool == .textBox) {
+            activeTool = .textBox
+        }
+
+        actionButton(icon: .insertMedia, isActive: false) {
+            onInsertAction()
+        }
+
+        toolButton(.ruler, icon: .ruler, underline: palette.accentBlue, isActive: isRulerVisible) {
+            withAnimation(.easeInOut(duration: 0.16)) {
+                isRulerVisible.toggle()
             }
-            .buttonStyle(.plain)
+        }
+
+        if isVerticalDock {
+            Divider().frame(width: 22).overlay(palette.pillBorder).padding(.vertical, 2)
         } else {
-            toolButton(.pointer, icon: .pointer, underline: Color(rgba: styleState.pointerColor), isActive: activeTool == .pointer) {
-                activeTool = .pointer
-            }
-            toolButton(.tape, icon: .tape, underline: Color(rgba: styleState.tapeColor), isActive: activeTool == .tape) {
-                activeTool = .tape
-            }
-            toolButton(.pan, icon: .panHand, underline: palette.accentBlue, isActive: activeTool == .pan) {
-                activeTool = .pan
-            }
-            actionButton(icon: .audioMic, isActive: isRecordingAudio, tintOverride: isRecordingAudio ? .red : nil) {
-                onToggleAudioRecording()
-            }
-            actionButton(icon: .settingsGear, isActive: false) {
-                onOpenCalibrationHUD()
-            }
+            Rectangle().fill(palette.pillBorder).frame(width: 1, height: 22).padding(.horizontal, 2)
+        }
 
-            Menu {
-                Button("Dock Top") { dockEdge = .top }
-                Button("Dock Bottom") { dockEdge = .bottom }
-                Button("Dock Left") { dockEdge = .left }
-                Button("Dock Right") { dockEdge = .right }
-                Divider()
-                Button("Ink Calibration HUD") { onOpenCalibrationHUD() }
-                Button("Editor Settings") { onOpenEditorSettings() }
-            } label: {
-                Image(systemName: "arrow.up.left.and.arrow.down.right")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(palette.pillIcon)
-                    .frame(width: 36, height: 38)
-                    .contentShape(Rectangle())
-            }
+        toolButton(.pointer, icon: .pointer, underline: Color(rgba: styleState.pointerColor), isActive: activeTool == .pointer) {
+            activeTool = .pointer
+        }
 
-            Button {
-                withAnimation(.spring(response: 0.25)) {
-                    showSecondaryTools = false
-                }
-            } label: {
-                Image(systemName: isVerticalDock ? "chevron.up" : "chevron.left")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(palette.pillIcon)
-                    .frame(width: 36, height: 38)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
+        toolButton(.tape, icon: .tape, underline: Color(rgba: styleState.tapeColor), isActive: activeTool == .tape) {
+            activeTool = .tape
+        }
+
+        toolButton(.pan, icon: .panHand, underline: palette.accentBlue, isActive: activeTool == .pan) {
+            activeTool = .pan
+        }
+
+        actionButton(icon: .audioMic, isActive: isRecordingAudio, tintOverride: isRecordingAudio ? .red : nil) {
+            onToggleAudioRecording()
+        }
+
+        actionButton(icon: .settingsGear, isActive: false) {
+            onOpenCalibrationHUD()
+        }
+
+        Menu {
+            Button("Dock Top") { dockEdge = .top }
+            Button("Dock Bottom") { dockEdge = .bottom }
+            Button("Dock Left") { dockEdge = .left }
+            Button("Dock Right") { dockEdge = .right }
+            Divider()
+            Button("Ink Calibration HUD") { onOpenCalibrationHUD() }
+            Button("Editor Settings") { onOpenEditorSettings() }
+        } label: {
+            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(palette.pillIcon)
+                .frame(width: 42, height: 40)
+                .contentShape(Rectangle())
         }
     }
 
@@ -427,13 +409,19 @@ public struct FloatingToolbarView: View {
     private func adaptiveStack<Content: View>(spacing: CGFloat = 10, @ViewBuilder content: () -> Content) -> some View {
         Group {
             if isVerticalDock {
-                VStack(spacing: max(6, spacing - 2)) { content() }
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 8)
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: max(8, spacing)) { content() }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 8)
+                }
+                .frame(maxHeight: max(200, containerSize.height - 200))
             } else {
-                HStack(spacing: spacing) { content() }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 6)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: max(10, spacing)) { content() }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                }
+                .frame(maxWidth: max(300, min(680, containerSize.width - 140)))
             }
         }
     }
@@ -828,17 +816,45 @@ public struct FloatingToolbarView: View {
                         if isSelected {
                             Circle()
                                 .stroke(palette.accentBlue, lineWidth: 2)
-                                .frame(width: 26, height: 26)
+                                .frame(width: 28, height: 28)
                         }
                         Circle()
                             .fill(palette.pillIcon)
                             .frame(width: CGFloat(thick * 0.42), height: CGFloat(thick * 0.42))
                     }
-                    .frame(width: 36, height: 36)
+                    .frame(width: 38, height: 38)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
+
+            if isVerticalDock {
+                Divider().frame(width: 20).overlay(palette.pillBorder)
+            } else {
+                Divider().frame(height: 20).overlay(palette.pillBorder)
+            }
+
+            Button {
+                onClearAllTapes()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "trash")
+                        .font(.system(size: 14, weight: .semibold))
+                    if !isVerticalDock {
+                        Text("Remove All")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                }
+                .foregroundStyle(.red)
+                .padding(.horizontal, isVerticalDock ? 8 : 10)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(Color.red.opacity(0.12)))
+                .overlay(Capsule().stroke(Color.red.opacity(0.32), lineWidth: 1))
+                .frame(minWidth: 38, minHeight: 38)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Remove all tapes from note")
         }
     }
 
@@ -1185,15 +1201,15 @@ public struct FloatingToolbarView: View {
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            VStack(spacing: 2.5) {
+            VStack(spacing: 3) {
                 icon
                     .foregroundStyle(palette.pillIcon)
-                    .frame(width: 30, height: 25)
+                    .frame(width: 32, height: 27)
                 RoundedRectangle(cornerRadius: 1.5)
                     .fill(isActive ? underline : Color.clear)
-                    .frame(width: 19, height: 2.5)
+                    .frame(width: 21, height: 2.8)
             }
-            .frame(minWidth: 36, minHeight: 38)
+            .frame(minWidth: 42, minHeight: 40)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1201,15 +1217,15 @@ public struct FloatingToolbarView: View {
 
     private func actionButton(icon: ToolbarVectorIcon, isActive: Bool, tintOverride: Color? = nil, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 2.5) {
+            VStack(spacing: 3) {
                 icon
                     .foregroundStyle(tintOverride ?? palette.pillIcon)
-                    .frame(width: 30, height: 25)
+                    .frame(width: 32, height: 27)
                 RoundedRectangle(cornerRadius: 1.5)
                     .fill(isActive ? (tintOverride ?? palette.accentBlue) : Color.clear)
-                    .frame(width: 19, height: 2.5)
+                    .frame(width: 21, height: 2.8)
             }
-            .frame(minWidth: 36, minHeight: 38)
+            .frame(minWidth: 42, minHeight: 40)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

@@ -12,6 +12,7 @@ public struct PaperCanvasUnderlayView: View {
     public let contentMatchesTheme: Bool
     public let highlightedHitRect: (pageIndex: Int, normRect: RectD)?
     public let assetDirectory: URL?
+    public let liveShapeOverride: (id: UUID, rect: RectD, rotation: Double)?
 
     public init(
         document: VeritasDocument,
@@ -19,7 +20,8 @@ public struct PaperCanvasUnderlayView: View {
         viewport: CanvasViewportTransform,
         contentMatchesTheme: Bool = true,
         highlightedHitRect: (pageIndex: Int, normRect: RectD)?,
-        assetDirectory: URL? = nil
+        assetDirectory: URL? = nil,
+        liveShapeOverride: (id: UUID, rect: RectD, rotation: Double)? = nil
     ) {
         self.document = document
         self.palette = palette
@@ -27,6 +29,7 @@ public struct PaperCanvasUnderlayView: View {
         self.contentMatchesTheme = contentMatchesTheme
         self.highlightedHitRect = highlightedHitRect
         self.assetDirectory = assetDirectory
+        self.liveShapeOverride = liveShapeOverride
     }
 
     private var effectivePaperBackground: Color {
@@ -286,7 +289,12 @@ public struct PaperCanvasUnderlayView: View {
     // MARK: - Shapes & Clipped Wrapped Labels
 
     private func drawShapes(in ctx: inout GraphicsContext) {
-        for shape in document.shapes {
+        for rawShape in document.shapes {
+            var shape = rawShape
+            if let ov = liveShapeOverride, ov.id == shape.id {
+                shape.rect = ov.rect
+                shape.rotation = ov.rotation
+            }
             if shape.kind == .connector {
                 let p1 = viewport.canvasToView(Vec2(shape.rect.x, shape.rect.y))
                 let p2 = viewport.canvasToView(Vec2(shape.rect.x + shape.rect.width, shape.rect.y + shape.rect.height))
@@ -313,38 +321,46 @@ public struct PaperCanvasUnderlayView: View {
                 width: CGFloat(shape.rect.width) * viewport.zoom,
                 height: CGFloat(shape.rect.height) * viewport.zoom
             )
-            let path = Self.shapePath(for: shape, in: rect)
-            if let fill = shape.fillColor {
-                ctx.fill(path, with: .color(Color(rgba: fill).opacity(0.36)))
-            }
-            if shape.strokeWidth > 0 {
-                let strokeRGBA = (palette.isDark && contentMatchesTheme) ? shape.strokeColor.invertedForDarkPaper() : shape.strokeColor
-                let style = StrokeStyle(
-                    lineWidth: CGFloat(shape.strokeWidth) * viewport.zoom,
-                    lineCap: .round,
-                    lineJoin: .round,
-                    dash: shape.dashPattern == .dashed ? [8 * viewport.zoom, 6 * viewport.zoom] : (shape.dashPattern == .dotted ? [2 * viewport.zoom, 5 * viewport.zoom] : [])
-                )
-                ctx.stroke(path, with: .color(Color(rgba: strokeRGBA)), style: style)
-            }
+            let localRect = CGRect(origin: .zero, size: rect.size)
+            let path = Self.shapePath(for: shape, in: localRect, zoom: viewport.zoom)
 
-            if let label = shape.labelText, !label.isEmpty {
-                let textCol: Color = {
-                    if let fill = shape.fillColor {
-                        let lum = 0.2126 * fill.r + 0.7152 * fill.g + 0.0722 * fill.b
-                        return lum > 0.52 ? .black : .white
-                    }
-                    return (palette.isDark && contentMatchesTheme) ? .white : .black
-                }()
-                let inset = min(rect.width * 0.16, 10 * viewport.zoom)
-                let textRect = rect.insetBy(dx: inset, dy: max(4, inset * 0.8))
-                if textRect.width > 8 && textRect.height > 8 {
-                    ctx.drawLayer { layer in
-                        layer.clip(to: path)
+            ctx.drawLayer { shapeLayer in
+                shapeLayer.translateBy(x: rect.midX, y: rect.midY)
+                if abs(shape.rotation) > 1e-4 {
+                    shapeLayer.rotate(by: .radians(shape.rotation))
+                }
+                shapeLayer.translateBy(x: -rect.width * 0.5, y: -rect.height * 0.5)
+
+                if let fill = shape.fillColor {
+                    shapeLayer.fill(path, with: .color(Color(rgba: fill).opacity(0.36)))
+                }
+                if shape.strokeWidth > 0 {
+                    let strokeRGBA = (palette.isDark && contentMatchesTheme) ? shape.strokeColor.invertedForDarkPaper() : shape.strokeColor
+                    let style = StrokeStyle(
+                        lineWidth: CGFloat(shape.strokeWidth) * viewport.zoom,
+                        lineCap: .round,
+                        lineJoin: .round,
+                        dash: shape.dashPattern == .dashed ? [8 * viewport.zoom, 6 * viewport.zoom] : (shape.dashPattern == .dotted ? [2 * viewport.zoom, 5 * viewport.zoom] : [])
+                    )
+                    shapeLayer.stroke(path, with: .color(Color(rgba: strokeRGBA)), style: style)
+                }
+
+                if let label = shape.labelText, !label.isEmpty {
+                    let textCol: Color = {
+                        if let fill = shape.fillColor {
+                            let lum = 0.2126 * fill.r + 0.7152 * fill.g + 0.0722 * fill.b
+                            return lum > 0.52 ? .black : .white
+                        }
+                        return (palette.isDark && contentMatchesTheme) ? .white : .black
+                    }()
+                    let inset = min(localRect.width * 0.16, 10 * viewport.zoom)
+                    let textRect = localRect.insetBy(dx: inset, dy: max(4, inset * 0.8))
+                    if textRect.width > 8 && textRect.height > 8 {
+                        shapeLayer.clip(to: path)
                         let styledText = Text(label)
                             .font(.system(size: max(9, 14 * viewport.zoom), weight: .medium))
                             .foregroundColor(textCol)
-                        let resolved = layer.resolve(styledText)
+                        let resolved = shapeLayer.resolve(styledText)
                         let measured = resolved.measure(in: textRect.size)
                         let boxW = min(textRect.width, measured.width + 2)
                         let boxH = min(textRect.height, measured.height + 2)
@@ -354,14 +370,14 @@ public struct PaperCanvasUnderlayView: View {
                             width: boxW,
                             height: boxH
                         )
-                        layer.draw(resolved, in: centeredRect)
+                        shapeLayer.draw(resolved, in: centeredRect)
                     }
                 }
             }
         }
     }
 
-    public static func shapePath(for shape: ShapeObject, in rect: CGRect) -> Path {
+    public static func shapePath(for shape: ShapeObject, in rect: CGRect, zoom: CGFloat = 1.0) -> Path {
         if let verts = shape.customVertices, verts.count >= 3 {
             var poly = Path()
             poly.move(to: CGPoint(x: rect.minX + verts[0].x * rect.width, y: rect.minY + verts[0].y * rect.height))
@@ -371,7 +387,28 @@ public struct PaperCanvasUnderlayView: View {
             poly.closeSubpath()
             return poly
         }
+        if shape.kind == .rectangle, shape.cornerRadius > 0.5 {
+            let cr = min(min(rect.width, rect.height) * 0.45, CGFloat(shape.cornerRadius) * zoom)
+            return Path(roundedRect: rect, cornerRadius: cr)
+        }
+        if shape.kind == .hexagon, let sides = shape.polygonSides, (5...8).contains(sides) {
+            return regularPolygonPath(sides: sides, in: rect)
+        }
         return shapePath(for: shape.kind, in: rect)
+    }
+
+    public static func regularPolygonPath(sides: Int, in rect: CGRect) -> Path {
+        var path = Path()
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        let rx = rect.width * 0.5
+        let ry = rect.height * 0.5
+        for i in 0..<sides {
+            let angle = (Double(i) * 2.0 * .pi / Double(sides)) - (.pi * 0.5)
+            let pt = CGPoint(x: center.x + CGFloat(cos(angle)) * rx, y: center.y + CGFloat(sin(angle)) * ry)
+            if i == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+        }
+        path.closeSubpath()
+        return path
     }
 
     public static func shapePath(for kind: GeometricShapeKind, in rect: CGRect) -> Path {

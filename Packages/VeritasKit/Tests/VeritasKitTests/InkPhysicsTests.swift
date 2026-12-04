@@ -143,4 +143,38 @@ final class InkPhysicsTests: XCTestCase {
         let whiteboardDoc = VeritasDocument(title: "WB", layoutMode: .whiteboard, paperSize: .whiteboard)
         XCTAssertEqual(whiteboardDoc.pages.count, 1)
     }
+
+    func testPartialEraserSplitsSingleLongSegmentViaDeCasteljau() {
+        let index = SpatialStrokeIndex()
+        let longSeg = CubicInkSegment(
+            p0: Vec2(0, 100), cp1: Vec2(66, 100), cp2: Vec2(133, 100), p1: Vec2(200, 100),
+            width0: 3.0, width1: 3.0
+        )
+        let stroke = InkStroke(tool: .pen, color: .black, baseWidth: 3.0, pageIndex: 0, segments: [longSeg])
+        index.insert(stroke)
+
+        let res = index.erasePartial(from: Vec2(100, 90), to: Vec2(100, 110), radius: 8.0, pageIndex: 0)
+        XCTAssertEqual(res.removedStrokeIDs, [stroke.id])
+        XCTAssertEqual(res.replacementStrokes.count, 2)
+    }
+
+    func testLegacyShapeAndTextBoxJSONDecodeWithoutNewFields() throws {
+        let legacyShapeJSON = """
+        {
+          "id": "11111111-1111-1111-1111-111111111111",
+          "kind": "hexagon",
+          "rect": { "x": 10, "y": 20, "width": 100, "height": 80 },
+          "rotation": 0,
+          "strokeColor": { "r": 0, "g": 0, "b": 0, "a": 1 },
+          "strokeWidth": 3.0,
+          "dashPattern": "solid",
+          "pageIndex": 0
+        }
+        """
+        let shapeData = Data(legacyShapeJSON.utf8)
+        let decodedShape = try JSONDecoder().decode(ShapeObject.self, from: shapeData)
+        XCTAssertEqual(decodedShape.cornerRadius, 0)
+        XCTAssertEqual(decodedShape.isLocked, false)
+        XCTAssertNil(decodedShape.polygonSides)
+    }
 }

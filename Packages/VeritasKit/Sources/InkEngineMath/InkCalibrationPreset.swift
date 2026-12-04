@@ -32,16 +32,16 @@ public struct InkCalibrationPreset: Codable, Hashable, Sendable {
 
     public init(
         pressureExponent: Double = 1.0,
-        minWidthRatio: Double = 0.44,
-        maxWidthRatio: Double = 1.25,
-        velocityInfluenceWeight: Double = 0.65,
+        minWidthRatio: Double = 0.46,
+        maxWidthRatio: Double = 1.24,
+        velocityInfluenceWeight: Double = 0.62,
         velocityReferenceCeiling: Double = 700.0,
-        oneEuroMinCutoff: Double = 24.0,
-        oneEuroBeta: Double = 0.08,
-        oneEuroDerivativeCutoff: Double = 2.0,
-        stabilizationStrength: Double = 0.08,
-        taperStartLength: Double = 4.0,
-        taperEndLength: Double = 9.0,
+        oneEuroMinCutoff: Double = 7.5,
+        oneEuroBeta: Double = 0.045,
+        oneEuroDerivativeCutoff: Double = 1.5,
+        stabilizationStrength: Double = 0.12,
+        taperStartLength: Double = 3.0,
+        taperEndLength: Double = 8.5,
         enablePredictedTouches: Bool = true,
         pageWidthScaleFactor: Double = 612.0 / 768.0
     ) {

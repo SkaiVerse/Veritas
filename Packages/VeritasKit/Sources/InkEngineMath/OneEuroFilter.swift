@@ -100,31 +100,36 @@ public struct StrokePointFilter2D: Sendable {
     }
 
     public mutating func filter(sample: StrokeInputSample, stabilizationStrength: Double) -> StrokeInputSample {
-        // 1. One-Euro adaptive anti-jitter pass
+        // 1. One-Euro adaptive anti-jitter pass: eliminates sub-pixel digitizer tremor without magnetic pull
+        let s = min(max(stabilizationStrength, 0.0), 1.0)
+        // High minCutoff at rest + beta speed compensation ensures 0ms lag on fast flicks
         let fx = xFilter.filter(sample.position.x, timestamp: sample.timestamp)
         let fy = yFilter.filter(sample.position.y, timestamp: sample.timestamp)
         let ff = fFilter.filter(sample.force, timestamp: sample.timestamp)
         let euroPoint = Vec2(fx, fy)
 
-        // 2. Keep last 3 samples inside an 8ms rolling window (matching InkObjectBuilderDataProviderSmooth)
+        // 2. Gentle optional temporal boxcar blend only when user explicitly raises Stabilization slider > 0.15
         recentPositions.append((euroPoint, sample.timestamp))
         if recentPositions.count > 3 {
             recentPositions.removeFirst(recentPositions.count - 3)
         }
-        let windowed = recentPositions.filter { (sample.timestamp - $0.timestamp) <= smoothWindowSeconds }
-        let avgSource = windowed.isEmpty ? [euroPoint] : windowed.map { $0.pos }
-        let sum = avgSource.reduce(Vec2.zero) { $0 + $1 }
-        let smoothedPos = Vec2(sum.x / Double(avgSource.count), sum.y / Double(avgSource.count))
-
-        // Blend base One-Euro denoised point with 8ms rolling average using the stabilization slider
-        let s = min(max(stabilizationStrength, 0.0), 1.0)
-        let blended = Vec2(
-            euroPoint.x * (1.0 - s) + smoothedPos.x * s,
-            euroPoint.y * (1.0 - s) + smoothedPos.y * s
-        )
+        let blendWeight = max(0.0, (s - 0.15) * 0.42)
+        let finalPos: Vec2
+        if blendWeight > 0.005 {
+            let windowed = recentPositions.filter { (sample.timestamp - $0.timestamp) <= smoothWindowSeconds }
+            let avgSource = windowed.isEmpty ? [euroPoint] : windowed.map { $0.pos }
+            let sum = avgSource.reduce(Vec2.zero) { $0 + $1 }
+            let smoothedPos = Vec2(sum.x / Double(avgSource.count), sum.y / Double(avgSource.count))
+            finalPos = Vec2(
+                euroPoint.x * (1.0 - blendWeight) + smoothedPos.x * blendWeight,
+                euroPoint.y * (1.0 - blendWeight) + smoothedPos.y * blendWeight
+            )
+        } else {
+            finalPos = euroPoint
+        }
 
         return StrokeInputSample(
-            position: blended,
+            position: finalPos,
             timestamp: sample.timestamp,
             force: ff,
             altitude: sample.altitude,

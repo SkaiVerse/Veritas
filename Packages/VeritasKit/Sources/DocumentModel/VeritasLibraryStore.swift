@@ -28,6 +28,9 @@ public final class VeritasLibraryStore: @unchecked Sendable {
     private let manifestURL: URL
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
+    private let ioQueue = DispatchQueue(label: "com.veritas.library.io", qos: .utility)
+    private var pendingDocSaves: [UUID: DispatchWorkItem] = [:]
+    private var pendingManifestSave: DispatchWorkItem?
 
     public init(rootDirectory: URL? = nil) {
         let base: URL
@@ -114,8 +117,27 @@ public final class VeritasLibraryStore: @unchecked Sendable {
     }
 
     public func saveManifest(_ manifest: LibraryManifest) throws {
-        let data = try encoder.encode(manifest)
-        try data.write(to: manifestURL, options: .atomic)
+        try ioQueue.sync {
+            pendingManifestSave?.cancel()
+            pendingManifestSave = nil
+            let data = try encoder.encode(manifest)
+            try data.write(to: manifestURL, options: .atomic)
+        }
+    }
+
+    public func scheduleSaveManifest(_ manifest: LibraryManifest, debounce: TimeInterval = 0.45) {
+        ioQueue.async { [weak self] in
+            guard let self else { return }
+            self.pendingManifestSave?.cancel()
+            let item = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                if let data = try? self.encoder.encode(manifest) {
+                    try? data.write(to: self.manifestURL, options: .atomic)
+                }
+            }
+            self.pendingManifestSave = item
+            self.ioQueue.asyncAfter(deadline: .now() + debounce, execute: item)
+        }
     }
 
     public func noteURL(for id: UUID) -> URL {
@@ -131,8 +153,30 @@ public final class VeritasLibraryStore: @unchecked Sendable {
     }
 
     public func saveDocument(_ document: VeritasDocument) throws {
-        let data = try encoder.encode(document)
-        try data.write(to: noteURL(for: document.id), options: .atomic)
+        try ioQueue.sync {
+            pendingDocSaves[document.id]?.cancel()
+            pendingDocSaves.removeValue(forKey: document.id)
+            let data = try encoder.encode(document)
+            try data.write(to: noteURL(for: document.id), options: .atomic)
+        }
+    }
+
+    /// Encodes and persists large notes off the main thread so 3,500+ stroke `.ntb` editing never freezes the UI.
+    public func scheduleSaveDocument(_ document: VeritasDocument, debounce: TimeInterval = 0.30) {
+        let docID = document.id
+        let url = noteURL(for: docID)
+        ioQueue.async { [weak self] in
+            guard let self else { return }
+            self.pendingDocSaves[docID]?.cancel()
+            let item = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                if let data = try? self.encoder.encode(document) {
+                    try? data.write(to: url, options: .atomic)
+                }
+            }
+            self.pendingDocSaves[docID] = item
+            self.ioQueue.asyncAfter(deadline: .now() + debounce, execute: item)
+        }
     }
 
     public func loadDocument(id: UUID) throws -> VeritasDocument {

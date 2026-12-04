@@ -356,6 +356,10 @@ public struct ShapeObject: Identifiable, Codable, Hashable, Sendable {
     public var labelText: String?
     /// Exact snapped polygon vertices in canvas coordinates (used for right-angle or oblique snapped triangles).
     public var customVertices: [Vec2]?
+    /// Polygon side count (5, 6, 7, 8) when kind == .hexagon or regular N-gon.
+    public var polygonSides: Int?
+    public var cornerRadius: Double
+    public var isLocked: Bool
 
     public init(
         id: UUID = UUID(),
@@ -368,7 +372,10 @@ public struct ShapeObject: Identifiable, Codable, Hashable, Sendable {
         dashPattern: InkDashPattern = .solid,
         pageIndex: Int = 0,
         labelText: String? = nil,
-        customVertices: [Vec2]? = nil
+        customVertices: [Vec2]? = nil,
+        polygonSides: Int? = nil,
+        cornerRadius: Double = 0,
+        isLocked: Bool = false
     ) {
         self.id = id
         self.kind = kind
@@ -381,6 +388,32 @@ public struct ShapeObject: Identifiable, Codable, Hashable, Sendable {
         self.pageIndex = pageIndex
         self.labelText = labelText
         self.customVertices = customVertices
+        self.polygonSides = polygonSides
+        self.cornerRadius = cornerRadius
+        self.isLocked = isLocked
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, rect, rotation, strokeColor, fillColor, strokeWidth, dashPattern
+        case pageIndex, labelText, customVertices, polygonSides, cornerRadius, isLocked
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        kind = try c.decode(GeometricShapeKind.self, forKey: .kind)
+        rect = try c.decode(RectD.self, forKey: .rect)
+        rotation = try c.decodeIfPresent(Double.self, forKey: .rotation) ?? 0
+        strokeColor = try c.decode(ColorRGBA.self, forKey: .strokeColor)
+        fillColor = try c.decodeIfPresent(ColorRGBA.self, forKey: .fillColor)
+        strokeWidth = try c.decode(Double.self, forKey: .strokeWidth)
+        dashPattern = try c.decodeIfPresent(InkDashPattern.self, forKey: .dashPattern) ?? .solid
+        pageIndex = try c.decodeIfPresent(Int.self, forKey: .pageIndex) ?? 0
+        labelText = try c.decodeIfPresent(String.self, forKey: .labelText)
+        customVertices = try c.decodeIfPresent([Vec2].self, forKey: .customVertices)
+        polygonSides = try c.decodeIfPresent(Int.self, forKey: .polygonSides)
+        cornerRadius = try c.decodeIfPresent(Double.self, forKey: .cornerRadius) ?? 0
+        isLocked = try c.decodeIfPresent(Bool.self, forKey: .isLocked) ?? false
     }
 }
 
@@ -463,6 +496,8 @@ public struct NoteTextBox: Identifiable, Codable, Hashable, Sendable {
     public var narrowMargins: Bool
     public var isDocumentFlow: Bool
     public var pageIndex: Int
+    public var cornerRadius: Double
+    public var isLocked: Bool
 
     public init(
         id: UUID = UUID(),
@@ -478,7 +513,9 @@ public struct NoteTextBox: Identifiable, Codable, Hashable, Sendable {
         isRTL: Bool = false,
         narrowMargins: Bool = false,
         isDocumentFlow: Bool = false,
-        pageIndex: Int = 0
+        pageIndex: Int = 0,
+        cornerRadius: Double = 0,
+        isLocked: Bool = false
     ) {
         self.id = id
         self.rect = rect
@@ -494,11 +531,14 @@ public struct NoteTextBox: Identifiable, Codable, Hashable, Sendable {
         self.narrowMargins = narrowMargins
         self.isDocumentFlow = isDocumentFlow
         self.pageIndex = pageIndex
+        self.cornerRadius = cornerRadius
+        self.isLocked = isLocked
     }
 
     enum CodingKeys: String, CodingKey {
         case id, rect, text, fontFamily, fontSize, color, isBold, isItalic, isUnderline
         case textAlignmentRaw, isRTL, narrowMargins, isDocumentFlow, pageIndex
+        case cornerRadius, isLocked
     }
 
     public init(from decoder: Decoder) throws {
@@ -517,6 +557,8 @@ public struct NoteTextBox: Identifiable, Codable, Hashable, Sendable {
         narrowMargins = try c.decodeIfPresent(Bool.self, forKey: .narrowMargins) ?? false
         isDocumentFlow = try c.decodeIfPresent(Bool.self, forKey: .isDocumentFlow) ?? false
         pageIndex = try c.decodeIfPresent(Int.self, forKey: .pageIndex) ?? 0
+        cornerRadius = try c.decodeIfPresent(Double.self, forKey: .cornerRadius) ?? 0
+        isLocked = try c.decodeIfPresent(Bool.self, forKey: .isLocked) ?? false
     }
 }
 

@@ -31,6 +31,9 @@ public protocol InkCanvasInteractionDelegate: AnyObject {
     func canvasDidCreateInteractiveShape(kind: GeometricShapeKind, rect: RectD)
     func canvasDidEraseWholeStrokes(_ ids: [UUID])
     func canvasDidPartialErase(removed: [UUID], replacements: [InkStroke])
+    func canvasDidBeginEraseGesture()
+    func canvasDidEraseShapesAndTapes(from a: Vec2, to b: Vec2, radius: Double)
+    func canvasDidEndEraseGesture()
     func canvasDidCompleteLasso(polygon: [Vec2], selectedIDs: [UUID])
     func canvasDidUpdateLassoDrag(translation: Vec2, ended: Bool)
     func canvasDidClearLassoSelection()
@@ -74,6 +77,8 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
     public var currentLassoPolygon: [Vec2] = []
     public var activeRulerGeometry: ActiveRulerGeometry?
     public var existingTapes: [TapeStrip] = []
+    public var layoutMode: CanvasLayoutMode = .seamless
+    public var basePageWidth: Double = 612.0
 
     public var calibrationPreset: InkCalibrationPreset = .notabilityDefault
     public var settings: VeritasSettings = VeritasSettings()
@@ -91,6 +96,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
     private var activeDrawingPageBounds: RectD?
     private var snappedRulerEdge: (start: Vec2, dir: Vec2)?
     private var lastErasePoint: Vec2?
+    private var isErasingActive = false
     private var lassoPoints: [Vec2] = []
     private var isDraggingLassoSelection = false
     private var lassoDragAnchor: Vec2?
@@ -144,6 +150,8 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
         mtkView.frame = bounds
         mtkView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         mtkView.isUserInteractionEnabled = false
+        mtkView.isPaused = true
+        mtkView.enableSetNeedsDisplay = true
         addSubview(mtkView)
 
         hoverPreviewLayer.fillColor = UIColor.clear.cgColor
@@ -260,6 +268,17 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
         // Prevent iPadOS Scribble from hijacking Apple Pencil strokes on the canvas
         let scribble = UIScribbleInteraction(delegate: self)
         addInteraction(scribble)
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        if let renderer {
+            let clamped = clampedViewport(renderer.viewport)
+            if clamped != renderer.viewport {
+                renderer.viewport = clamped
+                mtkView.setNeedsDisplay()
+            }
+        }
     }
 
     public func setPanOneFingerEnabled(_ enabled: Bool) {
@@ -381,11 +400,13 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
     }
 
     private func pointHitsCurrentLassoSelection(_ pt: Vec2, pad: Double) -> Bool {
+        if let selRect = currentLassoSelectionRect, selRect.width > 0, selRect.height > 0 {
+            if selRect.insetBy(dx: -pad * 0.5, dy: -pad * 0.5).contains(pt) {
+                return true
+            }
+        }
         if !lassoBoxMode && currentLassoPolygon.count >= 3, let spatialIndex {
             return spatialIndex.polygonContains(pt, in: currentLassoPolygon, padding: pad)
-        }
-        if let selRect = currentLassoSelectionRect, selRect.width > 0, selRect.height > 0 {
-            return selRect.insetBy(dx: -pad, dy: -pad).contains(pt)
         }
         return false
     }
@@ -398,7 +419,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
 
         switch activeTool {
         case .pen, .fountain, .pencil, .calligraphy, .highlighter:
-            if let lookup = pageBoundsForPoint {
+            if layoutMode != .whiteboard, let lookup = pageBoundsForPoint {
                 guard let sheet = lookup(first.position) else {
                     activeDrawingPageBounds = nil
                     return
@@ -433,7 +454,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
             updateRendererActiveSnapshot()
 
         case .shapes:
-            if let lookup = pageBoundsForPoint {
+            if layoutMode != .whiteboard, let lookup = pageBoundsForPoint {
                 guard let sheet = lookup(first.position) else {
                     activeDrawingPageBounds = nil
                     return
@@ -449,6 +470,10 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
 
         case .eraser:
             activeDrawingPageBounds = nil
+            if !isErasingActive {
+                isErasingActive = true
+                interactionDelegate?.canvasDidBeginEraseGesture()
+            }
             lastErasePoint = first.position
             performErase(from: first.position, to: first.position)
 
@@ -472,7 +497,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
             updateLassoOverlay()
 
         case .tape:
-            if let lookup = pageBoundsForPoint {
+            if layoutMode != .whiteboard, let lookup = pageBoundsForPoint {
                 guard let sheet = lookup(first.position) else {
                     activeDrawingPageBounds = nil
                     return
@@ -496,7 +521,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
 
         case .textBox:
             activeDrawingPageBounds = nil
-            if let lookup = pageBoundsForPoint, lookup(first.position) == nil {
+            if layoutMode != .whiteboard, let lookup = pageBoundsForPoint, lookup(first.position) == nil {
                 return
             }
             interactionDelegate?.canvasDidTapTextCanvas(at: first.position)
@@ -558,6 +583,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
             if isDraggingLassoSelection, let anchor = lassoDragAnchor, let last = samples.last {
                 let delta = last.position - anchor
                 renderer.selectedStrokeTranslation = delta
+                mtkView.setNeedsDisplay()
                 interactionDelegate?.canvasDidUpdateLassoDrag(translation: delta, ended: false)
                 return
             }
@@ -657,6 +683,10 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
 
         case .eraser:
             lastErasePoint = nil
+            if isErasingActive {
+                isErasingActive = false
+                interactionDelegate?.canvasDidEndEraseGesture()
+            }
 
         case .lasso:
             if isDraggingLassoSelection {
@@ -669,6 +699,8 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
                 isDraggingLassoSelection = false
                 lassoDragAnchor = nil
                 interactionDelegate?.canvasDidUpdateLassoDrag(translation: finalDelta, ended: true)
+                renderer.selectedStrokeTranslation = .zero
+                mtkView.setNeedsDisplay()
                 return
             }
 
@@ -770,6 +802,11 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
         tapePoints.removeAll()
         tapePreviewLayer.path = nil
         lastErasePoint = nil
+        if isErasingActive {
+            isErasingActive = false
+            interactionDelegate?.canvasDidEndEraseGesture()
+        }
+        mtkView.setNeedsDisplay()
     }
 
     private func hitTestTapeStrip(at point: Vec2) -> TapeStrip? {
@@ -858,20 +895,29 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
     }
 
     private func performErase(from a: Vec2, to b: Vec2) {
-        guard let spatialIndex else { return }
-        let pageIdx = pageHeightProvider?(b) ?? 0
-        switch eraserMode {
-        case .whole:
-            let hit = spatialIndex.strokesIntersecting(point: b, radius: eraserRadius, pageIndex: pageIdx)
-            if !hit.isEmpty {
-                interactionDelegate?.canvasDidEraseWholeStrokes(hit.map { $0.id })
-            }
-        case .partial:
-            let res = spatialIndex.erasePartial(from: a, to: b, radius: eraserRadius, pageIndex: pageIdx)
-            if !res.removedStrokeIDs.isEmpty {
-                interactionDelegate?.canvasDidPartialErase(removed: res.removedStrokeIDs, replacements: res.replacementStrokes)
+        let zoomFactor = min(max(Double(renderer?.viewport.zoom ?? 1.0), 0.70), 2.40)
+        let effectiveRadius = max(2.5, eraserRadius / zoomFactor)
+        let queryPage: Int? = (layoutMode == .whiteboard) ? nil : (pageHeightProvider?(b) ?? 0)
+
+        if let spatialIndex {
+            switch eraserMode {
+            case .whole:
+                let hit = spatialIndex.strokesIntersecting(point: b, radius: effectiveRadius, pageIndex: queryPage)
+                if !hit.isEmpty {
+                    for s in hit { renderer?.invalidateCache(for: s.id) }
+                    interactionDelegate?.canvasDidEraseWholeStrokes(hit.map { $0.id })
+                    mtkView.setNeedsDisplay()
+                }
+            case .partial:
+                let res = spatialIndex.erasePartial(from: a, to: b, radius: effectiveRadius, pageIndex: queryPage)
+                if !res.removedStrokeIDs.isEmpty {
+                    for id in res.removedStrokeIDs { renderer?.invalidateCache(for: id) }
+                    interactionDelegate?.canvasDidPartialErase(removed: res.removedStrokeIDs, replacements: res.replacementStrokes)
+                    mtkView.setNeedsDisplay()
+                }
             }
         }
+        interactionDelegate?.canvasDidEraseShapesAndTapes(from: a, to: b, radius: effectiveRadius)
     }
 
     private func findTappedAudioOffset(near point: Vec2?) -> Double? {
@@ -907,6 +953,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
     private func updateRendererActiveSnapshot() {
         guard let builder = liveBuilder else {
             renderer?.activeStrokeSnapshot = nil
+            mtkView.setNeedsDisplay()
             return
         }
         renderer?.activeStrokeSnapshot = (
@@ -917,6 +964,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
             committed: builder.currentCommittedSegments(),
             predicted: builder.currentPredictedSegments()
         )
+        mtkView.setNeedsDisplay()
     }
 
     // MARK: - Live Previews (Lasso, Shape, Tape, Pointer, Hover)
@@ -1082,12 +1130,30 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
 
     // MARK: - Pan, Pinch & Multi-Finger Tap Shortcuts
 
+    public func clampedViewport(_ vp: CanvasViewportTransform) -> CanvasViewportTransform {
+        guard layoutMode != .whiteboard else { return vp }
+        let viewW = max(bounds.width, 1)
+        let scaledW = CGFloat(max(basePageWidth, 100.0)) * vp.zoom
+        var out = vp
+        if scaledW <= viewW - 12.0 {
+            out.offset.x = (viewW - scaledW) * 0.5
+        } else {
+            let minX = viewW - scaledW - 24.0
+            let maxX: CGFloat = 24.0
+            out.offset.x = min(max(out.offset.x, minX), maxX)
+        }
+        return out
+    }
+
     @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
         guard let renderer else { return }
         let trans = gesture.translation(in: self)
-        renderer.viewport.offset.x += trans.x
-        renderer.viewport.offset.y += trans.y
+        var next = renderer.viewport
+        next.offset.x += trans.x
+        next.offset.y += trans.y
+        renderer.viewport = clampedViewport(next)
         gesture.setTranslation(.zero, in: self)
+        mtkView.setNeedsDisplay()
         interactionDelegate?.canvasDidUpdateViewport(renderer.viewport)
     }
 
@@ -1100,11 +1166,14 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
             pinchAnchorCanvas = renderer.viewport.viewToCanvas(loc)
         case .changed:
             let newZoom = min(max(initialPinchZoom * gesture.scale, 0.10), 10.0)
-            renderer.viewport.zoom = newZoom
-            renderer.viewport.offset = CGPoint(
+            var next = renderer.viewport
+            next.zoom = newZoom
+            next.offset = CGPoint(
                 x: loc.x - CGFloat(pinchAnchorCanvas.x) * newZoom,
                 y: loc.y - CGFloat(pinchAnchorCanvas.y) * newZoom
             )
+            renderer.viewport = clampedViewport(next)
+            mtkView.setNeedsDisplay()
             interactionDelegate?.canvasDidUpdateViewport(renderer.viewport)
         default:
             break
@@ -1123,12 +1192,13 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
             interactionDelegate?.canvasDidTapTapeStrip(id: hitTape.id)
             return
         }
-        if activeTool == .lasso,
-           let selRect = currentLassoSelectionRect,
-           selRect.width > 0,
-           !selRect.insetBy(dx: -16.0 / max(Double(renderer.viewport.zoom), 0.25), dy: -16.0 / max(Double(renderer.viewport.zoom), 0.25)).contains(pt) {
-            interactionDelegate?.canvasDidClearLassoSelection()
-            return
+        if activeTool == .lasso {
+            let pad = 16.0 / max(Double(renderer.viewport.zoom), 0.25)
+            let hasActiveSel = (currentLassoSelectionRect?.width ?? 0) > 0 || currentLassoPolygon.count >= 3
+            if hasActiveSel && !pointHitsCurrentLassoSelection(pt, pad: pad) {
+                interactionDelegate?.canvasDidClearLassoSelection()
+                return
+            }
         }
         if activeTool == .textBox {
             interactionDelegate?.canvasDidTapTextCanvas(at: pt)

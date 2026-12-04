@@ -49,10 +49,10 @@ public struct VeritasApp: App {
                         audioManager: audioManager,
                         allSummaries: manifest.summaries,
                         onSaveDocument: { updated in
-                            saveUpdatedDocument(updated)
+                            saveUpdatedDocument(updated, immediate: false)
                         },
                         onDismissWithDocument: { finalDoc in
-                            saveUpdatedDocument(finalDoc)
+                            saveUpdatedDocument(finalDoc, immediate: true)
                             withAnimation(.easeInOut(duration: 0.2)) {
                                 isEditingNote = false
                                 pendingSearchJump = nil
@@ -118,11 +118,20 @@ public struct VeritasApp: App {
 
     // MARK: - Persistence & Document Sync
 
-    private func saveUpdatedDocument(_ doc: VeritasDocument) {
-        try? store.saveDocument(doc)
-        try? FileManager.default.removeItem(at: store.thumbnailURL(for: doc.id))
+    private func saveUpdatedDocument(_ doc: VeritasDocument, immediate: Bool = false) {
         syncSummary(for: doc)
-        try? store.saveManifest(manifest)
+        let thumbURL = store.thumbnailURL(for: doc.id)
+        if immediate {
+            try? store.saveDocument(doc)
+            try? FileManager.default.removeItem(at: thumbURL)
+            try? store.saveManifest(manifest)
+        } else {
+            store.scheduleSaveDocument(doc, debounce: 0.25)
+            DispatchQueue.global(qos: .utility).async {
+                try? FileManager.default.removeItem(at: thumbURL)
+            }
+            store.scheduleSaveManifest(manifest, debounce: 0.45)
+        }
     }
 
     private func syncSummary(for doc: VeritasDocument) {

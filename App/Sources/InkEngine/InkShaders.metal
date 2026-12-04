@@ -79,19 +79,22 @@ fragment float4 inkFragmentShader(
     float alpha = uniforms.color.a * coverage;
 
     if (uniforms.toolKind > 1.5f && uniforms.toolKind < 2.5f) {
-        // Textured graphite pencil shader: paper tooth modulated by tilt & pressure
-        float grain1 = valueNoise(in.worldPos * 0.85f);
-        float grain2 = valueNoise(in.worldPos * 2.3f);
-        float paperTooth = grain1 * 0.65f + grain2 * 0.35f;
+        // Fine-grained Notability-style HB graphite core + organic paper tooth along outer edge
+        float gFine = valueNoise(in.worldPos * 6.5f);
+        float gMicro = valueNoise(in.worldPos * 16.0f + float2(11.3f, 7.1f));
+        float gFiber = valueNoise(float2(in.worldPos.x * 3.2f, in.worldPos.y * 9.8f));
+        float paperTooth = gFine * 0.45f + gMicro * 0.35f + gFiber * 0.20f;
 
-        float tiltFactor = clamp((1.570796f - in.altitude) / (0.3f * 3.1415926f), 0.0f, 1.0f);
-        float forceDensity = clamp(in.force * 0.65f + 0.35f, 0.25f, 1.0f);
-        // Side-shading lowers core contrast and reveals paper peaks cleanly
-        float threshold = mix(0.22f, 0.48f, tiltFactor) * (1.15f - forceDensity * 0.45f);
-        float grainMask = smoothstep(threshold - 0.18f, threshold + 0.22f, paperTooth);
-        // Soft edge falloff for natural graphite powdery edge
-        float pencilEdge = 1.0f - smoothstep(0.65f, 1.0f, edgeDist);
-        alpha *= mix(0.45f, 1.0f, grainMask) * mix(0.75f, 1.0f, pencilEdge);
+        float tiltFactor = clamp((1.08f - in.altitude) / (0.28f * 3.1415926f), 0.0f, 1.0f);
+        float forceDensity = clamp(in.force * 0.55f + 0.45f, 0.30f, 1.0f);
+
+        float radialBreakup = smoothstep(0.35f, 1.0f, edgeDist);
+        float low = mix(0.18f, 0.42f, radialBreakup) + tiltFactor * 0.14f - (forceDensity - 0.5f) * 0.14f;
+        float grainMask = smoothstep(low - 0.16f, low + 0.24f, paperTooth);
+        float coreRichness = mix(0.84f, 1.0f, grainMask);
+        float edgeFeather = 1.0f - smoothstep(0.60f, 1.0f, edgeDist) * mix(0.45f, 0.78f, 1.0f - grainMask);
+        float graphiteBaseOpacity = mix(0.86f, 0.58f, tiltFactor);
+        alpha *= mix(coreRichness, grainMask, radialBreakup) * edgeFeather * graphiteBaseOpacity;
     }
 
     return float4(uniforms.color.rgb * alpha, alpha);

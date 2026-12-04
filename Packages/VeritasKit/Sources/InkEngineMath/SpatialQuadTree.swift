@@ -17,7 +17,7 @@ public final class SpatialStrokeIndex {
     }
 
     private let maxItemsPerNode = 16
-    private let maxDepth = 7
+    private let maxDepth = 10
     private var root: Node
     private var strokesById: [UUID: InkStroke] = [:]
 
@@ -65,27 +65,27 @@ public final class SpatialStrokeIndex {
     }
 
     /// Whole-stroke eraser hit test against an eraser circle path.
-    public func strokesIntersecting(point: Vec2, radius: Double, pageIndex: Int) -> [InkStroke] {
-        let queryRect = RectD(x: point.x - radius * 2, y: point.y - radius * 2, width: radius * 4, height: radius * 4)
+    public func strokesIntersecting(point: Vec2, radius: Double, pageIndex: Int? = nil) -> [InkStroke] {
+        let queryRect = RectD(x: point.x - radius * 2.5, y: point.y - radius * 2.5, width: radius * 5.0, height: radius * 5.0)
         return queryStrokes(in: queryRect, pageIndex: pageIndex).filter { stroke in
             stroke.segments.contains { seg in
-                let hitDist = radius + max(seg.width0, seg.width1) * 0.5
-                return HoldToSnapRecognizer.pointToSegmentDistance(point, seg.p0, seg.p1) <= hitDist
+                let hitDist = radius + max(seg.width0, seg.width1) * 0.45
+                return segmentDistanceToCubic(seg, point, point) <= hitDist
             }
         }
     }
 
-    /// Partial eraser: splits intersecting strokes cleanly into surviving non-erased sub-strokes.
+    /// Partial eraser: splits intersecting strokes cleanly using De Casteljau cubic bisection so untouched curve regions stay intact.
     public struct PartialEraseResult: Sendable {
         public var removedStrokeIDs: [UUID]
         public var replacementStrokes: [InkStroke]
     }
 
-    public func erasePartial(from pointA: Vec2, to pointB: Vec2, radius: Double, pageIndex: Int) -> PartialEraseResult {
-        let minX = min(pointA.x, pointB.x) - radius * 3
-        let minY = min(pointA.y, pointB.y) - radius * 3
-        let maxX = max(pointA.x, pointB.x) + radius * 3
-        let maxY = max(pointA.y, pointB.y) + radius * 3
+    public func erasePartial(from pointA: Vec2, to pointB: Vec2, radius: Double, pageIndex: Int? = nil) -> PartialEraseResult {
+        let minX = min(pointA.x, pointB.x) - radius * 3.0
+        let minY = min(pointA.y, pointB.y) - radius * 3.0
+        let maxX = max(pointA.x, pointB.x) + radius * 3.0
+        let maxY = max(pointA.y, pointB.y) + radius * 3.0
         let candidates = queryStrokes(in: RectD(x: minX, y: minY, width: maxX - minX, height: maxY - minY), pageIndex: pageIndex)
 
         var removed: [UUID] = []
@@ -97,15 +97,19 @@ public final class SpatialStrokeIndex {
             var hitAny = false
 
             for seg in stroke.segments {
-                let hitRadius = radius + max(seg.width0, seg.width1) * 0.5
-                let mid = StrokeTessellator.evalCubic(seg.p0, seg.cp1, seg.cp2, seg.p1, t: 0.5)
-                let dist = min(
-                    segmentToSegmentDistance(seg.p0, seg.p1, pointA, pointB),
-                    HoldToSnapRecognizer.pointToSegmentDistance(mid, pointA, pointB)
-                )
+                let hitRadius = radius + max(seg.width0, seg.width1) * 0.45
+                let dist = segmentDistanceToCubic(seg, pointA, pointB)
                 if dist <= hitRadius {
                     hitAny = true
-                    if !currentRun.isEmpty {
+                    let surviving = splitCubicExcludingEraser(seg, pointA: pointA, pointB: pointB, hitRadius: hitRadius, depth: 0)
+                    for piece in surviving {
+                        if let prev = currentRun.last, prev.p1.distance(to: piece.p0) > 1.5 {
+                            newRuns.append(currentRun)
+                            currentRun.removeAll(keepingCapacity: true)
+                        }
+                        currentRun.append(piece)
+                    }
+                    if surviving.isEmpty && !currentRun.isEmpty {
                         newRuns.append(currentRun)
                         currentRun.removeAll(keepingCapacity: true)
                     }
@@ -139,6 +143,67 @@ public final class SpatialStrokeIndex {
         }
 
         return PartialEraseResult(removedStrokeIDs: removed, replacementStrokes: added)
+    }
+
+    /// Recursively bisects a long cubic segment via De Casteljau so erasing 1 spot on a long line never deletes distant ink.
+    private func splitCubicExcludingEraser(
+        _ seg: CubicInkSegment,
+        pointA: Vec2,
+        pointB: Vec2,
+        hitRadius: Double,
+        depth: Int
+    ) -> [CubicInkSegment] {
+        let dist = segmentDistanceToCubic(seg, pointA, pointB)
+        if dist > hitRadius {
+            return [seg]
+        }
+        let chord = seg.p0.distance(to: seg.p1)
+        guard depth < 3, chord > max(5.0, hitRadius * 0.85) else {
+            return []
+        }
+        let (left, right) = bisectCubic(seg)
+        return splitCubicExcludingEraser(left, pointA: pointA, pointB: pointB, hitRadius: hitRadius, depth: depth + 1)
+            + splitCubicExcludingEraser(right, pointA: pointA, pointB: pointB, hitRadius: hitRadius, depth: depth + 1)
+    }
+
+    private func bisectCubic(_ s: CubicInkSegment) -> (CubicInkSegment, CubicInkSegment) {
+        let m01 = (s.p0 + s.cp1) * 0.5
+        let m12 = (s.cp1 + s.cp2) * 0.5
+        let m23 = (s.cp2 + s.p1) * 0.5
+        let m012 = (m01 + m12) * 0.5
+        let m123 = (m12 + m23) * 0.5
+        let mid = (m012 + m123) * 0.5
+        let midW = (s.width0 + s.width1) * 0.5
+        let midF = (s.force0 + s.force1) * 0.5
+        let midAlt = (s.altitude0 + s.altitude1) * 0.5
+        let midAz = (s.azimuth0 + s.azimuth1) * 0.5
+
+        let left = CubicInkSegment(
+            p0: s.p0, cp1: m01, cp2: m012, p1: mid,
+            width0: s.width0, width1: midW,
+            force0: s.force0, force1: midF,
+            altitude0: s.altitude0, altitude1: midAlt,
+            azimuth0: s.azimuth0, azimuth1: midAz
+        )
+        let right = CubicInkSegment(
+            p0: mid, cp1: m123, cp2: m23, p1: s.p1,
+            width0: midW, width1: s.width1,
+            force0: midF, force1: s.force1,
+            altitude0: midAlt, altitude1: s.altitude1,
+            azimuth0: midAz, azimuth1: s.azimuth1
+        )
+        return (left, right)
+    }
+
+    private func segmentDistanceToCubic(_ seg: CubicInkSegment, _ pointA: Vec2, _ pointB: Vec2) -> Double {
+        let p25 = StrokeTessellator.evalCubic(seg.p0, seg.cp1, seg.cp2, seg.p1, t: 0.25)
+        let p50 = StrokeTessellator.evalCubic(seg.p0, seg.cp1, seg.cp2, seg.p1, t: 0.50)
+        let p75 = StrokeTessellator.evalCubic(seg.p0, seg.cp1, seg.cp2, seg.p1, t: 0.75)
+        let d0 = segmentToSegmentDistance(seg.p0, p25, pointA, pointB)
+        let d1 = segmentToSegmentDistance(p25, p50, pointA, pointB)
+        let d2 = segmentToSegmentDistance(p50, p75, pointA, pointB)
+        let d3 = segmentToSegmentDistance(p75, seg.p1, pointA, pointB)
+        return min(min(d0, d1), min(d2, d3))
     }
 
     /// Polygon point-in-lasso test for lasso tool selection (samples cubic curve & tight edge intersections).
@@ -242,6 +307,7 @@ public final class SpatialStrokeIndex {
     }
 
     private func segmentToSegmentDistance(_ a1: Vec2, _ a2: Vec2, _ b1: Vec2, _ b2: Vec2) -> Double {
+        if segmentsIntersect(a1, a2, b1, b2) { return 0.0 }
         let d1 = HoldToSnapRecognizer.pointToSegmentDistance(a1, b1, b2)
         let d2 = HoldToSnapRecognizer.pointToSegmentDistance(a2, b1, b2)
         let d3 = HoldToSnapRecognizer.pointToSegmentDistance(b1, a1, a2)
@@ -286,8 +352,13 @@ public final class SpatialStrokeIndex {
         let existing = node.items
         node.items.removeAll()
         for item in existing {
-            for child in children where child.bounds.intersects(item.bounds) {
-                insert(id: item.id, itemBounds: item.bounds, into: child)
+            let matching = children.filter { $0.bounds.intersects(item.bounds) }
+            if matching.count > 2 || matching.isEmpty {
+                node.items.append(item)
+            } else {
+                for child in matching {
+                    insert(id: item.id, itemBounds: item.bounds, into: child)
+                }
             }
         }
     }
