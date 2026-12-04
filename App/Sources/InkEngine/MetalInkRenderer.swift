@@ -307,7 +307,7 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
 
     private func playbackAlphaMultiplier(for stroke: InkStroke) -> Float {
         guard let playTime = audioPlaybackHighlightTime,
-              let strokeTime = stroke.audioTimeOffset else {
+              let strokeTime = stroke.audioOffsetSeconds else {
             return 1.0
         }
         return strokeTime <= playTime + 0.15 ? 1.0 : 0.24

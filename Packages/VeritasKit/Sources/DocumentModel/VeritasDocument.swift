@@ -78,6 +78,10 @@ public struct ColorRGBA: Codable, Hashable, Sendable {
         return self
     }
 
+    public func withAlpha(_ alpha: Double) -> ColorRGBA {
+        ColorRGBA(r: r, g: g, b: b, a: alpha)
+    }
+
     public static let black = ColorRGBA(r: 0, g: 0, b: 0, a: 1)
     public static let white = ColorRGBA(r: 1, g: 1, b: 1, a: 1)
     public static let clear = ColorRGBA(r: 0, g: 0, b: 0, a: 0)

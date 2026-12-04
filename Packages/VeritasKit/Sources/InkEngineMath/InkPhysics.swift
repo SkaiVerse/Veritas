@@ -470,7 +470,6 @@ public enum StrokeTessellator {
             into: &vertices
         )
 
-        var prevTangent = firstDir
         for i in 0..<count {
             let cur = samples[i]
             let tangent: Vec2
@@ -506,7 +505,6 @@ public enum StrokeTessellator {
                     )
                 }
             }
-            prevTangent = tangent
             let normal = Vec2(-tangent.y, tangent.x)
             let hw = Float(max(cur.width * 0.5, 0.45))
 
