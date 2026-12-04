@@ -657,276 +657,300 @@ public struct NoteEditorView: View {
         let lassoShiftedBoxes = Set(lassoSelectedTextBoxIDs)
 
         return ZStack(alignment: .topLeading) {
-            // A. Interactive Shapes (Zero-Lag liveShapeTransform drag/resize/rotate -> commits once on .onEnded)
-            if activeTool == .shapes || activeTool == .lasso || selectedShapeID != nil || editingShapeLabelID != nil {
-                ForEach($document.shapes) { $shape in
-                    if shape.kind != .connector {
-                        let isLassoMoving = lassoShiftedShapes.contains(shape.id) && !shape.isLocked
-                        let dxCanvas = isLassoMoving ? lassoDragTranslationCanvas.x : 0
-                        let dyCanvas = isLassoMoving ? lassoDragTranslationCanvas.y : 0
-                        let liveOv = (liveShapeTransform?.id == shape.id) ? liveShapeTransform : nil
-                        let activeRect = liveOv?.rect ?? shape.rect
-                        let activeRot = liveOv?.rotation ?? shape.rotation
-                        let tl = viewport.canvasToView(Vec2(activeRect.x + dxCanvas, activeRect.y + dyCanvas))
-                        let w = max(24, CGFloat(activeRect.width) * viewport.zoom)
-                        let h = max(24, CGFloat(activeRect.height) * viewport.zoom)
-                        let isSel = (selectedShapeID == shape.id)
-                        let isEditingLabel = (editingShapeLabelID == shape.id)
+            shapeOverlaysLayer(lassoShiftedShapes: lassoShiftedShapes)
+            textBoxOverlaysLayer(lassoShiftedBoxes: lassoShiftedBoxes)
+            lassoSelectionOverlay
+            embeddedImageOverlaysLayer
+        }
+    }
 
-                        ZStack {
-                            // Hit target covers entire interior EVEN with No Fill
-                            Color.white.opacity(0.001)
-                                .contentShape(Rectangle())
-                                .gesture(
-                                    DragGesture(minimumDistance: 4, coordinateSpace: .named("EditorCanvasSpace"))
-                                        .onChanged { value in
-                                            guard (activeTool == .shapes || selectedShapeID == shape.id), !shape.isLocked else { return }
-                                            selectedShapeID = shape.id
-                                            selectedTextBoxID = nil
-                                            if shapeDragStartRect == nil {
-                                                pushUndoSnapshot()
-                                                shapeDragStartRect = shape.rect
-                                            }
-                                            if let base = shapeDragStartRect {
-                                                let moved = RectD(
-                                                    x: base.x + Double(value.translation.width / viewport.zoom),
-                                                    y: base.y + Double(value.translation.height / viewport.zoom),
-                                                    width: base.width,
-                                                    height: base.height
-                                                )
-                                                liveShapeTransform = (shape.id, moved, shape.rotation)
-                                            }
+    @ViewBuilder
+    private func shapeOverlaysLayer(lassoShiftedShapes: Set<UUID>) -> some View {
+        // A. Interactive Shapes (Zero-Lag liveShapeTransform drag/resize/rotate -> commits once on .onEnded)
+        if activeTool == .shapes || activeTool == .lasso || selectedShapeID != nil || editingShapeLabelID != nil {
+            ForEach($document.shapes) { $shape in
+                if shape.kind != .connector {
+                    let isLassoMoving = lassoShiftedShapes.contains(shape.id) && !shape.isLocked
+                    let dxCanvas = isLassoMoving ? lassoDragTranslationCanvas.x : 0
+                    let dyCanvas = isLassoMoving ? lassoDragTranslationCanvas.y : 0
+                    let liveOv = (liveShapeTransform?.id == shape.id) ? liveShapeTransform : nil
+                    let activeRect = liveOv?.rect ?? shape.rect
+                    let activeRot = liveOv?.rotation ?? shape.rotation
+                    let tl = viewport.canvasToView(Vec2(activeRect.x + dxCanvas, activeRect.y + dyCanvas))
+                    let w = max(24, CGFloat(activeRect.width) * viewport.zoom)
+                    let h = max(24, CGFloat(activeRect.height) * viewport.zoom)
+                    let isSel = (selectedShapeID == shape.id)
+                    let isEditingLabel = (editingShapeLabelID == shape.id)
+
+                    ZStack {
+                        Color.white.opacity(0.001)
+                            .contentShape(Rectangle())
+                            .gesture(
+                                DragGesture(minimumDistance: 4, coordinateSpace: .named("EditorCanvasSpace"))
+                                    .onChanged { value in
+                                        guard (activeTool == .shapes || selectedShapeID == shape.id), !shape.isLocked else { return }
+                                        selectedShapeID = shape.id
+                                        selectedTextBoxID = nil
+                                        if shapeDragStartRect == nil {
+                                            pushUndoSnapshot()
+                                            shapeDragStartRect = shape.rect
                                         }
-                                        .onEnded { _ in
-                                            if let fin = liveShapeTransform, fin.id == shape.id {
-                                                shape.rect = fin.rect
-                                            }
-                                            shapeDragStartRect = nil
-                                            liveShapeTransform = nil
-                                            document.modifiedAt = Date()
-                                            onSaveDocument(document)
+                                        if let base = shapeDragStartRect {
+                                            let moved = RectD(
+                                                x: base.x + Double(value.translation.width / viewport.zoom),
+                                                y: base.y + Double(value.translation.height / viewport.zoom),
+                                                width: base.width,
+                                                height: base.height
+                                            )
+                                            liveShapeTransform = (shape.id, moved, shape.rotation)
                                         }
-                                )
-                                .onTapGesture(count: 2) {
-                                    selectedShapeID = shape.id
-                                    selectedTextBoxID = nil
+                                    }
+                                    .onEnded { _ in
+                                        if let fin = liveShapeTransform, fin.id == shape.id {
+                                            shape.rect = fin.rect
+                                        }
+                                        shapeDragStartRect = nil
+                                        liveShapeTransform = nil
+                                        document.modifiedAt = Date()
+                                        onSaveDocument(document)
+                                    }
+                            )
+                            .onTapGesture(count: 2) {
+                                selectedShapeID = shape.id
+                                selectedTextBoxID = nil
+                                editingShapeLabelID = shape.id
+                            }
+                            .onTapGesture {
+                                if editingShapeLabelID != nil && editingShapeLabelID != shape.id {
+                                    editingShapeLabelID = nil
+                                    onSaveDocument(document)
+                                }
+                                selectedTextBoxID = nil
+                                selectedShapeID = shape.id
+                            }
+
+                        if isEditingLabel {
+                            let fillContrast: ColorRGBA = {
+                                if let fill = shape.fillColor {
+                                    let lum = 0.2126 * fill.r + 0.7152 * fill.g + 0.0722 * fill.b
+                                    return lum > 0.52 ? .black : .white
+                                }
+                                return (palette.isDark && settings.contentMatchesTheme) ? .white : .black
+                            }()
+                            RichTextBoxHostView(
+                                text: Binding(
+                                    get: { shape.labelText ?? "" },
+                                    set: { shape.labelText = $0 }
+                                ),
+                                fontFamily: $document.defaultFontFamily,
+                                fontSize: .constant(14.0),
+                                isBold: .constant(false),
+                                isItalic: .constant(false),
+                                isUnderline: .constant(false),
+                                textAlignmentRaw: .constant(1),
+                                isRTL: .constant(false),
+                                narrowMargins: .constant(true),
+                                color: .constant(fillContrast),
+                                isEditing: true,
+                                isCentered: true,
+                                zoom: viewport.zoom,
+                                canvasWidth: max(60, activeRect.width - 12),
+                                displayTextColor: fillContrast,
+                                onCommit: {
+                                    document.modifiedAt = Date()
+                                    onSaveDocument(document)
+                                },
+                                onEndEditing: {
+                                    if editingShapeLabelID == shape.id {
+                                        editingShapeLabelID = nil
+                                    }
+                                    document.modifiedAt = Date()
+                                    onSaveDocument(document)
+                                }
+                            )
+                            .frame(width: max(36, w - 16), height: max(24, h - 16))
+                            .clipped()
+                        } else if isSel && (shape.labelText ?? "").isEmpty {
+                            Text("Add text")
+                                .font(.system(size: max(10, 13 * viewport.zoom)))
+                                .foregroundStyle(palette.secondaryText)
+                                .onTapGesture {
                                     editingShapeLabelID = shape.id
                                 }
-                                .onTapGesture {
-                                    if editingShapeLabelID != nil && editingShapeLabelID != shape.id {
-                                        editingShapeLabelID = nil
-                                        onSaveDocument(document)
-                                    }
-                                    selectedTextBoxID = nil
-                                    selectedShapeID = shape.id
-                                }
+                        }
 
-                            if isEditingLabel {
-                                let fillContrast: ColorRGBA = {
-                                    if let fill = shape.fillColor {
-                                        let lum = 0.2126 * fill.r + 0.7152 * fill.g + 0.0722 * fill.b
-                                        return lum > 0.52 ? .black : .white
-                                    }
-                                    return (palette.isDark && settings.contentMatchesTheme) ? .white : .black
-                                }()
-                                RichTextBoxHostView(
-                                    text: Binding(
-                                        get: { shape.labelText ?? "" },
-                                        set: { shape.labelText = $0 }
-                                    ),
-                                    fontFamily: $document.defaultFontFamily,
-                                    fontSize: .constant(14.0),
-                                    isBold: .constant(false),
-                                    isItalic: .constant(false),
-                                    isUnderline: .constant(false),
-                                    textAlignmentRaw: .constant(1),
-                                    isRTL: .constant(false),
-                                    narrowMargins: .constant(true),
-                                    color: .constant(fillContrast),
-                                    isEditing: true,
-                                    isCentered: true,
-                                    zoom: viewport.zoom,
-                                    canvasWidth: max(60, activeRect.width - 12),
-                                    displayTextColor: fillContrast,
-                                    onCommit: {
-                                        document.modifiedAt = Date()
-                                        onSaveDocument(document)
-                                    },
-                                    onEndEditing: {
-                                        if editingShapeLabelID == shape.id {
-                                            editingShapeLabelID = nil
-                                        }
-                                        document.modifiedAt = Date()
-                                        onSaveDocument(document)
-                                    }
-                                )
-                                .frame(width: max(36, w - 16), height: max(24, h - 16))
-                                .clipped()
-                            } else if isSel && (shape.labelText ?? "").isEmpty {
-                                Text("Add text")
-                                    .font(.system(size: max(10, 13 * viewport.zoom)))
-                                    .foregroundStyle(palette.secondaryText)
-                                    .onTapGesture {
-                                        editingShapeLabelID = shape.id
-                                    }
-                            }
+                        if isSel {
+                            Rectangle()
+                                .stroke(shape.isLocked ? Color.orange : palette.accentBlue, lineWidth: 1.6)
+                                .allowsHitTesting(false)
 
-                            if isSel {
-                                Rectangle()
-                                    .stroke(shape.isLocked ? Color.orange : palette.accentBlue, lineWidth: 1.6)
+                            if shape.isLocked {
+                                Image(systemName: "lock.fill")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .padding(5)
+                                    .background(Color.orange, in: Circle())
+                                    .position(x: w - 6, y: 6)
                                     .allowsHitTesting(false)
-
-                                if shape.isLocked {
-                                    Image(systemName: "lock.fill")
-                                        .font(.system(size: 11, weight: .bold))
-                                        .foregroundStyle(.white)
-                                        .padding(5)
-                                        .background(Color.orange, in: Circle())
-                                        .position(x: w - 6, y: 6)
-                                        .allowsHitTesting(false)
-                                } else {
-                                    shapeResizeHandles(shape: $shape, width: w, height: h)
-                                    shapeRotateKnob(shape: $shape, width: w, height: h, centerScreen: CGPoint(x: tl.x + w * 0.5, y: tl.y + h * 0.5))
-                                }
+                            } else {
+                                shapeResizeHandles(shape: $shape, width: w, height: h)
+                                shapeRotateKnob(shape: $shape, width: w, height: h, centerScreen: CGPoint(x: tl.x + w * 0.5, y: tl.y + h * 0.5))
                             }
                         }
-                        .rotationEffect(.radians(activeRot))
-                        .frame(width: w, height: h)
-                        .position(x: tl.x + w * 0.5, y: tl.y + h * 0.5)
+                    }
+                    .rotationEffect(.radians(activeRot))
+                    .frame(width: w, height: h)
+                    .position(x: tl.x + w * 0.5, y: tl.y + h * 0.5)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func textBoxOverlaysLayer(lassoShiftedBoxes: Set<UUID>) -> some View {
+        // B. Word-Style Continuous Type Blocks + Floating Selection Border (`23-27-33_1.mp4`)
+        ForEach($document.textBoxes) { $box in
+            let isLassoMoving = lassoShiftedBoxes.contains(box.id) && !box.isLocked
+            let dxCanvas = isLassoMoving ? lassoDragTranslationCanvas.x : 0
+            let dyCanvas = isLassoMoving ? lassoDragTranslationCanvas.y : 0
+            let tl = viewport.canvasToView(Vec2(box.rect.x + dxCanvas, box.rect.y + dyCanvas))
+            let w = max(140, CGFloat(box.rect.width) * viewport.zoom)
+            let h = max(36, CGFloat(box.rect.height) * viewport.zoom)
+            let isEditing = (editingTextBoxID == box.id)
+            let isSelectedBox = (selectedTextBoxID == box.id)
+            let displayCol = (palette.isDark && settings.contentMatchesTheme)
+                ? box.color.invertedForDarkPaper()
+                : box.color
+
+            ZStack(alignment: .topLeading) {
+                if box.cornerRadius > 0.5 {
+                    RoundedRectangle(cornerRadius: CGFloat(box.cornerRadius) * viewport.zoom, style: .continuous)
+                        .fill(palette.isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.035))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: CGFloat(box.cornerRadius) * viewport.zoom, style: .continuous)
+                                .stroke(palette.cardBorder, lineWidth: 1)
+                        )
+                        .allowsHitTesting(false)
+                }
+
+                RichTextBoxHostView(
+                    text: $box.text,
+                    fontFamily: $box.fontFamily,
+                    fontSize: $box.fontSize,
+                    isBold: $box.isBold,
+                    isItalic: $box.isItalic,
+                    isUnderline: $box.isUnderline,
+                    textAlignmentRaw: $box.textAlignmentRaw,
+                    isRTL: $box.isRTL,
+                    narrowMargins: $box.narrowMargins,
+                    color: $box.color,
+                    isEditing: isEditing,
+                    isCentered: false,
+                    zoom: viewport.zoom,
+                    canvasWidth: box.rect.width,
+                    displayTextColor: displayCol,
+                    onMeasuredCanvasHeight: { measuredH in
+                        if abs(box.rect.height - measuredH) > 4.0 {
+                            box.rect.height = measuredH
+                        }
+                    },
+                    onCommit: {
+                        document.modifiedAt = Date()
+                        onSaveDocument(document)
+                    },
+                    onEndEditing: {
+                        if editingTextBoxID == box.id {
+                            editingTextBoxID = nil
+                            if box.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                document.textBoxes.removeAll { $0.id == box.id }
+                                if selectedTextBoxID == box.id { selectedTextBoxID = nil }
+                            } else {
+                                scheduleOCRAndSave(pageIndex: box.pageIndex)
+                            }
+                        }
+                    }
+                )
+
+                if isSelectedBox && !isEditing {
+                    RoundedRectangle(cornerRadius: max(4, CGFloat(box.cornerRadius) * viewport.zoom), style: .continuous)
+                        .stroke(box.isLocked ? Color.orange : palette.accentBlue, style: StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
+                        .allowsHitTesting(false)
+
+                    if box.isLocked {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(4)
+                            .background(Color.orange, in: Circle())
+                            .position(x: w - 6, y: 6)
+                            .allowsHitTesting(false)
                     }
                 }
             }
-
-            // B. Word-Style Continuous Type Blocks + Floating Selection Border (`23-27-33_1.mp4`)
-            ForEach($document.textBoxes) { $box in
-                let isLassoMoving = lassoShiftedBoxes.contains(box.id) && !box.isLocked
-                let dxCanvas = isLassoMoving ? lassoDragTranslationCanvas.x : 0
-                let dyCanvas = isLassoMoving ? lassoDragTranslationCanvas.y : 0
-                let tl = viewport.canvasToView(Vec2(box.rect.x + dxCanvas, box.rect.y + dyCanvas))
-                let w = max(140, CGFloat(box.rect.width) * viewport.zoom)
-                let h = max(36, CGFloat(box.rect.height) * viewport.zoom)
-                let isEditing = (editingTextBoxID == box.id)
-                let isSelectedBox = (selectedTextBoxID == box.id)
-                let displayCol = (palette.isDark && settings.contentMatchesTheme)
-                    ? box.color.invertedForDarkPaper()
-                    : box.color
-
-                ZStack(alignment: .topLeading) {
-                    if box.cornerRadius > 0.5 {
-                        RoundedRectangle(cornerRadius: CGFloat(box.cornerRadius) * viewport.zoom, style: .continuous)
-                            .fill(palette.isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.035))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: CGFloat(box.cornerRadius) * viewport.zoom, style: .continuous)
-                                    .stroke(palette.cardBorder, lineWidth: 1)
-                            )
-                            .allowsHitTesting(false)
+            .frame(width: w, height: h)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 5, coordinateSpace: .named("EditorCanvasSpace"))
+                    .onChanged { val in
+                        guard activeTool == .textBox, isSelectedBox, !isEditing, !box.isLocked else { return }
+                        if imageDragStartRect == nil {
+                            pushUndoSnapshot()
+                            imageDragStartRect = box.rect
+                        }
+                        if let base = imageDragStartRect {
+                            box.rect.x = base.x + Double(val.translation.width / viewport.zoom)
+                            box.rect.y = base.y + Double(val.translation.height / viewport.zoom)
+                        }
                     }
-
-                    RichTextBoxHostView(
-                        text: $box.text,
-                        fontFamily: $box.fontFamily,
-                        fontSize: $box.fontSize,
-                        isBold: $box.isBold,
-                        isItalic: $box.isItalic,
-                        isUnderline: $box.isUnderline,
-                        textAlignmentRaw: $box.textAlignmentRaw,
-                        isRTL: $box.isRTL,
-                        narrowMargins: $box.narrowMargins,
-                        color: $box.color,
-                        isEditing: isEditing,
-                        isCentered: false,
-                        zoom: viewport.zoom,
-                        canvasWidth: box.rect.width,
-                        displayTextColor: displayCol,
-                        onMeasuredCanvasHeight: { measuredH in
-                            if abs(box.rect.height - measuredH) > 4.0 {
-                                box.rect.height = measuredH
-                            }
-                        },
-                        onCommit: {
+                    .onEnded { _ in
+                        if imageDragStartRect != nil {
+                            imageDragStartRect = nil
                             document.modifiedAt = Date()
                             onSaveDocument(document)
-                        },
-                        onEndEditing: {
-                            if editingTextBoxID == box.id {
-                                editingTextBoxID = nil
-                                if box.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                    document.textBoxes.removeAll { $0.id == box.id }
-                                    if selectedTextBoxID == box.id { selectedTextBoxID = nil }
-                                } else {
-                                    scheduleOCRAndSave(pageIndex: box.pageIndex)
-                                }
-                            }
-                        }
-                    )
-
-                    if isSelectedBox && !isEditing {
-                        RoundedRectangle(cornerRadius: max(4, CGFloat(box.cornerRadius) * viewport.zoom), style: .continuous)
-                            .stroke(box.isLocked ? Color.orange : palette.accentBlue, style: StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
-                            .allowsHitTesting(false)
-
-                        if box.isLocked {
-                            Image(systemName: "lock.fill")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(.white)
-                                .padding(4)
-                                .background(Color.orange, in: Circle())
-                                .position(x: w - 6, y: 6)
-                                .allowsHitTesting(false)
                         }
                     }
+            )
+            .onTapGesture(count: 2) {
+                if activeTool == .textBox || isSelectedBox || isEditing {
+                    selectedShapeID = nil
+                    selectedTextBoxID = box.id
+                    editingTextBoxID = box.id
                 }
-                .frame(width: w, height: h)
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 5, coordinateSpace: .named("EditorCanvasSpace"))
-                        .onChanged { val in
-                            guard activeTool == .textBox, isSelectedBox, !isEditing, !box.isLocked else { return }
-                            if imageDragStartRect == nil {
-                                pushUndoSnapshot()
-                                imageDragStartRect = box.rect
-                            }
-                            if let base = imageDragStartRect {
-                                box.rect.x = base.x + Double(val.translation.width / viewport.zoom)
-                                box.rect.y = base.y + Double(val.translation.height / viewport.zoom)
-                            }
-                        }
-                        .onEnded { _ in
-                            if imageDragStartRect != nil {
-                                imageDragStartRect = nil
-                                document.modifiedAt = Date()
-                                onSaveDocument(document)
-                            }
-                        }
-                )
-                .onTapGesture(count: 2) {
-                    if activeTool == .textBox || isSelectedBox || isEditing {
-                        selectedShapeID = nil
-                        selectedTextBoxID = box.id
-                        editingTextBoxID = box.id
-                    }
-                }
-                .onTapGesture {
-                    if activeTool == .textBox || isEditing {
-                        selectedShapeID = nil
-                        if isSelectedBox {
-                            editingTextBoxID = box.id
-                        } else {
-                            selectedTextBoxID = box.id
-                        }
-                    }
-                }
-                .allowsHitTesting(activeTool == .textBox || isEditing || isSelectedBox)
-                .position(x: tl.x + w * 0.5, y: tl.y + h * 0.5)
             }
+            .onTapGesture {
+                if activeTool == .textBox || isEditing {
+                    selectedShapeID = nil
+                    if isSelectedBox {
+                        editingTextBoxID = box.id
+                    } else {
+                        selectedTextBoxID = box.id
+                    }
+                }
+            }
+            .allowsHitTesting(activeTool == .textBox || isEditing || isSelectedBox)
+            .position(x: tl.x + w * 0.5, y: tl.y + h * 0.5)
+        }
+    }
 
-            // C. Lasso Visual Selection Outline (Freeform keeps true freeform contour; Box keeps clean rect)
-            if let sRect = shiftedLassoRect {
-                let tl = viewport.canvasToView(Vec2(sRect.x, sRect.y))
-                let w = max(44, CGFloat(sRect.width) * viewport.zoom)
-                let h = max(44, CGFloat(sRect.height) * viewport.zoom)
+    @ViewBuilder
+    private var lassoSelectionOverlay: some View {
+        // C. Lasso Visual Selection Outline (Freeform keeps true freeform contour; Box keeps clean rect)
+        if let sRect = shiftedLassoRect {
+            let tl = viewport.canvasToView(Vec2(sRect.x, sRect.y))
+            let w = max(44, CGFloat(sRect.width) * viewport.zoom)
+            let h = max(44, CGFloat(sRect.height) * viewport.zoom)
 
-                if !styleState.lassoBoxMode && shiftedLassoPolygon.count >= 3 {
+            if !styleState.lassoBoxMode && shiftedLassoPolygon.count >= 3 {
+                Path { p in
+                    let vPts = shiftedLassoPolygon.map { viewport.canvasToView($0) }
+                    p.move(to: vPts[0])
+                    for pt in vPts.dropFirst() {
+                        p.addLine(to: pt)
+                    }
+                    p.closeSubpath()
+                }
+                .fill(palette.accentBlue.opacity(0.06))
+                .overlay(
                     Path { p in
                         let vPts = shiftedLassoPolygon.map { viewport.canvasToView($0) }
                         p.move(to: vPts[0])
@@ -935,106 +959,98 @@ public struct NoteEditorView: View {
                         }
                         p.closeSubpath()
                     }
+                    .stroke(palette.accentBlue, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                )
+                .allowsHitTesting(false)
+            } else {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(palette.accentBlue.opacity(0.06))
                     .overlay(
-                        Path { p in
-                            let vPts = shiftedLassoPolygon.map { viewport.canvasToView($0) }
-                            p.move(to: vPts[0])
-                            for pt in vPts.dropFirst() {
-                                p.addLine(to: pt)
-                            }
-                            p.closeSubpath()
-                        }
-                        .stroke(palette.accentBlue, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .stroke(palette.accentBlue, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
                     )
+                    .frame(width: w, height: h)
                     .allowsHitTesting(false)
-                } else {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(palette.accentBlue.opacity(0.06))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .stroke(palette.accentBlue, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
-                        )
-                        .frame(width: w, height: h)
-                        .allowsHitTesting(false)
-                        .position(x: tl.x + w * 0.5, y: tl.y + h * 0.5)
-                }
-
-                // Compact bounded grab handle at top-left edge so touch OR Pencil can also drag cleanly
-                HStack(spacing: 4) {
-                    Image(systemName: "arrow.up.and.down.and.arrow.left.and.right")
-                        .font(.system(size: 11, weight: .bold))
-                    Text("Move")
-                        .font(.system(size: 11, weight: .semibold))
-                }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(palette.accentBlue, in: Capsule())
-                .shadow(radius: 4)
-                .contentShape(Capsule())
-                .gesture(
-                    DragGesture(minimumDistance: 2, coordinateSpace: .named("EditorCanvasSpace"))
-                        .onChanged { val in
-                            lassoDragTranslationCanvas = Vec2(
-                                Double(val.translation.width / viewport.zoom),
-                                Double(val.translation.height / viewport.zoom)
-                            )
-                        }
-                        .onEnded { _ in
-                            commitLassoTranslation()
-                        }
-                )
-                .position(x: tl.x + 36, y: max(26, tl.y - 16))
+                    .position(x: tl.x + w * 0.5, y: tl.y + h * 0.5)
             }
 
-            // D. Embedded Photos & Scanned Document Images (drag & 4-corner resize when selected or manipulating media)
-            ForEach($document.images) { $imgObj in
-                let isLassoMoving = Set(lassoSelectedImageIDs).contains(imgObj.id)
-                let dxCanvas = isLassoMoving ? lassoDragTranslationCanvas.x : 0
-                let dyCanvas = isLassoMoving ? lassoDragTranslationCanvas.y : 0
-                let tl = viewport.canvasToView(Vec2(imgObj.rect.x + dxCanvas, imgObj.rect.y + dyCanvas))
-                let w = max(32, CGFloat(imgObj.rect.width) * viewport.zoom)
-                let h = max(32, CGFloat(imgObj.rect.height) * viewport.zoom)
-                let isSel = (selectedImageID == imgObj.id)
-
-                if isSel || activeTool == .shapes || activeTool == .lasso {
-                    ZStack {
-                        Color.white.opacity(0.001)
-                            .contentShape(Rectangle())
-                            .gesture(
-                                DragGesture(minimumDistance: 4, coordinateSpace: .named("EditorCanvasSpace"))
-                                    .onChanged { val in
-                                        selectedImageID = imgObj.id
-                                        if imageDragStartRect == nil {
-                                            pushUndoSnapshot()
-                                            imageDragStartRect = imgObj.rect
-                                        }
-                                        if let base = imageDragStartRect {
-                                            imgObj.rect.x = base.x + Double(val.translation.width / viewport.zoom)
-                                            imgObj.rect.y = base.y + Double(val.translation.height / viewport.zoom)
-                                        }
-                                    }
-                                    .onEnded { _ in
-                                        imageDragStartRect = nil
-                                        document.modifiedAt = Date()
-                                        onSaveDocument(document)
-                                    }
-                            )
-                            .onTapGesture {
-                                selectedImageID = isSel ? nil : imgObj.id
-                            }
-
-                        if isSel {
-                            Rectangle()
-                                .stroke(palette.accentBlue, style: StrokeStyle(lineWidth: 2, dash: [5, 3]))
-                                .allowsHitTesting(false)
-                            imageResizeHandles(image: $imgObj, width: w, height: h)
-                        }
+            // Compact bounded grab handle at top-left edge so touch OR Pencil can also drag cleanly
+            HStack(spacing: 4) {
+                Image(systemName: "arrow.up.and.down.and.arrow.left.and.right")
+                    .font(.system(size: 11, weight: .bold))
+                Text("Move")
+                    .font(.system(size: 11, weight: .semibold))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(palette.accentBlue, in: Capsule())
+            .shadow(radius: 4)
+            .contentShape(Capsule())
+            .gesture(
+                DragGesture(minimumDistance: 2, coordinateSpace: .named("EditorCanvasSpace"))
+                    .onChanged { val in
+                        lassoDragTranslationCanvas = Vec2(
+                            Double(val.translation.width / viewport.zoom),
+                            Double(val.translation.height / viewport.zoom)
+                        )
                     }
-                    .frame(width: w, height: h)
-                    .position(x: tl.x + w * 0.5, y: tl.y + h * 0.5)
+                    .onEnded { _ in
+                        commitLassoTranslation()
+                    }
+            )
+            .position(x: tl.x + 36, y: max(26, tl.y - 16))
+        }
+    }
+
+    @ViewBuilder
+    private var embeddedImageOverlaysLayer: some View {
+        // D. Embedded Photos & Scanned Document Images (drag & 4-corner resize when selected or manipulating media)
+        ForEach($document.images) { $imgObj in
+            let isLassoMoving = Set(lassoSelectedImageIDs).contains(imgObj.id)
+            let dxCanvas = isLassoMoving ? lassoDragTranslationCanvas.x : 0
+            let dyCanvas = isLassoMoving ? lassoDragTranslationCanvas.y : 0
+            let tl = viewport.canvasToView(Vec2(imgObj.rect.x + dxCanvas, imgObj.rect.y + dyCanvas))
+            let w = max(32, CGFloat(imgObj.rect.width) * viewport.zoom)
+            let h = max(32, CGFloat(imgObj.rect.height) * viewport.zoom)
+            let isSel = (selectedImageID == imgObj.id)
+
+            if isSel || activeTool == .shapes || activeTool == .lasso {
+                ZStack {
+                    Color.white.opacity(0.001)
+                        .contentShape(Rectangle())
+                        .gesture(
+                            DragGesture(minimumDistance: 4, coordinateSpace: .named("EditorCanvasSpace"))
+                                .onChanged { val in
+                                    selectedImageID = imgObj.id
+                                    if imageDragStartRect == nil {
+                                        pushUndoSnapshot()
+                                        imageDragStartRect = imgObj.rect
+                                    }
+                                    if let base = imageDragStartRect {
+                                        imgObj.rect.x = base.x + Double(val.translation.width / viewport.zoom)
+                                        imgObj.rect.y = base.y + Double(val.translation.height / viewport.zoom)
+                                    }
+                                }
+                                .onEnded { _ in
+                                    imageDragStartRect = nil
+                                    document.modifiedAt = Date()
+                                    onSaveDocument(document)
+                                }
+                        )
+                        .onTapGesture {
+                            selectedImageID = isSel ? nil : imgObj.id
+                        }
+
+                    if isSel {
+                        Rectangle()
+                            .stroke(palette.accentBlue, style: StrokeStyle(lineWidth: 2, dash: [5, 3]))
+                            .allowsHitTesting(false)
+                        imageResizeHandles(image: $imgObj, width: w, height: h)
+                    }
                 }
+                .frame(width: w, height: h)
+                .position(x: tl.x + w * 0.5, y: tl.y + h * 0.5)
             }
         }
     }
@@ -1174,8 +1190,8 @@ public struct NoteEditorView: View {
                                 pushUndoSnapshot()
                                 shapeRotateStartAngle = shape.wrappedValue.rotation
                             }
-                            let dx = val.location.x - centerScreen.x
-                            let dy = val.location.y - centerScreen.y
+                            let dx = Double(val.location.x - centerScreen.x)
+                            let dy = Double(val.location.y - centerScreen.y)
                             var rawAngle = atan2(dy, dx) - (.pi * 0.5)
                             // Snap lightly near 0/45/90 deg increments
                             let step = Double.pi / 4.0
