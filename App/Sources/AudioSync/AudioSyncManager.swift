@@ -11,6 +11,9 @@ public final class AudioSyncManager: NSObject, ObservableObject, AVAudioRecorder
     @Published public private(set) var isPlaying = false
     @Published public private(set) var currentTimeSeconds: Double = 0
     @Published public private(set) var durationSeconds: Double = 0
+    @Published public private(set) var recordingMeterLevel: Float = 0
+    @Published public private(set) var activeTrackURL: URL?
+    @Published public var playbackRate: Float = 1.0
     @Published public private(set) var isTranscribing = false
     @Published public private(set) var lastError: String?
 
@@ -61,6 +64,9 @@ public final class AudioSyncManager: NSObject, ObservableObject, AVAudioRecorder
             recorder?.record()
 
             activeRecordingURL = url
+            currentTimeSeconds = 0
+            durationSeconds = 0
+            recordingMeterLevel = 0
             isRecording = true
             startTimer()
         } catch {
@@ -76,6 +82,7 @@ public final class AudioSyncManager: NSObject, ObservableObject, AVAudioRecorder
         recorder.stop()
         self.recorder = nil
         isRecording = false
+        recordingMeterLevel = 0
         stopTimer()
 
         return VeritasAudioTrack(
@@ -87,6 +94,8 @@ public final class AudioSyncManager: NSObject, ObservableObject, AVAudioRecorder
 
     public func playOrPause(url: URL, seekTo: Double? = nil) {
         if let player, player.url == url {
+            player.enableRate = true
+            player.rate = playbackRate
             if let seekTo {
                 player.currentTime = max(0, min(seekTo, player.duration))
                 currentTimeSeconds = player.currentTime
@@ -116,12 +125,15 @@ public final class AudioSyncManager: NSObject, ObservableObject, AVAudioRecorder
 
             let newPlayer = try AVAudioPlayer(contentsOf: url)
             newPlayer.delegate = self
+            newPlayer.enableRate = true
             newPlayer.prepareToPlay()
+            newPlayer.rate = playbackRate
             if let seekTo {
                 newPlayer.currentTime = max(0, min(seekTo, newPlayer.duration))
             }
             newPlayer.play()
             self.player = newPlayer
+            self.activeTrackURL = url
             self.durationSeconds = newPlayer.duration
             self.currentTimeSeconds = newPlayer.currentTime
             self.isPlaying = true
@@ -136,6 +148,38 @@ public final class AudioSyncManager: NSObject, ObservableObject, AVAudioRecorder
         guard let player else { return }
         player.currentTime = max(0, min(seconds, player.duration))
         currentTimeSeconds = player.currentTime
+    }
+
+    public func skip(by deltaSeconds: Double) {
+        guard let player else { return }
+        seek(to: player.currentTime + deltaSeconds)
+    }
+
+    public func setPlaybackRate(_ rate: Float) {
+        let clamped = min(max(rate, 0.5), 2.5)
+        playbackRate = clamped
+        if let player {
+            player.enableRate = true
+            player.rate = clamped
+        }
+    }
+
+    public func cyclePlaybackRate() {
+        let presets: [Float] = [1.0, 1.25, 1.5, 2.0, 0.5]
+        if let idx = presets.firstIndex(where: { abs($0 - playbackRate) < 0.05 }) {
+            setPlaybackRate(presets[(idx + 1) % presets.count])
+        } else {
+            setPlaybackRate(1.0)
+        }
+    }
+
+    public func stopPlayback() {
+        player?.stop()
+        player = nil
+        activeTrackURL = nil
+        isPlaying = false
+        currentTimeSeconds = 0
+        stopTimer()
     }
 
     public func transcribeOnDevice(url: URL, localeIdentifier: String = "en-US") async -> [AudioTranscriptSegment] {
@@ -190,6 +234,9 @@ public final class AudioSyncManager: NSObject, ObservableObject, AVAudioRecorder
                 if self.isRecording, let r = self.recorder {
                     self.currentTimeSeconds = r.currentTime
                     self.durationSeconds = r.currentTime
+                    r.updateMeters()
+                    let db = r.averagePower(forChannel: 0)
+                    self.recordingMeterLevel = max(0, min(1, (db + 55.0) / 55.0))
                 } else if self.isPlaying, let p = self.player {
                     self.currentTimeSeconds = p.currentTime
                     self.durationSeconds = p.duration

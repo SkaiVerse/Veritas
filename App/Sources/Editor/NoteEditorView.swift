@@ -55,6 +55,7 @@ public struct NoteEditorView: View {
     @State private var showInNoteSearch = false
     @State private var searchQuery = ""
     @State private var searchHits: [HandwritingSearchHit] = []
+    @State private var selectedSearchHitIndex: Int = 0
     @State private var highlightedHitRect: (pageIndex: Int, normRect: RectD)?
     @State private var sharePDFURL: URL?
     @State private var hideNewNoteQuickBar = false
@@ -177,6 +178,17 @@ public struct NoteEditorView: View {
                     palette: palette,
                     contentMatchesTheme: settings.contentMatchesTheme,
                     assetDirectory: store.assetDirectory(for: secondaryBinding.wrappedValue.id),
+                    onSwapWithPrimary: {
+                        guard let currentSec = secondaryDocument else { return }
+                        let currentPri = document
+                        onSaveDocument(currentPri)
+                        try? store.saveDocument(currentSec)
+                        document = currentSec
+                        secondaryDocument = currentPri
+                        spatialIndex.rebuild(from: document.strokes)
+                        ocrIndexer.indexEntireDocument(document)
+                        showToast("Swapped split panes")
+                    },
                     onClose: {
                         try? store.saveDocument(secondaryBinding.wrappedValue)
                         secondaryDocument = nil
@@ -336,6 +348,7 @@ public struct NoteEditorView: View {
                     calibrationPreset: calibrationPreset,
                     settings: settings,
                     palette: palette,
+                    audioPlaybackHighlightTime: audioManager.isPlaying ? audioManager.currentTimeSeconds : nil,
                     activeAudioTimeProvider: { audioManager.activeSyncTimestamp },
                     pageIndexForPoint: { pageIndex(at: $0) },
                     onViewportChange: { newViewport in
@@ -851,7 +864,14 @@ public struct NoteEditorView: View {
 
                         Divider().frame(height: 18).overlay(palette.pillBorder)
 
-                        Button { exportVectorPDFToShareSheet() } label: {
+                        Menu {
+                            Button { exportVectorPDFToShareSheet() } label: {
+                                Label("Export Vector PDF", systemImage: "doc.richtext")
+                            }
+                            Button { exportVeritasNoteToShareSheet() } label: {
+                                Label("Export Veritas Note (.veritas)", systemImage: "archivebox")
+                            }
+                        } label: {
                             Image(systemName: "square.and.arrow.up")
                                 .font(.system(size: 15, weight: .medium))
                                 .foregroundStyle(palette.pillIcon)
@@ -1457,21 +1477,66 @@ public struct NoteEditorView: View {
 
     private var audioBarPill: some View {
         HStack(spacing: 10) {
-            Circle()
-                .fill(audioManager.isRecording ? Color.red : palette.accentBlue)
-                .frame(width: 8, height: 8)
-            Text(audioManager.isRecording
-                 ? "REC \(formatSeconds(audioManager.currentTimeSeconds))"
-                 : "\(document.audioTracks.count) Audio")
-                .font(.caption.monospacedDigit().weight(.semibold))
-                .foregroundStyle(palette.primaryText)
+            if audioManager.isRecording {
+                Circle()
+                    .fill(Color.red)
+                    .frame(width: 8 + CGFloat(audioManager.recordingMeterLevel) * 5, height: 8 + CGFloat(audioManager.recordingMeterLevel) * 5)
+                    .animation(.easeOut(duration: 0.1), value: audioManager.recordingMeterLevel)
+                Text("REC \(formatSeconds(audioManager.currentTimeSeconds))")
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(.red)
+                Button("Stop") {
+                    if let newTrack = audioManager.stopRecording() {
+                        pushUndoSnapshot()
+                        document.audioTracks.append(newTrack)
+                        onSaveDocument(document)
+                        showToast("Audio saved (\(Int(newTrack.durationSeconds))s)")
+                    }
+                }
+                .font(.caption2.weight(.semibold))
+                .buttonStyle(.borderedProminent)
+                .tint(.red)
+                .controlSize(.mini)
+            } else if let firstTrack = document.audioTracks.first {
+                Circle()
+                    .fill(palette.accentBlue)
+                    .frame(width: 8, height: 8)
+                Text(audioManager.isPlaying || audioManager.currentTimeSeconds > 0
+                     ? "\(formatSeconds(audioManager.currentTimeSeconds)) / \(formatSeconds(max(audioManager.durationSeconds, firstTrack.durationSeconds)))"
+                     : "\(document.audioTracks.count) Audio")
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(palette.primaryText)
 
-            if !audioManager.isRecording, let firstTrack = document.audioTracks.first {
+                if audioManager.isPlaying {
+                    Button { audioManager.skip(by: -15) } label: {
+                        Image(systemName: "gobackward.15").font(.caption)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+
                 Button {
                     playFirstAudioTrack(seekTo: nil)
                 } label: {
                     Image(systemName: audioManager.isPlaying ? "pause.fill" : "play.fill")
                         .font(.caption)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+
+                if audioManager.isPlaying {
+                    Button { audioManager.skip(by: 15) } label: {
+                        Image(systemName: "goforward.15").font(.caption)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+
+                Button {
+                    audioManager.cyclePlaybackRate()
+                } label: {
+                    Text(String(format: "%.2gx", audioManager.playbackRate))
+                        .font(.caption2.monospacedDigit().weight(.semibold))
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
@@ -1567,19 +1632,58 @@ public struct NoteEditorView: View {
 
     private var inNoteSearchPanel: some View {
         VStack(spacing: 8) {
-            HStack {
+            HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(palette.secondaryText)
                 TextField("Search handwriting, text boxes, or PDFs...", text: $searchQuery)
                     .textFieldStyle(.plain)
                     .foregroundStyle(palette.primaryText)
                     .onChange(of: searchQuery) { _, q in
-                        searchHits = ocrIndexer.search(query: q, noteID: document.id)
+                        let trimmed = q.trimmingCharacters(in: .whitespacesAndNewlines)
+                        searchHits = trimmed.isEmpty ? [] : ocrIndexer.search(query: trimmed, noteID: document.id)
+                        selectedSearchHitIndex = 0
+                        if let first = searchHits.first {
+                            jumpToPage(index: first.pageIndex)
+                            highlightedHitRect = (first.pageIndex, first.normalizedRect)
+                        } else {
+                            highlightedHitRect = nil
+                        }
                     }
+
+                if !searchHits.isEmpty {
+                    let safeIdx = min(selectedSearchHitIndex, searchHits.count - 1)
+                    Text("\(safeIdx + 1) / \(searchHits.count)")
+                        .font(.caption2.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(palette.accentBlue)
+
+                    Button {
+                        cycleSearchHit(delta: -1)
+                    } label: {
+                        Image(systemName: "chevron.up")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+
+                    Button {
+                        cycleSearchHit(delta: 1)
+                    } label: {
+                        Image(systemName: "chevron.down")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                } else if !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text("No matches")
+                        .font(.caption2)
+                        .foregroundStyle(palette.secondaryText)
+                }
+
                 if !searchQuery.isEmpty {
                     Button {
                         searchQuery = ""
                         searchHits = []
+                        selectedSearchHitIndex = 0
                         highlightedHitRect = nil
                     } label: {
                         Image(systemName: "xmark.circle.fill")
@@ -1600,15 +1704,24 @@ public struct NoteEditorView: View {
             if !searchHits.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        ForEach(searchHits) { hit in
+                        ForEach(Array(searchHits.enumerated()), id: \.element.id) { idx, hit in
+                            let isCurrent = idx == selectedSearchHitIndex
+                            let iconName = hit.sourceType == "pdf"
+                                ? "doc.richtext"
+                                : (hit.sourceType == "handwriting" ? "scribble.variable" : "text.alignleft")
                             Button {
+                                selectedSearchHitIndex = idx
                                 jumpToPage(index: hit.pageIndex)
                                 highlightedHitRect = (hit.pageIndex, hit.normalizedRect)
                             } label: {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("Page \(hit.pageIndex + 1)")
-                                        .font(.caption2.weight(.bold))
-                                        .foregroundStyle(palette.accentBlue)
+                                    HStack(spacing: 4) {
+                                        Image(systemName: iconName)
+                                            .font(.caption2)
+                                        Text("Page \(hit.pageIndex + 1)")
+                                            .font(.caption2.weight(.bold))
+                                    }
+                                    .foregroundStyle(palette.accentBlue)
                                     Text(hit.matchedText)
                                         .font(.caption)
                                         .foregroundStyle(palette.primaryText)
@@ -1617,13 +1730,25 @@ public struct NoteEditorView: View {
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
                                 .background(palette.cardBackground, in: RoundedRectangle(cornerRadius: 8))
-                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(palette.cardBorder, lineWidth: 1))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .stroke(isCurrent ? palette.accentBlue : palette.cardBorder, lineWidth: isCurrent ? 2.0 : 1.0)
+                                )
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    private func cycleSearchHit(delta: Int) {
+        guard !searchHits.isEmpty else { return }
+        let count = searchHits.count
+        selectedSearchHitIndex = ((selectedSearchHitIndex + delta) % count + count) % count
+        let hit = searchHits[selectedSearchHitIndex]
+        jumpToPage(index: hit.pageIndex)
+        highlightedHitRect = (hit.pageIndex, hit.normalizedRect)
     }
 
     // MARK: - Actions & Business Logic
@@ -2096,7 +2221,8 @@ public struct NoteEditorView: View {
             try PDFAndExportManager.appendPDFPages(pdfURL: url, to: &document, assetDirectory: assetDirectory)
             hideNewNoteQuickBar = true
             document.modifiedAt = Date()
-            scheduleOCRAndSave(pageIndex: max(0, document.pages.count - 1))
+            onSaveDocument(document)
+            ocrIndexer.indexEntireDocument(document)
             showToast("Imported \(url.lastPathComponent)")
         } catch {
             AppLogManager.shared.log(.error, category: "PDF", "Failed in-note PDF import: \(error.localizedDescription)")
@@ -2113,6 +2239,18 @@ public struct NoteEditorView: View {
             sharePDFURL = outURL
         } catch {
             showToast("Export failed")
+        }
+    }
+
+    private func exportVeritasNoteToShareSheet() {
+        do {
+            let data = try PDFAndExportManager.exportVeritasArchive(document: document)
+            let safeTitle = document.title.replacingOccurrences(of: "/", with: "-")
+            let outURL = FileManager.default.temporaryDirectory.appendingPathComponent("\(safeTitle).veritas")
+            try data.write(to: outURL, options: .atomic)
+            sharePDFURL = outURL
+        } catch {
+            showToast("Veritas export failed")
         }
     }
 
@@ -2167,6 +2305,7 @@ private struct InkCanvasViewRepresentable: UIViewRepresentable {
     let calibrationPreset: InkCalibrationPreset
     let settings: VeritasSettings
     let palette: VeritasThemePalette
+    let audioPlaybackHighlightTime: Double?
     let activeAudioTimeProvider: () -> Double?
     let pageIndexForPoint: (Vec2) -> Int
 
@@ -2242,8 +2381,13 @@ private struct InkCanvasViewRepresentable: UIViewRepresentable {
             renderer.isHighlighterBehindText = document.isHighlighterBehindText
             renderer.selectedStrokeIDs = selectedStrokeIDs
             renderer.selectedStrokeTranslation = selectedStrokeTranslation
+            let highlightChanged = renderer.audioPlaybackHighlightTime != audioPlaybackHighlightTime
+            renderer.audioPlaybackHighlightTime = audioPlaybackHighlightTime
             if renderer.viewport != viewportExternal {
                 renderer.viewport = viewportExternal
+            }
+            if highlightChanged || audioPlaybackHighlightTime != nil {
+                canvas.mtkView.setNeedsDisplay()
             }
         }
     }
@@ -2419,10 +2563,12 @@ private struct SecondarySplitPaneView: View {
     let palette: VeritasThemePalette
     let contentMatchesTheme: Bool
     let assetDirectory: URL
+    let onSwapWithPrimary: () -> Void
     let onClose: () -> Void
 
     @State private var viewport = CanvasViewportTransform(offset: CGPoint(x: 40, y: 70), zoom: 0.72)
     @State private var spatialIndex = SpatialStrokeIndex()
+    @State private var splitTool: ActiveEditorTool = .pen
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
@@ -2447,11 +2593,11 @@ private struct SecondarySplitPaneView: View {
             InkCanvasViewRepresentable(
                 document: $document,
                 spatialIndex: spatialIndex,
-                activeTool: .pen,
+                activeTool: splitTool,
                 eraserMode: .partial,
                 eraserRadius: 14,
-                activeColor: palette.defaultInkColor,
-                activeBaseWidth: 3.1875,
+                activeColor: splitTool == .highlighter ? ColorRGBA(hex: "#FFD60A").withAlpha(0.42) : palette.defaultInkColor,
+                activeBaseWidth: splitTool == .highlighter ? 18.0 : 3.1875,
                 activeDashPattern: .solid,
                 activeNibAngle: .pi / 4.0,
                 activeShapeKind: .rectangle,
@@ -2470,24 +2616,29 @@ private struct SecondarySplitPaneView: View {
                 calibrationPreset: .notabilityDefault,
                 settings: VeritasSettings(),
                 palette: palette,
+                audioPlaybackHighlightTime: nil,
                 activeAudioTimeProvider: { nil },
                 pageIndexForPoint: { _ in 0 },
                 onViewportChange: { viewport = $0 },
                 onCommitStroke: { stroke in
                     document.strokes.append(stroke)
+                    document.modifiedAt = Date()
                     spatialIndex.insert(stroke)
                 },
                 onHoldShapeSnap: { stroke in
                     document.strokes.append(stroke)
+                    document.modifiedAt = Date()
                     spatialIndex.insert(stroke)
                 },
                 onCreateInteractiveShape: { kind, rect in
                     document.shapes.append(ShapeObject(kind: kind, rect: rect, strokeColor: palette.defaultInkColor))
+                    document.modifiedAt = Date()
                 },
                 onEraseWhole: { ids in
                     let s = Set(ids)
                     document.strokes.removeAll { s.contains($0.id) }
                     for id in ids { spatialIndex.remove(id: id) }
+                    document.modifiedAt = Date()
                 },
                 onPartialErase: { removed, reps in
                     let s = Set(removed)
@@ -2497,6 +2648,7 @@ private struct SecondarySplitPaneView: View {
                         document.strokes.append(r)
                         spatialIndex.insert(r)
                     }
+                    document.modifiedAt = Date()
                 },
                 onCompleteLasso: { _, _ in },
                 onUpdateLassoDrag: { _, _ in },
@@ -2514,10 +2666,32 @@ private struct SecondarySplitPaneView: View {
             )
 
             HStack(spacing: 8) {
+                Button { splitTool = .pen } label: {
+                    Image(systemName: "pencil.tip")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(splitTool == .pen ? palette.accentBlue : palette.secondaryText)
+                }
+                Button { splitTool = .highlighter } label: {
+                    Image(systemName: "highlighter")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(splitTool == .highlighter ? palette.accentBlue : palette.secondaryText)
+                }
+                Button { splitTool = .eraser } label: {
+                    Image(systemName: "eraser")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(splitTool == .eraser ? palette.accentBlue : palette.secondaryText)
+                }
+                Divider().frame(height: 14)
                 Text(document.title)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(palette.primaryText)
                     .lineLimit(1)
+                Button { onSwapWithPrimary() } label: {
+                    Image(systemName: "arrow.left.arrow.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.accentBlue)
+                }
+                .help("Swap with main note")
                 Button { onClose() } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(palette.secondaryText)
@@ -2530,6 +2704,9 @@ private struct SecondarySplitPaneView: View {
             .padding(12)
         }
         .onAppear {
+            spatialIndex.rebuild(from: document.strokes)
+        }
+        .onChange(of: document.id) { _, _ in
             spatialIndex.rebuild(from: document.strokes)
         }
     }
@@ -2613,59 +2790,158 @@ private struct AudioRecordingsSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                ForEach(document.audioTracks.indices, id: \.self) { idx in
-                    let track = document.audioTracks[idx]
-                    let fileURL = assetDirectory.appendingPathComponent(track.filename)
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Button {
-                                audioManager.playOrPause(url: fileURL)
-                            } label: {
-                                Image(systemName: audioManager.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                                    .font(.title2)
+                if audioManager.durationSeconds > 0 {
+                    Section("Playback & Scrubbing") {
+                        VStack(spacing: 8) {
+                            Slider(
+                                value: Binding(
+                                    get: { audioManager.currentTimeSeconds },
+                                    set: { audioManager.seek(to: $0) }
+                                ),
+                                in: 0...max(audioManager.durationSeconds, 0.1)
+                            )
+                            HStack {
+                                Text(formatTime(audioManager.currentTimeSeconds))
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(palette.secondaryText)
+                                Spacer()
+                                Button { audioManager.skip(by: -15) } label: {
+                                    Image(systemName: "gobackward.15")
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+
+                                Button {
+                                    if let url = audioManager.activeTrackURL ?? document.audioTracks.first.map({ assetDirectory.appendingPathComponent($0.filename) }) {
+                                        audioManager.playOrPause(url: url)
+                                    }
+                                } label: {
+                                    Image(systemName: audioManager.isPlaying ? "pause.fill" : "play.fill")
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+
+                                Button { audioManager.skip(by: 15) } label: {
+                                    Image(systemName: "goforward.15")
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+
+                                Spacer()
+                                Text(formatTime(audioManager.durationSeconds))
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(palette.secondaryText)
                             }
-                            VStack(alignment: .leading) {
-                                Text(track.filename).font(.subheadline.weight(.semibold))
-                                Text("\(Int(track.durationSeconds))s recorded")
+                            HStack(spacing: 6) {
+                                Text("Speed:")
                                     .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Button("Transcribe Offline") {
-                                Task {
-                                    let segs = await audioManager.transcribeOnDevice(
-                                        url: fileURL,
-                                        localeIdentifier: document.handwritingLanguage
-                                    )
-                                    document.audioTracks[idx].transcriptSegments = segs
+                                    .foregroundStyle(palette.secondaryText)
+                                ForEach([Float(0.5), 1.0, 1.25, 1.5, 2.0], id: \.self) { rate in
+                                    Button(String(format: "%.2gx", rate)) {
+                                        audioManager.setPlaybackRate(rate)
+                                    }
+                                    .font(.caption2.weight(.semibold))
+                                    .buttonStyle(.bordered)
+                                    .tint(abs(audioManager.playbackRate - rate) < 0.05 ? palette.accentBlue : .secondary)
+                                    .controlSize(.mini)
                                 }
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
                         }
+                        .padding(.vertical, 4)
+                    }
+                }
 
-                        if !track.transcriptSegments.isEmpty {
-                            Divider()
-                            ForEach(track.transcriptSegments, id: \.startSeconds) { seg in
+                if let err = audioManager.lastError {
+                    Section {
+                        Text(err)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                }
+
+                Section("Recordings (\(document.audioTracks.count))") {
+                    ForEach(document.audioTracks.indices, id: \.self) { idx in
+                        let track = document.audioTracks[idx]
+                        let fileURL = assetDirectory.appendingPathComponent(track.filename)
+                        let isActiveTrack = audioManager.activeTrackURL == fileURL
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
                                 Button {
-                                    audioManager.playOrPause(url: fileURL, seekTo: seg.startSeconds)
+                                    audioManager.playOrPause(url: fileURL)
                                 } label: {
-                                    HStack(alignment: .top, spacing: 6) {
-                                        Text(String(format: "%02d:%02d", Int(seg.startSeconds) / 60, Int(seg.startSeconds) % 60))
-                                            .font(.caption2.monospacedDigit())
-                                            .foregroundStyle(.blue)
-                                        Text(seg.text)
-                                            .font(.caption)
-                                            .foregroundStyle(.primary)
+                                    Image(systemName: (isActiveTrack && audioManager.isPlaying) ? "pause.circle.fill" : "play.circle.fill")
+                                        .font(.title2)
+                                        .foregroundStyle(palette.accentBlue)
+                                }
+                                VStack(alignment: .leading) {
+                                    Text(track.filename).font(.subheadline.weight(.semibold))
+                                    Text("\(Int(track.durationSeconds))s recorded")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button {
+                                    Task {
+                                        let segs = await audioManager.transcribeOnDevice(
+                                            url: fileURL,
+                                            localeIdentifier: document.handwritingLanguage
+                                        )
+                                        if idx < document.audioTracks.count {
+                                            document.audioTracks[idx].transcriptSegments = segs
+                                        }
+                                    }
+                                } label: {
+                                    if audioManager.isTranscribing {
+                                        ProgressView().controlSize(.mini)
+                                    } else {
+                                        Text("Transcribe Offline")
                                     }
                                 }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                                .disabled(audioManager.isTranscribing)
+                            }
+
+                            if !track.transcriptSegments.isEmpty {
+                                Divider()
+                                ForEach(track.transcriptSegments, id: \.startSeconds) { seg in
+                                    let isSpokenNow = isActiveTrack && audioManager.isPlaying
+                                        && audioManager.currentTimeSeconds >= seg.startSeconds
+                                        && audioManager.currentTimeSeconds <= max(seg.endSeconds, seg.startSeconds + 0.5)
+                                    Button {
+                                        audioManager.playOrPause(url: fileURL, seekTo: seg.startSeconds)
+                                    } label: {
+                                        HStack(alignment: .top, spacing: 6) {
+                                            Text(formatTime(seg.startSeconds))
+                                                .font(.caption2.monospacedDigit())
+                                                .foregroundStyle(isSpokenNow ? .white : .blue)
+                                            Text(seg.text)
+                                                .font(.caption)
+                                                .foregroundStyle(isSpokenNow ? .white : .primary)
+                                        }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 3)
+                                        .background(isSpokenNow ? palette.accentBlue : .clear, in: RoundedRectangle(cornerRadius: 6))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 4)
+                        .swipeActions(edge: .trailing) {
+                            Button(role: .destructive) {
+                                if isActiveTrack { audioManager.stopPlayback() }
+                                try? FileManager.default.removeItem(at: fileURL)
+                                document.audioTracks.remove(at: idx)
+                            } label: {
+                                Label("Delete", systemImage: "trash")
                             }
                         }
                     }
-                    .padding(.vertical, 4)
                 }
             }
-            .navigationTitle("Audio Recordings")
+            .navigationTitle("Audio & Transcript")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
@@ -2673,6 +2949,11 @@ private struct AudioRecordingsSheet: View {
             }
         }
         .preferredColorScheme(palette.isDark ? .dark : .light)
+    }
+
+    private func formatTime(_ secs: Double) -> String {
+        let s = max(0, Int(secs.rounded()))
+        return String(format: "%02d:%02d", s / 60, s % 60)
     }
 }
 

@@ -63,6 +63,7 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
     public var clearBackgroundColor: ColorRGBA = .clear
     public var selectedStrokeIDs: Set<UUID> = []
     public var selectedStrokeTranslation: Vec2 = .zero
+    public var audioPlaybackHighlightTime: Double? = nil
 
     public var committedStrokesProvider: ((RectD) -> [InkStroke])?
     public var activeStrokeSnapshot: (
@@ -220,7 +221,8 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
                 hiEncoder.setRenderPipelineState(highlighterOffscreenPipeline)
                 for stroke in highlighterStrokes {
                     let mat = selectedStrokeIDs.contains(stroke.id) ? projSelected : proj
-                    encodeCommittedStroke(stroke, encoder: hiEncoder, proj: mat, alphaOverride: 1.0)
+                    let mult = playbackAlphaMultiplier(for: stroke)
+                    encodeCommittedStroke(stroke, encoder: hiEncoder, proj: mat, alphaOverride: 1.0, alphaMultiplier: mult)
                 }
                 if let active = activeStrokeSnapshot, active.tool == .highlighter {
                     encodeSegmentGroup(
@@ -252,7 +254,8 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
         encoder.setRenderPipelineState(inkPipeline)
         for stroke in foregroundStrokes {
             let mat = selectedStrokeIDs.contains(stroke.id) ? projSelected : proj
-            encodeCommittedStroke(stroke, encoder: encoder, proj: mat, alphaOverride: nil)
+            let mult = playbackAlphaMultiplier(for: stroke)
+            encodeCommittedStroke(stroke, encoder: encoder, proj: mat, alphaOverride: nil, alphaMultiplier: mult)
         }
 
         if let active = activeStrokeSnapshot, active.tool != .highlighter {
@@ -302,11 +305,20 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
         encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
     }
 
+    private func playbackAlphaMultiplier(for stroke: InkStroke) -> Float {
+        guard let playTime = audioPlaybackHighlightTime,
+              let strokeTime = stroke.audioTimeOffset else {
+            return 1.0
+        }
+        return strokeTime <= playTime + 0.15 ? 1.0 : 0.24
+    }
+
     private func encodeCommittedStroke(
         _ stroke: InkStroke,
         encoder: MTLRenderCommandEncoder,
         proj: simd_float4x4,
-        alphaOverride: Float?
+        alphaOverride: Float?,
+        alphaMultiplier: Float = 1.0
     ) {
         let bucket = zoomBucket(for: viewport.zoom)
         let mesh: CachedRibbonMesh
@@ -326,7 +338,7 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
             meshCache[stroke.id] = mesh
         }
 
-        var uniforms = makeUniforms(tool: stroke.tool, color: stroke.color, proj: proj, alphaOverride: alphaOverride)
+        var uniforms = makeUniforms(tool: stroke.tool, color: stroke.color, proj: proj, alphaOverride: alphaOverride, alphaMultiplier: alphaMultiplier)
         encoder.setVertexBuffer(mesh.buffer, offset: 0, index: 0)
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<StrokeUniformsGPU>.stride, index: 1)
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<StrokeUniformsGPU>.stride, index: 1)
@@ -364,12 +376,13 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
         tool: InkToolKind,
         color: ColorRGBA,
         proj: simd_float4x4,
-        alphaOverride: Float?
+        alphaOverride: Float?,
+        alphaMultiplier: Float = 1.0
     ) -> StrokeUniformsGPU {
         let displayColor = (isDarkPaper && contentMatchesTheme && tool != .highlighter)
             ? color.invertedForDarkPaper()
             : color
-        let finalA = alphaOverride ?? Float(displayColor.a)
+        let finalA = (alphaOverride ?? Float(displayColor.a)) * alphaMultiplier
         let kindVal: Float
         switch tool {
         case .pen: kindVal = 0
