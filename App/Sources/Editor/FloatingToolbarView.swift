@@ -18,10 +18,15 @@ public struct ToolbarToolStyleState {
     public var activeShapeKind: GeometricShapeKind = .rectangle
     public var shapeHasStroke: Bool = true
     public var shapeStrokeWidth: Double = 3.1875
+    public var shapeFillOpacity: Double = 1.0
     public var shapeFillColor: ColorRGBA? = nil
     public var shapeFilled: Bool {
         get { shapeFillColor != nil }
-        set { shapeFillColor = newValue ? penColor : nil }
+        set {
+            shapeFillColor = newValue
+                ? ColorRGBA(r: penColor.r, g: penColor.g, b: penColor.b, a: shapeFillOpacity)
+                : nil
+        }
     }
 
     // Lasso
@@ -225,6 +230,33 @@ public struct FloatingToolbarView: View {
                 .stroke(palette.pillBorder, lineWidth: 1)
         )
         .shadow(color: .black.opacity(palette.isDark ? 0.42 : 0.12), radius: 10, y: 4)
+        .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .gesture(dockDragGesture)
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 20, coordinateSpace: .global)
+                .onChanged { value in
+                    let dx = abs(value.translation.width)
+                    let dy = abs(value.translation.height)
+                    // Pulling perpendicular out of the docked edge undocks cleanly from anywhere on the bar
+                    let isPerp = isVerticalDock ? (dx > dy * 1.25) : (dy > dx * 1.25)
+                    if isPerp {
+                        dockDragTranslation = value.translation
+                        onDragDockStateChanged?(nearestDockEdge(forGlobalPoint: value.location))
+                    }
+                }
+                .onEnded { value in
+                    let dx = abs(value.translation.width)
+                    let dy = abs(value.translation.height)
+                    let isPerp = isVerticalDock ? (dx > dy * 1.25) : (dy > dx * 1.25)
+                    guard isPerp || dockDragTranslation != .zero else { return }
+                    let target = nearestDockEdge(forGlobalPoint: value.location)
+                    onDragDockStateChanged?(nil)
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                        dockDragTranslation = .zero
+                        dockEdge = target
+                    }
+                }
+        )
         .offset(dockDragTranslation)
     }
 
@@ -243,6 +275,7 @@ public struct FloatingToolbarView: View {
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 8)
+            .background(Color.white.opacity(0.001).contentShape(Rectangle()).gesture(dockDragGesture))
         } else {
             HStack(spacing: 6) {
                 dragDockGrip(vertical: true)
@@ -256,6 +289,7 @@ public struct FloatingToolbarView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
+            .background(Color.white.opacity(0.001).contentShape(Rectangle()).gesture(dockDragGesture))
         }
     }
 
@@ -1233,7 +1267,7 @@ public struct FloatingToolbarView: View {
                 ForEach(ToolbarToolStyleState.palette24Hex, id: \.self) { hex in
                     let col = ColorRGBA(hex: hex)
                     Button {
-                        styleState.shapeFillColor = col
+                        styleState.shapeFillColor = ColorRGBA(r: col.r, g: col.g, b: col.b, a: styleState.shapeFillOpacity)
                         showShapeFillPopover = false
                     } label: {
                         Circle()
@@ -1245,13 +1279,42 @@ public struct FloatingToolbarView: View {
                 }
             }
 
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Fill Opacity")
+                        .font(.caption.weight(.medium))
+                    Spacer()
+                    Text("\(Int(round((styleState.shapeFillColor?.a ?? styleState.shapeFillOpacity) * 100)))%")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Slider(
+                    value: Binding(
+                        get: { styleState.shapeFillColor?.a ?? styleState.shapeFillOpacity },
+                        set: { newAlpha in
+                            let clamped = max(0.05, min(1.0, newAlpha))
+                            styleState.shapeFillOpacity = clamped
+                            if let cur = styleState.shapeFillColor {
+                                styleState.shapeFillColor = ColorRGBA(r: cur.r, g: cur.g, b: cur.b, a: clamped)
+                            } else {
+                                let ui = UIColor(shapeFillCustomColor)
+                                var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
+                                ui.getRed(&r, green: &g, blue: &b, alpha: &a)
+                                styleState.shapeFillColor = ColorRGBA(r: Double(r), g: Double(g), b: Double(b), a: clamped)
+                            }
+                        }
+                    ),
+                    in: 0.05...1.0
+                )
+            }
+
             ColorPicker("Custom Fill", selection: $shapeFillCustomColor, supportsOpacity: false)
                 .font(.caption)
                 .onChange(of: shapeFillCustomColor) { _, picked in
                     let ui = UIColor(picked)
                     var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
                     ui.getRed(&r, green: &g, blue: &b, alpha: &a)
-                    styleState.shapeFillColor = ColorRGBA(r: Double(r), g: Double(g), b: Double(b), a: 1.0)
+                    styleState.shapeFillColor = ColorRGBA(r: Double(r), g: Double(g), b: Double(b), a: styleState.shapeFillOpacity)
                 }
 
             Button {

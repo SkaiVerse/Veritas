@@ -528,6 +528,7 @@ public struct NoteTextBox: Identifiable, Codable, Hashable, Sendable {
     public var pageIndex: Int
     public var cornerRadius: Double
     public var isLocked: Bool
+    public var audioOffsetSeconds: Double?
 
     public init(
         id: UUID = UUID(),
@@ -545,7 +546,8 @@ public struct NoteTextBox: Identifiable, Codable, Hashable, Sendable {
         isDocumentFlow: Bool = false,
         pageIndex: Int = 0,
         cornerRadius: Double = 0,
-        isLocked: Bool = false
+        isLocked: Bool = false,
+        audioOffsetSeconds: Double? = nil
     ) {
         self.id = id
         self.rect = rect
@@ -563,12 +565,13 @@ public struct NoteTextBox: Identifiable, Codable, Hashable, Sendable {
         self.pageIndex = pageIndex
         self.cornerRadius = cornerRadius
         self.isLocked = isLocked
+        self.audioOffsetSeconds = audioOffsetSeconds
     }
 
     enum CodingKeys: String, CodingKey {
         case id, rect, text, fontFamily, fontSize, color, isBold, isItalic, isUnderline
         case textAlignmentRaw, isRTL, narrowMargins, isDocumentFlow, pageIndex
-        case cornerRadius, isLocked
+        case cornerRadius, isLocked, audioOffsetSeconds
     }
 
     public init(from decoder: Decoder) throws {
@@ -589,6 +592,7 @@ public struct NoteTextBox: Identifiable, Codable, Hashable, Sendable {
         pageIndex = try c.decodeIfPresent(Int.self, forKey: .pageIndex) ?? 0
         cornerRadius = try c.decodeIfPresent(Double.self, forKey: .cornerRadius) ?? 0
         isLocked = try c.decodeIfPresent(Bool.self, forKey: .isLocked) ?? false
+        audioOffsetSeconds = try c.decodeIfPresent(Double.self, forKey: .audioOffsetSeconds)
     }
 }
 

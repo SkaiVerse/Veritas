@@ -35,5 +35,11 @@ final class FTS5SearchTests: XCTestCase {
         let fuzzyHits = try index.search(query: "Entpy")
         XCTAssertEqual(fuzzyHits.count, 1)
         XCTAssertEqual(fuzzyHits[0].pageIndex, 2)
+
+        // Missing unrelated words must return zero hits (no spurious `%c%h%...` LIKE matches)
+        let missHits = try index.search(query: "teq")
+        XCTAssertTrue(missHits.isEmpty)
+        let missLong = try index.search(query: "Thermostatics")
+        XCTAssertTrue(missLong.isEmpty)
     }
 }

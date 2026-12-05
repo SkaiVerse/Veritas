@@ -178,6 +178,7 @@ public final class VeritasLibraryStore: @unchecked Sendable {
     public func scheduleSaveDocument(_ document: VeritasDocument, debounce: TimeInterval = 0.30) {
         let docID = document.id
         let url = noteURL(for: docID)
+        let adaptiveDebounce = document.strokes.count > 1200 ? max(debounce, 1.25) : debounce
         ioQueue.async { [weak self] in
             guard let self else { return }
             self.pendingDocSaves[docID]?.cancel()
@@ -188,7 +189,7 @@ public final class VeritasLibraryStore: @unchecked Sendable {
                 }
             }
             self.pendingDocSaves[docID] = item
-            self.ioQueue.asyncAfter(deadline: .now() + debounce, execute: item)
+            self.ioQueue.asyncAfter(deadline: .now() + adaptiveDebounce, execute: item)
         }
     }
 

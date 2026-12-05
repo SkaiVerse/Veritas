@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import DocumentModel
 
 /// Slide-out Page & Embedded Media Manager drawer on the right edge.
@@ -8,8 +9,12 @@ public struct PageManagerDrawer: View {
     @Binding public var currentPageIndex: Int
     @Binding public var isPresented: Bool
     public let palette: VeritasThemePalette
+    public let assetDirectory: URL?
+    public let stickersDirectory: URL?
     public let onSelectPage: (Int) -> Void
     public let onJumpToCanvasRect: ((RectD) -> Void)?
+    public let onSelectItemID: ((UUID, String) -> Void)?
+    public let onSaveDocument: (() -> Void)?
 
     @State private var showBookmarksOnly = false
 
@@ -18,15 +23,23 @@ public struct PageManagerDrawer: View {
         currentPageIndex: Binding<Int>,
         isPresented: Binding<Bool>,
         palette: VeritasThemePalette,
+        assetDirectory: URL? = nil,
+        stickersDirectory: URL? = nil,
         onSelectPage: @escaping (Int) -> Void,
-        onJumpToCanvasRect: ((RectD) -> Void)? = nil
+        onJumpToCanvasRect: ((RectD) -> Void)? = nil,
+        onSelectItemID: ((UUID, String) -> Void)? = nil,
+        onSaveDocument: (() -> Void)? = nil
     ) {
         self._document = document
         self._currentPageIndex = currentPageIndex
         self._isPresented = isPresented
         self.palette = palette
+        self.assetDirectory = assetDirectory
+        self.stickersDirectory = stickersDirectory
         self.onSelectPage = onSelectPage
         self.onJumpToCanvasRect = onJumpToCanvasRect
+        self.onSelectItemID = onSelectItemID
+        self.onSaveDocument = onSaveDocument
     }
 
     private var isWhiteboard: Bool { document.layoutMode == .whiteboard }
@@ -150,36 +163,67 @@ public struct PageManagerDrawer: View {
                             .foregroundStyle(palette.secondaryText)
                             .listRowBackground(palette.cardBackground)
                     } else {
-                        ForEach(document.images) { img in
+                        ForEach(Array(document.images.enumerated()), id: \.element.id) { idx, img in
+                            let thumb = assetDirectory.flatMap {
+                                UIImage(contentsOfFile: $0.appendingPathComponent(img.assetFilename).path)
+                            }
                             mediaRow(
                                 icon: "photo",
-                                title: img.assetFilename,
-                                subtitle: isWhiteboard ? "Image on Canvas" : "Image • Page \(img.pageIndex + 1)",
+                                thumbnail: thumb,
+                                title: "Image \(idx + 1)",
+                                subtitle: isWhiteboard ? "Canvas Image • Tap to jump" : "Page \(img.pageIndex + 1) • Tap to jump",
                                 rect: img.rect,
+                                onTap: {
+                                    onSelectItemID?(img.id, "image")
+                                    onJumpToCanvasRect?(img.rect)
+                                },
                                 onDelete: {
                                     document.images.removeAll { $0.id == img.id }
+                                    document.modifiedAt = Date()
+                                    onSaveDocument?()
                                 }
                             )
                         }
                         ForEach(document.stickers) { st in
+                            let thumb: UIImage? = st.customAssetFilename.flatMap { fn in
+                                assetDirectory.flatMap { UIImage(contentsOfFile: $0.appendingPathComponent(fn).path) }
+                                    ?? stickersDirectory.flatMap { UIImage(contentsOfFile: $0.appendingPathComponent(fn).path) }
+                            }
                             mediaRow(
                                 icon: "sparkles",
-                                title: st.stickerKind.replacingOccurrences(of: "_", with: " "),
+                                thumbnail: thumb,
+                                title: st.stickerKind.replacingOccurrences(of: "_", with: " ").capitalized,
                                 subtitle: isWhiteboard ? "Sticker on Canvas" : "Sticker • Page \(st.pageIndex + 1)",
                                 rect: st.rect,
+                                onTap: {
+                                    onSelectItemID?(st.id, "sticker")
+                                    onJumpToCanvasRect?(st.rect)
+                                },
                                 onDelete: {
                                     document.stickers.removeAll { $0.id == st.id }
+                                    document.modifiedAt = Date()
+                                    onSaveDocument?()
                                 }
                             )
                         }
                         ForEach(document.mediaEmbeds) { emb in
+                            let thumb: UIImage? = emb.thumbnailFilename.flatMap { fn in
+                                assetDirectory.flatMap { UIImage(contentsOfFile: $0.appendingPathComponent(fn).path) }
+                            }
                             mediaRow(
                                 icon: emb.kind == .webArticle ? "globe" : "play.rectangle.fill",
+                                thumbnail: thumb,
                                 title: emb.title,
-                                subtitle: emb.kind == .webArticle ? "Web Article" : "Embedded Video",
+                                subtitle: emb.kind == .webArticle ? (emb.urlString ?? "Web Article") : "Video",
                                 rect: emb.rect,
+                                onTap: {
+                                    onSelectItemID?(emb.id, "media")
+                                    onJumpToCanvasRect?(emb.rect)
+                                },
                                 onDelete: {
                                     document.mediaEmbeds.removeAll { $0.id == emb.id }
+                                    document.modifiedAt = Date()
+                                    onSaveDocument?()
                                 }
                             )
                         }
@@ -195,15 +239,32 @@ public struct PageManagerDrawer: View {
         .shadow(color: .black.opacity(0.28), radius: 14, x: -6)
     }
 
-    private func mediaRow(icon: String, title: String, subtitle: String, rect: RectD, onDelete: @escaping () -> Void) -> some View {
+    private func mediaRow(
+        icon: String,
+        thumbnail: UIImage? = nil,
+        title: String,
+        subtitle: String,
+        rect: RectD,
+        onTap: @escaping () -> Void,
+        onDelete: @escaping () -> Void
+    ) -> some View {
         HStack(spacing: 8) {
             Button {
-                onJumpToCanvasRect?(rect)
+                onTap()
             } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: icon)
-                        .foregroundStyle(palette.accentBlue)
-                        .frame(width: 22)
+                    if let thumbnail {
+                        Image(uiImage: thumbnail)
+                            .resizable()
+                            .aspectRatio(contentMode: .fill)
+                            .frame(width: 28, height: 28)
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    } else {
+                        Image(systemName: icon)
+                            .foregroundStyle(palette.accentBlue)
+                            .frame(width: 28, height: 28)
+                            .background(palette.accentBlue.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
                     VStack(alignment: .leading, spacing: 2) {
                         Text(title)
                             .font(.caption.weight(.semibold))
@@ -212,6 +273,7 @@ public struct PageManagerDrawer: View {
                         Text(subtitle)
                             .font(.caption2)
                             .foregroundStyle(palette.secondaryText)
+                            .lineLimit(1)
                     }
                     Spacer()
                 }
@@ -231,12 +293,14 @@ public struct PageManagerDrawer: View {
     }
 
     private func duplicatePage(_ page: VeritasPage) {
+        guard !isWhiteboard else { return }
         let copy = VeritasPage(index: page.index + 1, width: page.width, height: page.height, isBookmarked: page.isBookmarked)
         document.pages.insert(copy, at: min(document.pages.count, page.index + 1))
         reindexPages()
     }
 
     private func deletePage(_ page: VeritasPage) {
+        guard !isWhiteboard else { return }
         document.pages.removeAll { $0.id == page.id }
         document.strokes.removeAll { $0.pageIndex == page.index }
         reindexPages()

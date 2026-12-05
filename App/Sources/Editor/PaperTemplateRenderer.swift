@@ -17,6 +17,7 @@ public struct PaperCanvasUnderlayView: View {
     public let liveArrowOverride: (id: UUID, start: Vec2, end: Vec2, control: Vec2?)?
     public let lassoShiftedShapeIDs: Set<UUID>
     public let lassoShiftedStickerIDs: Set<UUID>
+    public let lassoShiftedTapeIDs: Set<UUID>
     public let lassoDragTranslation: Vec2
 
     public init(
@@ -31,6 +32,7 @@ public struct PaperCanvasUnderlayView: View {
         liveArrowOverride: (id: UUID, start: Vec2, end: Vec2, control: Vec2?)? = nil,
         lassoShiftedShapeIDs: Set<UUID> = [],
         lassoShiftedStickerIDs: Set<UUID> = [],
+        lassoShiftedTapeIDs: Set<UUID> = [],
         lassoDragTranslation: Vec2 = .zero
     ) {
         self.document = document
@@ -44,6 +46,7 @@ public struct PaperCanvasUnderlayView: View {
         self.liveArrowOverride = liveArrowOverride
         self.lassoShiftedShapeIDs = lassoShiftedShapeIDs
         self.lassoShiftedStickerIDs = lassoShiftedStickerIDs
+        self.lassoShiftedTapeIDs = lassoShiftedTapeIDs
         self.lassoDragTranslation = lassoDragTranslation
     }
 
@@ -77,6 +80,14 @@ public struct PaperCanvasUnderlayView: View {
                     isDark: palette.isDark,
                     narrowMargins: document.narrowMargins
                 )
+                if let hit = highlightedHitRect {
+                    let tl = viewport.canvasToView(Vec2(hit.normRect.x * 2400.0, hit.normRect.y * 2400.0))
+                    let hw = max(24, CGFloat(hit.normRect.width * 2400.0) * viewport.zoom)
+                    let hh = max(16, CGFloat(hit.normRect.height * 2400.0) * viewport.zoom)
+                    let highlightRect = CGRect(x: tl.x, y: tl.y, width: hw, height: hh)
+                    ctx.fill(Path(roundedRect: highlightRect, cornerRadius: 4), with: .color(Color.yellow.opacity(0.45)))
+                    ctx.stroke(Path(roundedRect: highlightRect, cornerRadius: 4), with: .color(Color.orange), lineWidth: 2.0)
+                }
             } else {
                 var cumulativeY = 0.0
                 for (idx, page) in document.pages.enumerated() {
@@ -366,9 +377,25 @@ public struct PaperCanvasUnderlayView: View {
         for rawShape in document.shapes {
             var shape = rawShape
             if let ov = liveShapeOverride, ov.id == shape.id {
+                if !shape.erasedPaths.isEmpty {
+                    shape.erasedPaths = Self.transformErasedPaths(
+                        shape.erasedPaths,
+                        fromRect: rawShape.rect,
+                        fromRotation: rawShape.rotation,
+                        toRect: ov.rect,
+                        toRotation: ov.rotation
+                    )
+                }
                 shape.rect = ov.rect
                 shape.rotation = ov.rotation
             } else if let aov = liveArrowOverride, aov.id == shape.id {
+                let oldStart = rawShape.lineStart ?? Vec2(rawShape.rect.x, rawShape.rect.y)
+                let delta = aov.start - oldStart
+                if !shape.erasedPaths.isEmpty && (aov.end - (rawShape.lineEnd ?? oldStart)).distance(to: delta) < 1e-3 {
+                    for idx in shape.erasedPaths.indices {
+                        shape.erasedPaths[idx].points = shape.erasedPaths[idx].points.map { $0 + delta }
+                    }
+                }
                 shape.lineStart = aov.start
                 shape.lineEnd = aov.end
                 shape.controlPoint = aov.control
@@ -381,6 +408,9 @@ public struct PaperCanvasUnderlayView: View {
                 }
                 if let cp = shape.controlPoint {
                     shape.controlPoint = cp + lassoDragTranslation
+                }
+                for idx in shape.erasedPaths.indices {
+                    shape.erasedPaths[idx].points = shape.erasedPaths[idx].points.map { $0 + lassoDragTranslation }
                 }
             }
 
@@ -472,7 +502,7 @@ public struct PaperCanvasUnderlayView: View {
                     inner.translateBy(x: -rect.width * 0.5, y: -rect.height * 0.5)
 
                     if let fill = shape.fillColor {
-                        inner.fill(path, with: .color(Color(rgba: fill).opacity(0.36)))
+                        inner.fill(path, with: .color(Color(rgba: fill)))
                     }
                     if shape.strokeWidth > 0 {
                         let strokeRGBA = (palette.isDark && contentMatchesTheme) ? shape.strokeColor.invertedForDarkPaper() : shape.strokeColor
@@ -516,24 +546,74 @@ public struct PaperCanvasUnderlayView: View {
                 }
 
                 if !shape.erasedPaths.isEmpty {
-                    shapeLayer.drawLayer { cutout in
-                        cutout.blendMode = .destinationOut
-                        for ep in shape.erasedPaths where !ep.points.isEmpty {
-                            var ePath = Path()
-                            let shift = lassoShiftedShapeIDs.contains(shape.id) && !shape.isLocked ? lassoDragTranslation : .zero
-                            ePath.move(to: viewport.canvasToView(ep.points[0] + shift))
-                            for pt in ep.points.dropFirst() {
-                                ePath.addLine(to: viewport.canvasToView(pt + shift))
-                            }
-                            if ep.points.count == 1 {
-                                let p = viewport.canvasToView(ep.points[0] + shift)
-                                ePath.addLine(to: CGPoint(x: p.x + 0.5, y: p.y + 0.5))
-                            }
-                            cutout.stroke(ePath, with: .color(.black), style: StrokeStyle(lineWidth: CGFloat(ep.radius * 2.0) * viewport.zoom, lineCap: .round, lineJoin: .round))
+                    shapeLayer.blendMode = .destinationOut
+                    for ep in shape.erasedPaths where !ep.points.isEmpty {
+                        var ePath = Path()
+                        ePath.move(to: viewport.canvasToView(ep.points[0]))
+                        for pt in ep.points.dropFirst() {
+                            ePath.addLine(to: viewport.canvasToView(pt))
                         }
+                        if ep.points.count == 1 {
+                            let p = viewport.canvasToView(ep.points[0])
+                            ePath.addLine(to: CGPoint(x: p.x + 0.5, y: p.y + 0.5))
+                        }
+                        shapeLayer.stroke(
+                            ePath,
+                            with: .color(.black),
+                            style: StrokeStyle(
+                                lineWidth: CGFloat(ep.radius * 2.0) * viewport.zoom,
+                                lineCap: .round,
+                                lineJoin: .round
+                            )
+                        )
                     }
                 }
             }
+        }
+    }
+
+    /// Maps erased-mask stroke points from an old shape box/rotation into a transformed box/rotation.
+    public static func transformErasedPaths(
+        _ paths: [ErasedMaskPath],
+        fromRect: RectD,
+        fromRotation: Double,
+        toRect: RectD,
+        toRotation: Double
+    ) -> [ErasedMaskPath] {
+        guard !paths.isEmpty else { return paths }
+        let oldCenter = Vec2(fromRect.midX, fromRect.midY)
+        let newCenter = Vec2(toRect.midX, toRect.midY)
+        let sameSize = abs(fromRect.width - toRect.width) < 1e-4 && abs(fromRect.height - toRect.height) < 1e-4
+        let sameRot = abs(fromRotation - toRotation) < 1e-4
+        if sameSize && sameRot {
+            let delta = newCenter - oldCenter
+            return paths.map { ep in
+                var copy = ep
+                copy.points = ep.points.map { $0 + delta }
+                return copy
+            }
+        }
+        let oldW = max(1e-3, fromRect.width)
+        let oldH = max(1e-3, fromRect.height)
+        let sx = toRect.width / oldW
+        let sy = toRect.height / oldH
+        let scaleAvg = max(0.2, (sx + sy) * 0.5)
+        let c0 = cos(-fromRotation), s0 = sin(-fromRotation)
+        let c1 = cos(toRotation), s1 = sin(toRotation)
+        return paths.map { ep in
+            var copy = ep
+            copy.radius = ep.radius * scaleAvg
+            copy.points = ep.points.map { pt in
+                let d = pt - oldCenter
+                let lx = d.x * c0 - d.y * s0
+                let ly = d.x * s0 + d.y * c0
+                let scaledX = lx * sx
+                let scaledY = ly * sy
+                let wx = scaledX * c1 - scaledY * s1 + newCenter.x
+                let wy = scaledX * s1 + scaledY * c1 + newCenter.y
+                return Vec2(wx, wy)
+            }
+            return copy
         }
     }
 
@@ -705,7 +785,8 @@ public struct PaperCanvasUnderlayView: View {
 
     private func drawTapes(in ctx: inout GraphicsContext) {
         for tape in document.tapes {
-            let pts = tape.pathPoints.map { viewport.canvasToView($0) }
+            let shift = lassoShiftedTapeIDs.contains(tape.id) ? lassoDragTranslation : .zero
+            let pts = tape.pathPoints.map { viewport.canvasToView($0 + shift) }
             guard pts.count >= 2 else { continue }
             let thickness = CGFloat(tape.thickness) * viewport.zoom
 

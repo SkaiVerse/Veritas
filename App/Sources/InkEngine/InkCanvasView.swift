@@ -654,9 +654,9 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
             self.lastHoldMotionAnchor = nil
             renderer.activeStrokeSnapshot = nil
 
-            if finished.segments.count <= 2,
-               finished.bounds.width < 18 && finished.bounds.height < 18,
-               let audioTime = findTappedAudioOffset(near: samples.last?.position ?? finished.segments.first?.p0) {
+            if activeAudioOffsetProvider?() == nil,
+               finished.bounds.width < 12 && finished.bounds.height < 12,
+               let audioTime = findTappedAudioOffset(near: samples.last?.position ?? finished.segments.first?.p0, radius: 16.0) {
                 interactionDelegate?.canvasDidTapStrokeWithAudio(offsetSeconds: audioTime)
                 return
             }
@@ -933,9 +933,25 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
 
     private func findTappedAudioOffset(near point: Vec2?, radius: Double = 22.0) -> Double? {
         guard let point, let spatialIndex else { return nil }
+        let zoomScale = max(Double(renderer?.viewport.zoom ?? 1.0), 0.25)
+        let scaledRadius = max(radius, radius / zoomScale)
         let pageIdx = pageHeightProvider?(point) ?? 0
-        let nearby = spatialIndex.strokesIntersecting(point: point, radius: radius, pageIndex: pageIdx)
-        return nearby.compactMap { $0.audioOffsetSeconds }.first
+        let nearby = spatialIndex.strokesIntersecting(point: point, radius: scaledRadius, pageIndex: pageIdx)
+        let synced = nearby.filter { $0.audioOffsetSeconds != nil }
+        guard !synced.isEmpty else { return nil }
+        let closest = synced.min { a, b in
+            minDistance(from: point, to: a) < minDistance(from: point, to: b)
+        }
+        return closest?.audioOffsetSeconds
+    }
+
+    private func minDistance(from point: Vec2, to stroke: InkStroke) -> Double {
+        var best = Double.greatestFiniteMagnitude
+        for seg in stroke.segments {
+            let d = HoldToSnapRecognizer.pointToSegmentDistance(point, seg.p0, seg.p1)
+            if d < best { best = d }
+        }
+        return best
     }
 
     private func makeSamples(
@@ -1071,7 +1087,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
             ? activeColor.invertedForDarkPaper()
             : activeColor
         shapePreviewLayer.strokeColor = activeShapeHasStroke ? UIColor(rgba: displayStroke).cgColor : UIColor.systemBlue.withAlphaComponent(0.75).cgColor
-        shapePreviewLayer.fillColor = activeShapeFillColor.map { UIColor(rgba: $0).withAlphaComponent(0.35).cgColor } ?? UIColor.clear.cgColor
+        shapePreviewLayer.fillColor = activeShapeFillColor.map { UIColor(rgba: $0).cgColor } ?? UIColor.clear.cgColor
         shapePreviewLayer.lineWidth = CGFloat(activeBaseWidth) * renderer.viewport.zoom
         shapePreviewLayer.lineDashPattern = activeDashPattern == .dashed ? [8, 6] : (activeDashPattern == .dotted ? [2, 5] : nil)
         shapePreviewLayer.path = path.cgPath
@@ -1248,6 +1264,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
             let hasActiveSel = (currentLassoSelectionRect?.width ?? 0) > 0 || currentLassoPolygon.count >= 3
             if hasActiveSel && !pointHitsCurrentLassoSelection(pt, pad: pad) {
                 interactionDelegate?.canvasDidClearLassoSelection()
+                return
             }
         }
         if activeTool == .textBox {

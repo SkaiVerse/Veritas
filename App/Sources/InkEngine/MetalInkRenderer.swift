@@ -542,8 +542,9 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
             guard verts.count >= 3 else { return }
             let byteSize = verts.count * MemoryLayout<InkVertexData>.stride
             guard let buf = device.makeBuffer(bytes: verts, length: byteSize, options: .storageModeShared) else { return }
-            if meshCache.count > 6500 {
-                meshCache.removeAll(keepingCapacity: true)
+            if meshCache.count > 12000 {
+                let toDrop = meshCache.keys.prefix(4000)
+                for k in toDrop { meshCache.removeValue(forKey: k) }
             }
             mesh = CachedRibbonMesh(buffer: buf, vertexCount: verts.count, zoomBucket: bucket, geometryHash: sig)
             meshCache[stroke.id] = mesh

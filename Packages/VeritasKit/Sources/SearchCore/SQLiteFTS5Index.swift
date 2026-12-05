@@ -155,7 +155,7 @@ public final class SQLiteFTS5Index {
         }
     }
 
-    /// Searches across titles, handwriting, typed notes, and PDFs with prefix + fuzzy fallback.
+    /// Searches across titles, handwriting, typed notes, and PDFs with exact/prefix FTS5 and strict word-level typo fallback.
     public func search(query rawQuery: String, noteIDFilter: UUID? = nil, limit: Int = 50) throws -> [HandwritingSearchHit] {
         let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
@@ -165,10 +165,9 @@ public final class SQLiteFTS5Index {
             let ftsExpr = Self.buildFTS5PrefixQuery(trimmed)
             var hits = try runFTSQuery(matchExpr: ftsExpr, noteIDFilter: noteIDFilter, limit: limit)
 
-            // 2. Fuzzy LIKE fallback (helps match handwriting typos like 1-2 OCR char swaps)
-            if hits.isEmpty && trimmed.count >= 3 {
-                let pattern = "%" + trimmed.map { String($0) }.joined(separator: "%") + "%"
-                hits = try runFuzzyLikeQuery(pattern: pattern, noteIDFilter: noteIDFilter, limit: limit)
+            // 2. Bounded word-level typo tolerance (1-2 char OCR/spelling errors; never random letter-order wildcards!)
+            if hits.isEmpty {
+                hits = try runWordTypoFallbackQuery(query: trimmed, noteIDFilter: noteIDFilter, limit: limit)
             }
             return hits
         }
@@ -199,28 +198,95 @@ public final class SQLiteFTS5Index {
         return collectHits(from: stmt)
     }
 
-    private func runFuzzyLikeQuery(pattern: String, noteIDFilter: UUID?, limit: Int) throws -> [HandwritingSearchHit] {
-        let filterClause = noteIDFilter != nil ? "AND note_id = ?" : ""
+    private func runWordTypoFallbackQuery(query: String, noteIDFilter: UUID?, limit: Int) throws -> [HandwritingSearchHit] {
+        let queryTokens = Self.normalizedWordTokens(from: query)
+        guard !queryTokens.isEmpty else { return [] }
+
+        let filterClause = noteIDFilter != nil ? "WHERE note_id = ?" : ""
         let sql = """
         SELECT note_id, note_title, page_index, norm_x, norm_y, norm_w, norm_h, source_type, content
         FROM search_fts
-        WHERE content LIKE ? \(filterClause)
-        LIMIT ?;
+        \(filterClause)
+        ORDER BY page_index ASC
+        LIMIT 4000;
         """
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
         defer { sqlite3_finalize(stmt) }
 
-        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-        sqlite3_bind_text(stmt, 1, pattern, -1, transient)
-        var nextIdx: Int32 = 2
         if let noteIDFilter {
-            sqlite3_bind_text(stmt, nextIdx, noteIDFilter.uuidString, -1, transient)
-            nextIdx += 1
+            let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+            sqlite3_bind_text(stmt, 1, noteIDFilter.uuidString, -1, transient)
         }
-        sqlite3_bind_int(stmt, nextIdx, Int32(limit))
 
-        return collectHits(from: stmt)
+        let candidates = collectHits(from: stmt)
+        var matched: [HandwritingSearchHit] = []
+        matched.reserveCapacity(min(limit, 32))
+
+        for hit in candidates {
+            let docWords = Self.normalizedWordTokens(from: "\(hit.noteTitle) \(hit.matchedText)")
+            guard !docWords.isEmpty else { continue }
+            let allMatched = queryTokens.allSatisfy { qWord in
+                docWords.contains { dWord in
+                    Self.wordMatchesWithBoundedTypo(queryWord: qWord, docWord: dWord)
+                }
+            }
+            if allMatched {
+                matched.append(hit)
+                if matched.count >= limit { break }
+            }
+        }
+        return matched
+    }
+
+    private static func normalizedWordTokens(from text: String) -> [String] {
+        text.lowercased()
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }
+    }
+
+    private static func wordMatchesWithBoundedTypo(queryWord q: String, docWord d: String) -> Bool {
+        if d == q { return true }
+        if q.count <= 3 {
+            return d.hasPrefix(q) && d.count <= q.count + 2
+        }
+        if d.hasPrefix(q) || (q.count >= 5 && d.contains(q)) {
+            return true
+        }
+        let maxLen = max(q.count, d.count)
+        let maxDist = maxLen >= 6 ? 2 : 1
+        if abs(q.count - d.count) > maxDist {
+            return false
+        }
+        let dist = damerauLevenshtein(Array(q), Array(d))
+        if dist > maxDist {
+            return false
+        }
+        if dist == 2 {
+            if q.first != d.first { return false }
+            if q.count < 6 && q.last != d.last { return false }
+        }
+        return true
+    }
+
+    private static func damerauLevenshtein(_ a: [Character], _ b: [Character]) -> Int {
+        let m = a.count, n = b.count
+        if m == 0 { return n }
+        if n == 0 { return m }
+        var dp = Array(repeating: Array(repeating: 0, count: n + 1), count: m + 1)
+        for i in 0...m { dp[i][0] = i }
+        for j in 0...n { dp[0][j] = j }
+        for i in 1...m {
+            for j in 1...n {
+                let cost = a[i - 1] == b[j - 1] ? 0 : 1
+                var best = min(dp[i - 1][j] + 1, min(dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost))
+                if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                    best = min(best, dp[i - 2][j - 2] + cost)
+                }
+                dp[i][j] = best
+            }
+        }
+        return dp[m][n]
     }
 
     private func collectHits(from stmt: OpaquePointer?) -> [HandwritingSearchHit] {

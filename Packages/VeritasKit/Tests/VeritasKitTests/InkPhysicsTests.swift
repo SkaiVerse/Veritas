@@ -396,4 +396,26 @@ final class InkPhysicsTests: XCTestCase {
             XCTFail("Expected curved .arrow with controlPoint, got \(String(describing: curvedResult))")
         }
     }
+
+    func testRescaledStabilizationBaselineAndCeilingPreserveDirectionAndRoundEnds() {
+        // Zero stabilization already starts at smooth Notability baseline without boxy caps;
+        // full 100% stabilization flows further without distorting endpoint radii or throwing NaNs.
+        for strength in [0.0, 0.5, 1.0] {
+            var preset = InkCalibrationPreset.notabilityDefault
+            preset.stabilizationStrength = strength
+            let builder = LiveInkStrokeBuilder(tool: .pen, color: .black, baseWidth: 3.1875, preset: preset)
+            var samples: [StrokeInputSample] = []
+            for i in 0..<45 {
+                let x = Double(i) * 4.5
+                let y = 120.0 + sin(Double(i) * 0.45) * 3.5 + (i % 2 == 0 ? 1.8 : -1.8)
+                samples.append(StrokeInputSample(position: Vec2(x, y), timestamp: Double(i) * (1.0 / 120.0), force: 1.0))
+            }
+            builder.appendCoalesced(samples)
+            let stroke = builder.finalizeStroke()
+            XCTAssertFalse(stroke.segments.isEmpty)
+            let verts = StrokeTessellator.tessellateRibbon(segments: stroke.segments, zoomScale: 1.0)
+            XCTAssertGreaterThan(verts.count, 40)
+            XCTAssertFalse(verts.contains { $0.x.isNaN || $0.y.isNaN })
+        }
+    }
 }

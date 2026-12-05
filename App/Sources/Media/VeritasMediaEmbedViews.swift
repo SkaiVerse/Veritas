@@ -197,7 +197,78 @@ public struct VideoFileDocumentPicker: UIViewControllerRepresentable {
     }
 }
 
-// MARK: - Inline Reader & Video Player Sheets
+// MARK: - Inline Reader & Video Player Views + Fallback Sheets
+
+public struct VeritasInlineWebView: UIViewRepresentable {
+    public let url: URL
+
+    public init(url: URL) {
+        self.url = url
+    }
+
+    public func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.allowsInlineMediaPlayback = true
+        config.mediaTypesRequiringUserActionForPlayback = []
+        let wv = WKWebView(frame: .zero, configuration: config)
+        wv.isOpaque = false
+        wv.backgroundColor = .clear
+        wv.scrollView.contentInsetAdjustmentBehavior = .never
+        wv.load(URLRequest(url: Self.normalizedEmbedURL(url)))
+        return wv
+    }
+
+    public func updateUIView(_ uiView: WKWebView, context: Context) {
+        let target = Self.normalizedEmbedURL(url)
+        if uiView.url?.absoluteString != target.absoluteString && context.coordinator.lastLoaded != target.absoluteString {
+            context.coordinator.lastLoaded = target.absoluteString
+            uiView.load(URLRequest(url: target))
+        }
+    }
+
+    public func makeCoordinator() -> Coordinator { Coordinator() }
+
+    public final class Coordinator {
+        var lastLoaded: String = ""
+    }
+
+    /// Converts watch/youtu.be links into clean inline embed URLs so YouTube plays inside the note card.
+    public static func normalizedEmbedURL(_ raw: URL) -> URL {
+        let str = raw.absoluteString
+        if let comps = URLComponents(url: raw, resolvingAgainstBaseURL: false) {
+            let host = (comps.host ?? "").lowercased()
+            if host.contains("youtu.be") {
+                let vid = raw.lastPathComponent
+                if !vid.isEmpty, let u = URL(string: "https://www.youtube.com/embed/\(vid)?playsinline=1") {
+                    return u
+                }
+            } else if host.contains("youtube.com"), comps.path == "/watch",
+                      let vid = comps.queryItems?.first(where: { $0.name == "v" })?.value, !vid.isEmpty,
+                      let u = URL(string: "https://www.youtube.com/embed/\(vid)?playsinline=1") {
+                return u
+            }
+        }
+        _ = str
+        return raw
+    }
+}
+
+public struct VeritasInlineVideoView: View {
+    public let videoURL: URL
+    @State private var player: AVPlayer
+
+    public init(videoURL: URL) {
+        self.videoURL = videoURL
+        self._player = State(initialValue: AVPlayer(url: videoURL))
+    }
+
+    public var body: some View {
+        VideoPlayer(player: player)
+            .onDisappear {
+                player.pause()
+            }
+    }
+}
 
 public struct EmbeddedWebViewerSheet: View {
     public let title: String
@@ -211,7 +282,7 @@ public struct EmbeddedWebViewerSheet: View {
 
     public var body: some View {
         NavigationStack {
-            VeritasWebView(url: url)
+            VeritasInlineWebView(url: url)
                 .navigationTitle(title)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -226,18 +297,6 @@ public struct EmbeddedWebViewerSheet: View {
                 }
         }
     }
-}
-
-private struct VeritasWebView: UIViewRepresentable {
-    let url: URL
-    func makeUIView(context: Context) -> WKWebView {
-        let config = WKWebViewConfiguration()
-        config.allowsInlineMediaPlayback = true
-        let wv = WKWebView(frame: .zero, configuration: config)
-        wv.load(URLRequest(url: url))
-        return wv
-    }
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
 }
 
 public struct EmbeddedAVPlayerSheet: View {

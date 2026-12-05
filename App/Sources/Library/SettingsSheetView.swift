@@ -42,6 +42,8 @@ public struct SettingsSheetView: View {
     @State private var logPreviewText: String = AppLogManager.shared.recentLogText()
     @State private var exportedLogURL: URL?
     @State private var copiedLogsBanner = false
+    @State private var showConnectFolderSheet = false
+    @State private var pendingBackupExport: (url: URL, count: Int)?
     @Environment(\.dismiss) private var dismiss
 
     public init(
@@ -188,13 +190,15 @@ public struct SettingsSheetView: View {
                 }
 
                 Button {
-                    backupManager.exportBackupToFilesApp(store: store)
+                    if let prepared = backupManager.prepareBackupStagingFolder(store: store) {
+                        pendingBackupExport = prepared
+                    }
                 } label: {
                     Label("Save Backup Copy to iCloud / Drive / Files...", systemImage: "square.and.arrow.up.on.square")
                 }
 
                 Button {
-                    backupManager.presentNativeFolderPicker()
+                    showConnectFolderSheet = true
                 } label: {
                     Label(
                         backupManager.destinationName == nil ? "Connect Auto-Sync Backup Folder..." : "Change Backup Folder...",
@@ -223,7 +227,22 @@ public struct SettingsSheetView: View {
             } header: {
                 Text("Offline & Sideload-Safe Backup (Notes + Assets + Subject PDFs)")
             } footer: {
-                Text("Tip: On iPadOS, tapping 'Save Backup Copy' works inside any empty iCloud Drive or Google Drive folder. If using 'Connect Folder', tap Done while viewing the parent list with your folder highlighted rather than opening into an empty folder.")
+                Text("Tip: 'Save Backup Copy' opens Files so you can export inside iCloud Drive or Google Drive. 'Connect Folder' links a folder once for 1-tap Sync & Restore.")
+            }
+        }
+        .sheet(isPresented: $showConnectFolderSheet) {
+            FolderPickerView { url in
+                backupManager.savePickedFolderBookmark(url: url)
+            }
+        }
+        .sheet(isPresented: Binding(
+            get: { pendingBackupExport != nil },
+            set: { if !$0 { pendingBackupExport = nil } }
+        )) {
+            if let exp = pendingBackupExport {
+                BackupExportPickerView(exportURL: exp.url) { picked in
+                    backupManager.markExportCompleted(count: exp.count, destinationLabel: picked?.lastPathComponent)
+                }
             }
         }
     }

@@ -107,6 +107,9 @@ public final class NotabilityArchiveImporter {
 
         var inkOrder: [UInt64] = []
         var inkRecords: [UInt64: DecodedInkRecord] = [:]
+        var decodedTextBoxes: [NoteTextBox] = []
+        var extractedTextBlocks: [UInt64: (origin: Vec2, width: Double, text: String)] = [:]
+        var textBlockOrder: [UInt64] = []
 
         for (opIndex, op) in ops.enumerated() {
             let payloadType = op.uint8(slot: 4)
@@ -264,13 +267,32 @@ public final class NotabilityArchiveImporter {
                 // DeleteEntities (Whole Eraser / Lasso Delete / Undo-Delete CRDT tombs)
                 for delID in payload.u64Vector(slot: 0) {
                     inkRecords[delID]?.isDeleted = true
+                    extractedTextBlocks.removeValue(forKey: delID)
                 }
                 for revID in payload.u64Vector(slot: 1) {
                     inkRecords[revID]?.isDeleted = false
                 }
 
+            case 4...14, 18...23:
+                // Structural / text block operations in Notability FlatBuffer archives
+                if let candidateText = Self.extractReadableText(from: payload) {
+                    let pt = payload.pointF32(slot: 0) ?? payload.pointF32(slot: 1) ?? payload.pointF32(slot: 2)
+                    let origin = pt.flatMap { ($0.0.isFinite && $0.1.isFinite && abs($0.0) < 100_000 && abs($0.1) < 100_000) ? Vec2(Double($0.0), Double($0.1)) : nil }
+                        ?? Vec2(48.0, Double(48 + extractedTextBlocks.count * 56))
+                    let w = payload.float32(slot: 3).flatMap { ($0 > 60 && $0 < 2400) ? Double($0) : nil } ?? 480.0
+                    if let existing = extractedTextBlocks[opEntityID] {
+                        extractedTextBlocks[opEntityID] = (existing.origin, existing.width, candidateText)
+                    } else if let targetID = payload.uint64(slot: 0), let existing = extractedTextBlocks[targetID] {
+                        let sep = existing.text.isEmpty ? "" : "\n"
+                        extractedTextBlocks[targetID] = (existing.origin, existing.width, existing.text + sep + candidateText)
+                    } else {
+                        textBlockOrder.append(opEntityID)
+                        extractedTextBlocks[opEntityID] = (origin, w, candidateText)
+                    }
+                }
+
             case 0...29:
-                // Recognized non-ink structural Notability operations (text edits, blocks, shapes, etc.)
+                // Other structural ops
                 break
 
             default:
@@ -283,7 +305,12 @@ public final class NotabilityArchiveImporter {
         var tapes: [TapeStrip] = []
 
         for entityID in inkOrder {
-            guard let record = inkRecords[entityID], !record.isDeleted, !record.elements.isEmpty else { continue }
+            guard let record = inkRecords[entityID],
+                  !record.isDeleted,
+                  !record.elements.isEmpty,
+                  record.width.isFinite,
+                  record.width > 0.05,
+                  record.width <= 260.0 else { continue }
             let color = ColorRGBA(notabilityABGR: record.colorRaw)
             let effectiveScale = 0.5 * (abs(record.scale.x) + abs(record.scale.y))
             let effectiveWidth = max(0.3, record.width * effectiveScale)
@@ -385,6 +412,26 @@ public final class NotabilityArchiveImporter {
             pages = [VeritasPage(index: 0, width: wbW, height: wbH)]
         }
 
+        for bid in textBlockOrder {
+            guard let blk = extractedTextBlocks[bid],
+                  !blk.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            let boxPageIdx: Int
+            if layoutMode != .whiteboard, !pages.isEmpty {
+                let pageH = paperSize.pointSize.height
+                boxPageIdx = min(max(0, pages.count - 1), max(0, Int(max(0, blk.origin.y) / pageH)))
+            } else {
+                boxPageIdx = 0
+            }
+            decodedTextBoxes.append(NoteTextBox(
+                rect: RectD(x: blk.origin.x, y: blk.origin.y, width: blk.width, height: 64.0),
+                text: blk.text,
+                fontFamily: defaultFontFamily,
+                fontSize: defaultFontSize,
+                color: .black,
+                pageIndex: boxPageIdx
+            ))
+        }
+
         // Collect extra embedded assets (PDFs / images / audio) gracefully
         var assets: [String: Data] = [:]
         for entry in zip.entries {
@@ -410,6 +457,7 @@ public final class NotabilityArchiveImporter {
             handwritingLanguage: handwritingLanguage,
             pages: pages,
             strokes: strokes,
+            textBoxes: decodedTextBoxes,
             tapes: tapes
         )
 
@@ -522,5 +570,20 @@ public final class NotabilityArchiveImporter {
             )
         }
         throw NotabilityImportError.missingPayload("Unsupported package structure")
+    }
+
+    private static func extractReadableText(from payload: FlatBufferReader.Table) -> String? {
+        for slot in 0..<8 {
+            if let s = payload.string(slot: slot) ?? payload.indirectTable(slot: slot)?.string(slot: 0) {
+                let clean = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                if clean.count >= 2,
+                   UUID(uuidString: clean) == nil,
+                   !clean.hasSuffix(".m4a"), !clean.hasSuffix(".pdf"), !clean.hasSuffix(".png"), !clean.hasSuffix(".jpg"),
+                   clean.unicodeScalars.contains(where: { CharacterSet.letters.contains($0) || CharacterSet.decimalDigits.contains($0) }) {
+                    return clean
+                }
+            }
+        }
+        return nil
     }
 }

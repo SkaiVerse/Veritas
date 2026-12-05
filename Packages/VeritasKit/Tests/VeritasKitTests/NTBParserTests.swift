@@ -299,4 +299,32 @@ final class NTBParserTests: XCTestCase {
         // Model.TapePattern verified indices: 0=stripes, 1=grid, 2=dots, 3=plain, 8=checkers
         XCTAssertEqual(TapePatternStyle.allCases.count, 5)
     }
+
+    func testLongJumpGuardsAgainstScribbleBridgingAndTextBoxAudioOffsetDecode() throws {
+        // Jump > 1800pt without moveTo must split subpaths cleanly rather than bridging across canvas
+        var raw = Data([1, 3, 0])
+        // moveTo (0,0)
+        raw.append(7)
+        raw.append(contentsOf: withUnsafeBytes(of: Float(0).bitPattern.littleEndian) { Data($0) })
+        raw.append(contentsOf: withUnsafeBytes(of: Float(0).bitPattern.littleEndian) { Data($0) })
+        // lineTo (15, 5)
+        raw.append(6)
+        raw.append(contentsOf: withUnsafeBytes(of: Float(15).bitPattern.littleEndian) { Data($0) })
+        raw.append(contentsOf: withUnsafeBytes(of: Float(5).bitPattern.littleEndian) { Data($0) })
+        // anomalous jump lineTo (5000, 5000) -> must split rather than bridge!
+        raw.append(6)
+        raw.append(contentsOf: withUnsafeBytes(of: Float(5000).bitPattern.littleEndian) { Data($0) })
+        raw.append(contentsOf: withUnsafeBytes(of: Float(5000).bitPattern.littleEndian) { Data($0) })
+
+        let els = try PathElementDecoder.decodeElements(from: raw)
+        let groups = PathElementDecoder.toSubpathCubicSegmentGroups(elements: els, origin: .zero, strokeWidth: 3.0)
+        XCTAssertEqual(groups.count, 1)
+        XCTAssertEqual(groups[0].count, 1)
+
+        // NoteTextBox audioOffsetSeconds backward compatibility
+        let box = NoteTextBox(rect: RectD(x: 10, y: 20, width: 200, height: 40), text: "Hello", audioOffsetSeconds: 12.5)
+        let data = try JSONEncoder().encode(box)
+        let decoded = try JSONDecoder().decode(NoteTextBox.self, from: data)
+        XCTAssertEqual(decoded.audioOffsetSeconds, 12.5)
+    }
 }

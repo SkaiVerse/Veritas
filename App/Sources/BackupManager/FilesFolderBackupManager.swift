@@ -54,8 +54,31 @@ public final class FilesFolderBackupManager: ObservableObject {
         )
         activePickerCoordinator = coordinator
         picker.delegate = coordinator
+        picker.presentationController?.delegate = coordinator
         AppLogManager.shared.log(.info, category: "BACKUP", "Presenting native UIDocumentPickerViewController for folder selection")
         presenter.present(picker, animated: true)
+    }
+
+    /// Creates a complete backup folder on disk ready for iPadOS SwiftUI export sheets.
+    public func prepareBackupStagingFolder(store: VeritasLibraryStore) -> (url: URL, count: Int)? {
+        let stagingRoot = FileManager.default.temporaryDirectory.appendingPathComponent("VeritasBackup", isDirectory: true)
+        do {
+            if FileManager.default.fileExists(atPath: stagingRoot.path) {
+                try FileManager.default.removeItem(at: stagingRoot)
+            }
+            let count = try writeCompleteBackup(toBackupRoot: stagingRoot, store: store)
+            return (stagingRoot, count)
+        } catch {
+            statusMessage = "Backup package error: \(error.localizedDescription)"
+            AppLogManager.shared.log(.error, category: "BACKUP", "Prepare backup staging failed: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    public func markExportCompleted(count: Int, destinationLabel: String?) {
+        lastBackupDate = Date()
+        statusMessage = "Exported \(count) notes & assets to \(destinationLabel ?? "Files")"
+        AppLogManager.shared.log(.info, category: "BACKUP", "Exported VeritasBackup (\(count) notes) to Files")
     }
 
     /// Presents UIDocumentPicker(forExporting:) so saving inside empty iCloud Drive / Google Drive folders works reliably.
@@ -92,6 +115,7 @@ public final class FilesFolderBackupManager: ObservableObject {
             )
             activePickerCoordinator = coordinator
             picker.delegate = coordinator
+            picker.presentationController?.delegate = coordinator
             presenter.present(picker, animated: true)
         } catch {
             isPresentingPicker = false
@@ -317,7 +341,7 @@ public final class FilesFolderBackupManager: ObservableObject {
     }
 }
 
-private final class NativeFolderPickerCoordinator: NSObject, UIDocumentPickerDelegate {
+private final class NativeFolderPickerCoordinator: NSObject, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
     private let onPick: @MainActor @Sendable (URL?) -> Void
     private let onFinish: @MainActor @Sendable () -> Void
 
@@ -343,18 +367,62 @@ private final class NativeFolderPickerCoordinator: NSObject, UIDocumentPickerDel
             onFinish()
         }
     }
+
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        AppLogManager.shared.log(.info, category: "BACKUP", "Native folder picker swiped away")
+        Task { @MainActor [onFinish] in
+            onFinish()
+        }
+    }
+}
+
+/// SwiftUI wrapper around UIDocumentPickerViewController for exporting a Veritas backup snapshot.
+public struct BackupExportPickerView: UIViewControllerRepresentable {
+    public let exportURL: URL
+    public let onComplete: (URL?) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    public init(exportURL: URL, onComplete: @escaping (URL?) -> Void) {
+        self.exportURL = exportURL
+        self.onComplete = onComplete
+    }
+
+    public func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    public func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forExporting: [exportURL], asCopy: true)
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    public func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    public final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let parent: BackupExportPickerView
+        init(parent: BackupExportPickerView) { self.parent = parent }
+
+        public func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            parent.onComplete(urls.first)
+            parent.dismiss()
+        }
+
+        public func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            parent.dismiss()
+        }
+    }
 }
 
 /// SwiftUI wrapper around UIDocumentPickerViewController for picking Files/iCloud Drive/Google Drive folders.
 public struct FolderPickerView: UIViewControllerRepresentable {
     public let onPick: (URL) -> Void
+    @Environment(\.dismiss) private var dismiss
 
     public init(onPick: @escaping (URL) -> Void) {
         self.onPick = onPick
     }
 
     public func makeCoordinator() -> Coordinator {
-        Coordinator(onPick: onPick)
+        Coordinator(parent: self)
     }
 
     public func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
@@ -367,13 +435,18 @@ public struct FolderPickerView: UIViewControllerRepresentable {
     public func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
 
     public final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        let onPick: (URL) -> Void
-        init(onPick: @escaping (URL) -> Void) { self.onPick = onPick }
+        let parent: FolderPickerView
+        init(parent: FolderPickerView) { self.parent = parent }
 
         public func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
             if let first = urls.first {
-                onPick(first)
+                parent.onPick(first)
             }
+            parent.dismiss()
+        }
+
+        public func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            parent.dismiss()
         }
     }
 }

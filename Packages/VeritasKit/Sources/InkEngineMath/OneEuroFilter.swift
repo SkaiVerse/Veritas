@@ -102,36 +102,49 @@ public struct StrokePointFilter2D: Sendable {
     }
 
     public mutating func filter(sample: StrokeInputSample, stabilizationStrength: Double) -> StrokeInputSample {
-        // 1. Dynamic One-Euro cutoff tuned to stabilizationStrength so Low stays locked under the nib on curves
+        // 1. Dynamic One-Euro cutoff: 0% starts as smooth as old 100%, ramping to ultra-flowy steady-hand suppression at 100%
         let s = min(max(stabilizationStrength, 0.0), 1.0)
-        let adaptiveCutoff = max(2.8, xFilter.minCutoff * (1.42 - s * 0.42))
+        recentPositions.append((sample.position, sample.timestamp))
+        if recentPositions.count > 12 {
+            recentPositions.removeFirst(recentPositions.count - 12)
+        }
+        // Keep the very first 1-2 samples crisp for stroke onset accuracy, then ramp live stabilization deeper as the stroke flows
+        let warmupFactor = recentPositions.count <= 2 ? 0.35 : 1.0
+        let sEff = s * warmupFactor
+
+        let adaptiveCutoff = max(0.85, xFilter.minCutoff * (0.95 - sEff * 0.72))
         let savedMinCutoff = xFilter.minCutoff
+        let savedBeta = xFilter.beta
         xFilter.minCutoff = adaptiveCutoff
         yFilter.minCutoff = adaptiveCutoff
+        let adaptiveBeta = max(0.008, savedBeta * (0.92 - sEff * 0.60))
+        xFilter.beta = adaptiveBeta
+        yFilter.beta = adaptiveBeta
 
         let fx = xFilter.filter(sample.position.x, timestamp: sample.timestamp)
         let fy = yFilter.filter(sample.position.y, timestamp: sample.timestamp)
         xFilter.minCutoff = savedMinCutoff
         yFilter.minCutoff = savedMinCutoff
+        xFilter.beta = savedBeta
+        yFilter.beta = savedBeta
 
         let ff = fFilter.filter(sample.force, timestamp: sample.timestamp)
         let fa = min(max(aFilter.filter(sample.altitude, timestamp: sample.timestamp), 0.10), Double.pi * 0.5)
         let euroPoint = Vec2(fx, fy)
 
-        // 2. Crisp near-zero lag on Low -> gentle weighted damping at higher stabilization (curve smoothness handled cleanly by arc-length fairing)
-        recentPositions.append((euroPoint, sample.timestamp))
-        if recentPositions.count > 4 {
-            recentPositions.removeFirst(recentPositions.count - 4)
-        }
-        let blendWeight = 0.06 + s * 0.50
+        // Replace last stored raw sample with One-Euro filtered position for clean progressive window blending
+        recentPositions[recentPositions.count - 1].pos = euroPoint
+
+        // 2. Live temporal window expands smoothly from 14ms (0%) up to 50ms (100%) once past initial onset
+        let blendWeight = recentPositions.count <= 2 ? (0.16 + s * 0.12) : (0.24 + s * 0.54)
         let finalPos: Vec2
-        let windowSec = smoothWindowSeconds + s * 0.008
+        let windowSec = smoothWindowSeconds + 0.006 + s * 0.036
         let windowed = recentPositions.filter { (sample.timestamp - $0.timestamp) <= windowSec }
         if windowed.count >= 2 {
             var wSum = 0.0
             var acc = Vec2.zero
             for (idx, item) in windowed.enumerated() {
-                let w = Double(idx + 1)
+                let w = pow(Double(idx + 1), 1.35)
                 acc = acc + item.pos * w
                 wSum += w
             }

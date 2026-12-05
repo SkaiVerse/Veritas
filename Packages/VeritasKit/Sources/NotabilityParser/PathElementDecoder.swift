@@ -251,21 +251,28 @@ public enum PathElementDecoder {
             ))
         }
 
+        func breakSubpathIfNeeded() {
+            flushPendingDotIfEmpty()
+            if !activeGroup.isEmpty {
+                groups.append(activeGroup)
+                activeGroup.removeAll(keepingCapacity: true)
+            }
+        }
+
         for el in elements {
             let safeFracW = (el.widthFraction.isFinite && el.widthFraction > 0) ? min(el.widthFraction, 8.0) : lastFracW
             let safeForce = el.force.isFinite ? min(max(el.force, 0.01), 4.0) : lastForce
             let absP1 = transformPoint(el.p1, origin: origin, rotation: rotation, scale: scale)
-            guard isValidPoint(absP1) else { continue }
+            guard isValidPoint(absP1) else {
+                breakSubpathIfNeeded()
+                continue
+            }
             let w0 = max(0.2, strokeWidth * lastFracW)
             let w1 = max(0.2, strokeWidth * safeFracW)
 
             switch el.tag {
             case .moveTo, .moveToAttributed:
-                flushPendingDotIfEmpty()
-                if !activeGroup.isEmpty {
-                    groups.append(activeGroup)
-                    activeGroup.removeAll(keepingCapacity: true)
-                }
+                breakSubpathIfNeeded()
                 current = absP1
                 hasPendingDotMove = true
                 pendingDotWidth = w1
@@ -274,6 +281,11 @@ public enum PathElementDecoder {
                 pendingDotAz = el.azimuthRadians
 
             case .line, .lineAttributed:
+                if current.distance(to: absP1) > 1800.0 {
+                    breakSubpathIfNeeded()
+                    current = absP1
+                    continue
+                }
                 hasPendingDotMove = false
                 activeGroup.append(CubicInkSegment(
                     p0: current,
@@ -292,9 +304,15 @@ public enum PathElementDecoder {
                 current = absP1
 
             case .quad, .quadAttributed:
-                hasPendingDotMove = false
                 let absEnd = el.p2.map { transformPoint($0, origin: origin, rotation: rotation, scale: scale) } ?? absP1
-                guard isValidPoint(absEnd) else { continue }
+                guard isValidPoint(absEnd),
+                      current.distance(to: absEnd) <= 1800.0,
+                      current.distance(to: absP1) <= 1800.0 else {
+                    breakSubpathIfNeeded()
+                    if isValidPoint(absEnd) { current = absEnd }
+                    continue
+                }
+                hasPendingDotMove = false
                 let cp1 = current + (absP1 - current) * (2.0 / 3.0)
                 let cp2 = absEnd + (absP1 - absEnd) * (2.0 / 3.0)
                 activeGroup.append(CubicInkSegment(
@@ -314,10 +332,17 @@ public enum PathElementDecoder {
                 current = absEnd
 
             case .cubic, .cubicAttributed:
-                hasPendingDotMove = false
                 let absCP2 = el.p2.map { transformPoint($0, origin: origin, rotation: rotation, scale: scale) } ?? absP1
                 let absEnd = el.p3.map { transformPoint($0, origin: origin, rotation: rotation, scale: scale) } ?? absCP2
-                guard isValidPoint(absCP2), isValidPoint(absEnd) else { continue }
+                guard isValidPoint(absCP2), isValidPoint(absEnd),
+                      current.distance(to: absEnd) <= 1800.0,
+                      current.distance(to: absP1) <= 1800.0,
+                      absEnd.distance(to: absCP2) <= 1800.0 else {
+                    breakSubpathIfNeeded()
+                    if isValidPoint(absEnd) { current = absEnd }
+                    continue
+                }
+                hasPendingDotMove = false
                 activeGroup.append(CubicInkSegment(
                     p0: current,
                     cp1: absP1,

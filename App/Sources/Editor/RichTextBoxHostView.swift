@@ -87,13 +87,13 @@ public struct RichTextBoxHostView: UIViewRepresentable {
     }
 
     public func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
-        let maxCanvasScreenW = max(60, CGFloat(canvasWidth) * zoom)
+        let maxCanvasScreenW = max(40, CGFloat(canvasWidth) * zoom)
         let targetW = proposal.width.map { min($0, maxCanvasScreenW) } ?? maxCanvasScreenW
-        let fitted = uiView.sizeThatFits(CGSize(width: max(40, targetW), height: .greatestFiniteMagnitude))
+        let fitted = uiView.sizeThatFits(CGSize(width: max(36, targetW), height: .greatestFiniteMagnitude))
         if let fixedH = proposal.height, fixedH > 0, onMeasuredCanvasHeight == nil {
             return CGSize(width: targetW, height: fixedH)
         }
-        return CGSize(width: targetW, height: max(32, fitted.height))
+        return CGSize(width: targetW, height: max(24, fitted.height))
     }
 
     public func updateUIView(_ uiView: UITextView, context: Context) {
@@ -117,14 +117,18 @@ public struct RichTextBoxHostView: UIViewRepresentable {
     }
 
     private func resolvedUIFont() -> UIFont {
-        let sz = max(10, CGFloat(fontSize) * max(zoom, 0.25))
+        let sz = max(4.0, CGFloat(fontSize) * max(zoom, 0.1))
         var baseFont: UIFont
         if fontFamily == "Inter" || fontFamily == "System" {
             baseFont = UIFont.systemFont(ofSize: sz, weight: isBold ? .bold : .regular)
-        } else if let custom = UIFont(name: fontFamily, size: sz) {
-            baseFont = custom
+        } else if let direct = UIFont(name: fontFamily, size: sz) {
+            baseFont = direct
+        } else if let faceName = UIFont.fontNames(forFamilyName: fontFamily).first,
+                  let familyFont = UIFont(name: faceName, size: sz) {
+            baseFont = familyFont
         } else {
-            baseFont = UIFont.systemFont(ofSize: sz, weight: isBold ? .bold : .regular)
+            let desc = UIFontDescriptor(fontAttributes: [.family: fontFamily])
+            baseFont = UIFont(descriptor: desc, size: sz)
         }
         var traits: UIFontDescriptor.SymbolicTraits = []
         if isBold { traits.insert(.traitBold) }
@@ -141,12 +145,13 @@ public struct RichTextBoxHostView: UIViewRepresentable {
         tv.isEditable = isEditing
         tv.isSelectable = isEditing
         tv.isUserInteractionEnabled = isEditing
+        tv.textColor = UIColor(rgba: displayTextColor)
 
         if tv.text != text && tv.markedTextRange == nil && !tv.isFirstResponder {
             tv.text = text
         }
 
-        let styleSig = "\(fontFamily)|\(Int((fontSize * 10).rounded()))|\(Int((zoom * 100).rounded()))|\(isBold)|\(isItalic)|\(isUnderline)|\(textAlignmentRaw)|\(isRTL)|\(narrowMargins)|\(displayTextColor.r),\(displayTextColor.g),\(displayTextColor.b)"
+        let styleSig = "\(fontFamily)|\(Int((fontSize * 10).rounded()))|\(Int((zoom * 100).rounded()))|\(Int(canvasWidth.rounded()))|\(isBold)|\(isItalic)|\(isUnderline)|\(textAlignmentRaw)|\(isRTL)|\(narrowMargins)|\(displayTextColor.r),\(displayTextColor.g),\(displayTextColor.b)"
         guard forceApply || coordinator.lastStyleSignature != styleSig else { return }
         coordinator.lastStyleSignature = styleSig
 
@@ -207,12 +212,12 @@ public struct RichTextBoxHostView: UIViewRepresentable {
 
         public func textViewDidChange(_ textView: UITextView) {
             let latest = textView.text ?? ""
-            let targetWidth = max(60, CGFloat(parent.canvasWidth) * max(parent.zoom, 0.25))
+            let targetWidth = max(40, CGFloat(parent.canvasWidth) * max(parent.zoom, 0.1))
             let fitted = textView.sizeThatFits(CGSize(width: targetWidth, height: .greatestFiniteMagnitude))
-            let canvasH = max(36.0, Double(fitted.height / max(parent.zoom, 0.25)) + 8.0)
+            let canvasH = max(36.0, Double(fitted.height / max(parent.zoom, 0.1)) + 8.0)
 
             DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
+                guard let self, self.parent.isEditing else { return }
                 if self.parent.text != latest {
                     self.parent.text = latest
                 }

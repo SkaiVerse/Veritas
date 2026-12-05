@@ -12,7 +12,7 @@ public final class VisionOCRIndexer: @unchecked Sendable {
     private let ftsIndex: SQLiteFTS5Index?
     private let assetsRootDirectory: URL
     private let queue = DispatchQueue(label: "com.veritas.ocr.background", qos: .utility)
-    private var pendingDebounceWork: DispatchWorkItem?
+    private var pendingDebounceWorkByPage: [Int: DispatchWorkItem] = [:]
 
     public init() {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -28,12 +28,16 @@ public final class VisionOCRIndexer: @unchecked Sendable {
     }
 
     public func scheduleIncrementalIndex(document: VeritasDocument, pageIndex: Int, delay: TimeInterval = 1.4) {
-        pendingDebounceWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            self?.indexPageNow(document: document, pageIndex: pageIndex)
+        let adaptiveDelay = document.strokes.count > 1200 ? max(delay, 3.5) : delay
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.pendingDebounceWorkByPage[pageIndex]?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                self?.indexPageNow(document: document, pageIndex: pageIndex)
+            }
+            self.pendingDebounceWorkByPage[pageIndex] = work
+            self.queue.asyncAfter(deadline: .now() + adaptiveDelay, execute: work)
         }
-        pendingDebounceWork = work
-        queue.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     public func indexEntireDocument(_ document: VeritasDocument) {
@@ -99,28 +103,72 @@ public final class VisionOCRIndexer: @unchecked Sendable {
                 if !trimmedPDF.isEmpty {
                     let nsText = rawPDFText as NSString
                     var cursor = 0
+                    var validLineRects = 0
+                    var lineSnippets: [RecognizedPageSnippet] = []
                     while cursor < nsText.length {
                         let lineRange = nsText.lineRange(for: NSRange(location: cursor, length: 0))
                         let lineStr = nsText.substring(with: lineRange).trimmingCharacters(in: .whitespacesAndNewlines)
                         if !lineStr.isEmpty {
-                            var normRect = RectD(x: 0.05, y: 0.05, width: 0.90, height: 0.05)
                             if let selection = pdfPage.selection(for: lineRange) {
-                                let sb = selection.bounds(for: pdfPage)
-                                if !sb.isEmpty {
-                                    let tb = sb.applying(pageTx)
-                                    let nx = max(0.0, min(0.98, Double(tb.minX) / uprightW))
-                                    let nw = max(0.02, min(1.0 - nx, Double(tb.width) / uprightW))
-                                    let nh = max(0.015, min(1.0, Double(tb.height) / uprightH))
-                                    let nyBottom = Double(tb.minY) / uprightH
-                                    let nyTop = max(0.0, min(0.98, 1.0 - nyBottom - nh))
-                                    normRect = RectD(x: nx, y: nyTop, width: nw, height: nh)
+                                let subLines = selection.selectionsByLine()
+                                let pieces = subLines.isEmpty ? [selection] : subLines
+                                var didAddSubLine = false
+                                for sub in pieces {
+                                    let sb = sub.bounds(for: pdfPage)
+                                    let subText = (sub.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                                    if !sb.isEmpty, sb.width > 0.5, sb.height > 0.5 {
+                                        let tb = sb.applying(pageTx)
+                                        let nx = max(0.0, min(0.98, Double(tb.minX) / uprightW))
+                                        let nw = max(0.02, min(1.0 - nx, Double(tb.width) / uprightW))
+                                        let nh = max(0.015, min(1.0, Double(tb.height) / uprightH))
+                                        let nyBottom = Double(tb.minY) / uprightH
+                                        let nyTop = max(0.0, min(0.98, 1.0 - nyBottom - nh))
+                                        let rect = RectD(x: nx, y: nyTop, width: nw, height: nh)
+                                        lineSnippets.append(RecognizedPageSnippet(
+                                            text: subText.isEmpty ? lineStr : subText,
+                                            normalizedRect: rect,
+                                            sourceType: "pdf"
+                                        ))
+                                        validLineRects += 1
+                                        didAddSubLine = true
+                                    }
                                 }
+                                if !didAddSubLine {
+                                    lineSnippets.append(RecognizedPageSnippet(
+                                        text: lineStr,
+                                        normalizedRect: RectD(x: 0.05, y: 0.05, width: 0.90, height: 0.05),
+                                        sourceType: "pdf"
+                                    ))
+                                }
+                            } else {
+                                lineSnippets.append(RecognizedPageSnippet(
+                                    text: lineStr,
+                                    normalizedRect: RectD(x: 0.05, y: 0.05, width: 0.90, height: 0.05),
+                                    sourceType: "pdf"
+                                ))
                             }
-                            snippets.append(RecognizedPageSnippet(text: lineStr, normalizedRect: normRect, sourceType: "pdf"))
                         }
                         let nextCursor = NSMaxRange(lineRange)
                         if nextCursor <= cursor { break }
                         cursor = nextCursor
+                    }
+                    // For rotated PDFs where PDFKit selection bounds fail or invert, Vision OCR on rendered upright image recovers accurate boxes
+                    if pdfPage.rotation % 360 != 0 || validLineRects == 0,
+                       let scannedCG = renderPDFPageForOCR(pdfPage) {
+                        let ocrRects = performVisionOCR(
+                            on: scannedCG,
+                            languageCode: document.handwritingLanguage,
+                            sourceType: "pdf",
+                            drawRect: nil,
+                            pageSize: CGSize(width: page.width, height: page.height)
+                        )
+                        if !ocrRects.isEmpty {
+                            snippets.append(contentsOf: ocrRects)
+                        } else {
+                            snippets.append(contentsOf: lineSnippets)
+                        }
+                    } else {
+                        snippets.append(contentsOf: lineSnippets)
                     }
                 } else if let scannedCG = renderPDFPageForOCR(pdfPage) {
                     let pdfOCR = performVisionOCR(
@@ -260,7 +308,10 @@ public final class VisionOCRIndexer: @unchecked Sendable {
             cg.setStrokeColor(UIColor.black.cgColor)
             cg.setFillColor(UIColor.black.cgColor)
 
-            for stroke in strokes where stroke.tool != .highlighter {
+            let denseStride = strokes.count > 1500 ? 2 : 1
+            for strokeIdx in stride(from: 0, to: strokes.count, by: denseStride) {
+                let stroke = strokes[strokeIdx]
+                guard stroke.tool != .highlighter else { continue }
                 for seg in stroke.segments {
                     let w = CGFloat(max(2.4, (seg.width0 + seg.width1) * 0.65))
                     if seg.p0.distance(to: seg.p1) < 1.2 {

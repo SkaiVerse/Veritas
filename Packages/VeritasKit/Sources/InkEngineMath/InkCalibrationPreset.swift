@@ -39,7 +39,7 @@ public struct InkCalibrationPreset: Codable, Hashable, Sendable {
         oneEuroMinCutoff: Double = 5.2,
         oneEuroBeta: Double = 0.032,
         oneEuroDerivativeCutoff: Double = 1.4,
-        stabilizationStrength: Double = 0.12,
+        stabilizationStrength: Double = 0.25,
         taperStartLength: Double = 1.8,
         taperEndLength: Double = 4.2,
         enablePredictedTouches: Bool = true,

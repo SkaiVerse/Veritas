@@ -202,7 +202,15 @@ public final class AudioSyncManager: NSObject, ObservableObject, AVAudioRecorder
         }
 
         let normalized = localeIdentifier.replacingOccurrences(of: "_", with: "-")
-        var candidates = [normalized, "en-US", Locale.current.identifier.replacingOccurrences(of: "_", with: "-")]
+        var candidates: [String]
+        if normalized.lowercased() == "hi-latn" || normalized.lowercased() == "hinglish" {
+            // Hinglish mixes conversational Hindi and English; English (India) handles Hinglish best on Apple Speech, with Hindi fallback
+            candidates = ["en-IN", "hi-IN", "en-US", Locale.current.identifier.replacingOccurrences(of: "_", with: "-")]
+        } else if normalized.lowercased().hasPrefix("hi") {
+            candidates = ["hi-IN", "en-IN", "en-US"]
+        } else {
+            candidates = [normalized, "en-IN", "en-US", Locale.current.identifier.replacingOccurrences(of: "_", with: "-")]
+        }
         var uniqueCandidates: [String] = []
         for c in candidates where !c.isEmpty && !uniqueCandidates.contains(c) {
             uniqueCandidates.append(c)
@@ -211,7 +219,7 @@ public final class AudioSyncManager: NSObject, ObservableObject, AVAudioRecorder
 
         var chosenRecognizer: SFSpeechRecognizer?
         for locID in candidates {
-            if let r = SFSpeechRecognizer(locale: Locale(identifier: locID)), r.supportsOnDeviceRecognition {
+            if let r = SFSpeechRecognizer(locale: Locale(identifier: locID)), r.supportsOnDeviceRecognition, r.isAvailable {
                 chosenRecognizer = r
                 break
             }
@@ -219,6 +227,14 @@ public final class AudioSyncManager: NSObject, ObservableObject, AVAudioRecorder
         if chosenRecognizer == nil {
             for locID in candidates {
                 if let r = SFSpeechRecognizer(locale: Locale(identifier: locID)), r.isAvailable {
+                    chosenRecognizer = r
+                    break
+                }
+            }
+        }
+        if chosenRecognizer == nil {
+            for locID in candidates {
+                if let r = SFSpeechRecognizer(locale: Locale(identifier: locID)) {
                     chosenRecognizer = r
                     break
                 }
@@ -234,49 +250,37 @@ public final class AudioSyncManager: NSObject, ObservableObject, AVAudioRecorder
         isTranscribing = true
         defer { isTranscribing = false }
 
-        AppLogManager.shared.log(.info, category: "AUDIO", "Transcribing \(url.lastPathComponent) via \(recognizer.locale.identifier) (onDevice=\(recognizer.supportsOnDeviceRecognition))")
+        let asset = AVURLAsset(url: url)
+        let durationSeconds = (try? await asset.load(.duration).seconds) ?? ((try? AVAudioPlayer(contentsOf: url))?.duration ?? 0)
+        AppLogManager.shared.log(.info, category: "AUDIO", "Transcribing \(url.lastPathComponent) (\(Int(durationSeconds))s) via \(recognizer.locale.identifier) (onDeviceSupported=\(recognizer.supportsOnDeviceRecognition))")
 
-        let chunkDurationSeconds: Double = 40.0
+        let chunkDurationSeconds: Double = 42.0
         var allSegments: [AudioTranscriptSegment] = []
         var lastChunkError: String? = nil
 
-        if let audioFile = try? AVAudioFile(forReading: url) {
-            let sampleRate = audioFile.processingFormat.sampleRate
-            let totalFrames = audioFile.length
-            let totalDuration = sampleRate > 0 ? Double(totalFrames) / sampleRate : 0
+        if durationSeconds > chunkDurationSeconds + 3.0 {
+            var startSec = 0.0
+            var chunkIndex = 0
+            while startSec < durationSeconds - 0.3 {
+                let sliceDur = min(chunkDurationSeconds, durationSeconds - startSec)
+                let chunkURL = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("veritas_chunk_\(UUID().uuidString)_\(chunkIndex).m4a")
+                defer { try? FileManager.default.removeItem(at: chunkURL) }
 
-            if totalDuration > chunkDurationSeconds + 2.0 && sampleRate > 0 {
-                let framesPerChunk = AVAudioFrameCount(chunkDurationSeconds * sampleRate)
-                var currentFrame: AVAudioFramePosition = 0
-                var chunkIndex = 0
-                while currentFrame < totalFrames {
-                    let remaining = totalFrames - currentFrame
-                    let toRead = AVAudioFrameCount(min(AVAudioFramePosition(framesPerChunk), remaining))
-                    guard toRead > 0,
-                          let buf = AVAudioPCMBuffer(pcmFormat: audioFile.processingFormat, frameCapacity: toRead) else {
-                        break
-                    }
-                    audioFile.framePosition = currentFrame
-                    try? audioFile.read(into: buf, frameCount: toRead)
-                    let chunkURL = FileManager.default.temporaryDirectory
-                        .appendingPathComponent("veritas_chunk_\(UUID().uuidString)_\(chunkIndex).caf")
-                    defer { try? FileManager.default.removeItem(at: chunkURL) }
-                    if let outFile = try? AVAudioFile(forWriting: chunkURL, settings: audioFile.processingFormat.settings) {
-                        try? outFile.write(from: buf)
-                    }
-                    let offsetSec = Double(currentFrame) / sampleRate
-                    let chunkOutcome = await recognizeSingleAudioFile(recognizer: recognizer, fileURL: chunkURL, timeOffsetSeconds: offsetSec)
-                    allSegments.append(contentsOf: chunkOutcome.segments)
-                    if let err = chunkOutcome.errorMessage, chunkOutcome.segments.isEmpty {
-                        lastChunkError = err
-                    }
-                    currentFrame += AVAudioFramePosition(toRead)
-                    chunkIndex += 1
+                let exported = await exportAudioClip(asset: asset, startSeconds: startSec, durationSeconds: sliceDur, destinationURL: chunkURL)
+                let targetURL = exported ? chunkURL : url
+                let chunkOffset = exported ? startSec : 0.0
+                let chunkOutcome = await recognizeSingleAudioFile(recognizer: recognizer, fileURL: targetURL, timeOffsetSeconds: chunkOffset)
+                allSegments.append(contentsOf: chunkOutcome.segments)
+                if let err = chunkOutcome.errorMessage, chunkOutcome.segments.isEmpty {
+                    lastChunkError = err
                 }
-            } else {
-                let single = await recognizeSingleAudioFile(recognizer: recognizer, fileURL: url, timeOffsetSeconds: 0)
-                allSegments = single.segments
-                lastChunkError = single.errorMessage
+                if !exported {
+                    // Fallback whole file already attempted
+                    break
+                }
+                startSec += chunkDurationSeconds
+                chunkIndex += 1
             }
         } else {
             let single = await recognizeSingleAudioFile(recognizer: recognizer, fileURL: url, timeOffsetSeconds: 0)
@@ -289,9 +293,23 @@ public final class AudioSyncManager: NSObject, ObservableObject, AVAudioRecorder
             lastError = msg
             AppLogManager.shared.log(.warning, category: "AUDIO", msg)
         } else {
-            AppLogManager.shared.log(.info, category: "AUDIO", "Transcribed \(allSegments.count) segments across full audio")
+            lastError = nil
+            AppLogManager.shared.log(.info, category: "AUDIO", "Transcribed \(allSegments.count) segments across \(Int(durationSeconds))s audio")
         }
         return allSegments
+    }
+
+    private func exportAudioClip(asset: AVURLAsset, startSeconds: Double, durationSeconds: Double, destinationURL: URL) async -> Bool {
+        guard let exporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) else {
+            return false
+        }
+        exporter.outputURL = destinationURL
+        exporter.outputFileType = .m4a
+        let start = CMTime(seconds: startSeconds, preferredTimescale: 600)
+        let dur = CMTime(seconds: durationSeconds, preferredTimescale: 600)
+        exporter.timeRange = CMTimeRange(start: start, duration: dur)
+        await exporter.export()
+        return exporter.status == .completed && FileManager.default.fileExists(atPath: destinationURL.path)
     }
 
     private func recognizeSingleAudioFile(
@@ -299,30 +317,72 @@ public final class AudioSyncManager: NSObject, ObservableObject, AVAudioRecorder
         fileURL: URL,
         timeOffsetSeconds: Double
     ) async -> (segments: [AudioTranscriptSegment], errorMessage: String?) {
+        if recognizer.supportsOnDeviceRecognition {
+            let offlineResult = await runRecognitionPass(
+                recognizer: recognizer,
+                fileURL: fileURL,
+                timeOffsetSeconds: timeOffsetSeconds,
+                requireOnDevice: true
+            )
+            if !offlineResult.segments.isEmpty {
+                return offlineResult
+            }
+        }
+        return await runRecognitionPass(
+            recognizer: recognizer,
+            fileURL: fileURL,
+            timeOffsetSeconds: timeOffsetSeconds,
+            requireOnDevice: false
+        )
+    }
+
+    private func runRecognitionPass(
+        recognizer: SFSpeechRecognizer,
+        fileURL: URL,
+        timeOffsetSeconds: Double,
+        requireOnDevice: Bool
+    ) async -> (segments: [AudioTranscriptSegment], errorMessage: String?) {
         let req = SFSpeechURLRecognitionRequest(url: fileURL)
-        req.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition
-        req.shouldReportPartialResults = false
+        req.requiresOnDeviceRecognition = requireOnDevice
+        req.shouldReportPartialResults = true
+        req.taskHint = .dictation
 
         return await withCheckedContinuation { continuation in
             var didResume = false
-            recognizer.recognitionTask(with: req) { result, error in
-                if didResume { return }
-                if let error {
-                    didResume = true
-                    continuation.resume(returning: ([], "Transcription failed: \(error.localizedDescription)"))
-                    return
+            var latestSegments: [AudioTranscriptSegment] = []
+            var task: SFSpeechRecognitionTask?
+
+            let finishOnce: ([AudioTranscriptSegment], String?) -> Void = { segs, err in
+                guard !didResume else { return }
+                didResume = true
+                continuation.resume(returning: (segs, err))
+            }
+
+            DispatchQueue.main.asyncAfter(deadline: .now() + 45.0) {
+                if !didResume {
+                    task?.cancel()
+                    finishOnce(latestSegments, latestSegments.isEmpty ? "Transcription timed out on audio chunk." : nil)
                 }
-                if let result, result.isFinal {
-                    didResume = true
-                    let segs = result.bestTranscription.segments.map { seg in
+            }
+
+            task = recognizer.recognitionTask(with: req) { result, error in
+                if didResume { return }
+                if let result {
+                    latestSegments = result.bestTranscription.segments.map { seg in
                         AudioTranscriptSegment(
                             startSeconds: timeOffsetSeconds + seg.timestamp,
                             endSeconds: timeOffsetSeconds + seg.timestamp + seg.duration,
                             text: seg.substring
                         )
                     }
-                    let msg = segs.isEmpty ? "No speech detected in segment." : nil
-                    continuation.resume(returning: (segs, msg))
+                    if result.isFinal {
+                        let msg = latestSegments.isEmpty ? "No speech detected in segment." : nil
+                        finishOnce(latestSegments, msg)
+                        return
+                    }
+                }
+                if let error {
+                    finishOnce(latestSegments, latestSegments.isEmpty ? "Transcription failed: \(error.localizedDescription)" : nil)
                 }
             }
         }

@@ -407,7 +407,7 @@ public enum PDFAndExportManager {
         }
         if let fill = shape.fillColor, shape.kind != .connector && shape.kind != .arrow {
             cg.addPath(path)
-            cg.setFillColor(UIColor(rgba: fill).withAlphaComponent(0.36).cgColor)
+            cg.setFillColor(UIColor(rgba: fill).cgColor)
             cg.fillPath()
         }
         if shape.strokeWidth > 0 {
