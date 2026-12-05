@@ -160,6 +160,11 @@ public struct NoteEditorView: View {
     @State private var toastMessage: String?
     @State private var toolbarDockDropTarget: ToolbarDockEdge? = nil
 
+    // Apple Pencil Pro Squeeze Arch Menu
+    @State private var showSqueezeArchMenu = false
+    @State private var squeezeArchAnchorPoint: CGPoint = .zero
+    @State private var lastPencilSqueezeAt: Date = .distantPast
+
     @Environment(\.colorScheme) private var systemColorScheme
 
     public init(
@@ -612,6 +617,43 @@ public struct NoteEditorView: View {
                 // 7. Dockable 4-Edge Toolbar, Top Controls, Zoom Pill, Search, Text Bar & Drawers
                 editorChromeLayer(containerSize: geo.size)
 
+                // 7b. Apple Pencil Pro Squeeze Arch Menu anchored near hover pose
+                if showSqueezeArchMenu {
+                    PencilSqueezeArchMenu(
+                        activeTool: $activeTool,
+                        styleState: $styleState,
+                        eraserMode: $eraserMode,
+                        eraserRadius: $eraserRadius,
+                        palette: palette,
+                        contentMatchesTheme: settings.contentMatchesTheme,
+                        anchorPoint: squeezeArchAnchorPoint,
+                        containerSize: geo.size,
+                        canUndo: !undoStack.isEmpty,
+                        onUndo: { performUndo() },
+                        onColorPickCustom: { swiftUIColor in
+                            let uiColor = UIColor(swiftUIColor)
+                            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
+                            uiColor.getRed(&r, green: &g, blue: &b, alpha: &a)
+                            let picked = ColorRGBA(r: Double(r), g: Double(g), b: Double(b), a: Double(a))
+                            switch activeTool {
+                            case .pencil: styleState.pencilColor = picked
+                            case .highlighter: styleState.highlighterColor = ColorRGBA(r: Double(r), g: Double(g), b: Double(b), a: 0.42)
+                            default: styleState.penColor = picked
+                            }
+                        },
+                        onSqueezeToggle: {
+                            togglePencilSqueezeArchMenu(at: nil)
+                        },
+                        onDismiss: {
+                            withAnimation(.spring(response: 0.20, dampingFraction: 0.86)) {
+                                showSqueezeArchMenu = false
+                            }
+                        }
+                    )
+                    .zIndex(46)
+                    .transition(.scale(scale: 0.90).combined(with: .opacity))
+                }
+
                 // 8. Live Ink Calibration HUD overlay for Split View tuning
                 if showCalibrationHUD {
                     InkCalibrationHUD(preset: $calibrationPreset, isPresented: $showCalibrationHUD)
@@ -722,6 +764,27 @@ public struct NoteEditorView: View {
                 pendingPasteCanvasPoint = nil
                 handleHoldShapeSnap(rawStroke: rawStroke)
             },
+            onCommitHoldSnappedLine: { start, end, color, width, dashPattern, pageIdx in
+                commitHoldSnappedLine(
+                    start: start,
+                    end: end,
+                    color: color,
+                    width: width,
+                    dashPattern: dashPattern,
+                    pageIndex: pageIdx
+                )
+            },
+            onStartDrawingInteraction: {
+                pendingPasteCanvasPoint = nil
+                selectedShapeID = nil
+                editingShapeLabelID = nil
+                liveShapeTransform = nil
+                liveArrowTransform = nil
+                arrowDragStart = nil
+                if showSqueezeArchMenu {
+                    showSqueezeArchMenu = false
+                }
+            },
             onCreateInteractiveShape: { kind, rect, lineStart, lineEnd in
                 pendingPasteCanvasPoint = nil
                 pushUndoSnapshot()
@@ -742,6 +805,11 @@ public struct NoteEditorView: View {
                 document.shapes.append(shape)
                 appendPageIfTouchedLastPage(pageIndex: pIdx)
                 document.modifiedAt = Date()
+                selectedTextBoxID = nil
+                selectedImageID = nil
+                selectedStickerID = nil
+                selectedMediaEmbedID = nil
+                clearLassoSelection()
                 selectedShapeID = shape.id
                 AppLogManager.shared.log(.info, category: "SHAPE", "Created interactive shape \(kind.rawValue) on page \(shape.pageIndex + 1)")
                 onSaveDocument(document)
@@ -856,6 +924,9 @@ public struct NoteEditorView: View {
             onTwoFingerUndo: { performUndo() },
             onThreeFingerRedo: { performRedo() },
             onPencilDoubleTap: { togglePencilEraser() },
+            onPencilSqueezePalette: { viewPt in
+                togglePencilSqueezeArchMenu(at: viewPt)
+            },
             onMultiNoteSwitcher: {
                 withAnimation(.spring(response: 0.28)) { showNoteSwitcher = true }
             },
@@ -5279,9 +5350,12 @@ public struct NoteEditorView: View {
             }
             if let shape {
                 document.shapes.append(shape)
-                if shape.kind == .arrow {
-                    selectedShapeID = shape.id
-                }
+                selectedTextBoxID = nil
+                selectedImageID = nil
+                selectedStickerID = nil
+                selectedMediaEmbedID = nil
+                clearLassoSelection()
+                selectedShapeID = shape.id
             }
             appendPageIfTouchedLastPage(pageIndex: rawStroke.pageIndex)
             document.modifiedAt = Date()
@@ -5293,6 +5367,59 @@ public struct NoteEditorView: View {
             appendPageIfTouchedLastPage(pageIndex: rawStroke.pageIndex)
             spatialIndex.insert(rawStroke)
             onSaveDocument(document)
+        }
+    }
+
+    private func commitHoldSnappedLine(
+        start: Vec2,
+        end: Vec2,
+        color: ColorRGBA,
+        width: Double,
+        dashPattern: InkDashPattern,
+        pageIndex: Int
+    ) {
+        pendingPasteCanvasPoint = nil
+        pushUndoSnapshot()
+        hideNewNoteQuickBar = true
+        let rect = arrowBoundingRect(start: start, end: end, control: nil)
+        let shape = ShapeObject(
+            kind: .connector,
+            rect: rect,
+            strokeColor: color,
+            fillColor: nil,
+            strokeWidth: width,
+            dashPattern: dashPattern,
+            pageIndex: pageIndex,
+            lineStart: start,
+            lineEnd: end
+        )
+        document.shapes.append(shape)
+        selectedTextBoxID = nil
+        selectedImageID = nil
+        selectedStickerID = nil
+        selectedMediaEmbedID = nil
+        clearLassoSelection()
+        selectedShapeID = shape.id
+        appendPageIfTouchedLastPage(pageIndex: pageIndex)
+        document.modifiedAt = Date()
+        onSaveDocument(document)
+        showToast("Snapped Line")
+    }
+
+    private func togglePencilSqueezeArchMenu(at viewPoint: CGPoint?) {
+        let now = Date()
+        guard now.timeIntervalSince(lastPencilSqueezeAt) > 0.18 else { return }
+        lastPencilSqueezeAt = now
+        pendingPasteCanvasPoint = nil
+        if showSqueezeArchMenu {
+            withAnimation(.spring(response: 0.22, dampingFraction: 0.86)) {
+                showSqueezeArchMenu = false
+            }
+        } else {
+            squeezeArchAnchorPoint = viewPoint ?? CGPoint(x: containerSize.width * 0.5, y: containerSize.height * 0.45)
+            withAnimation(.spring(response: 0.22, dampingFraction: 0.80)) {
+                showSqueezeArchMenu = true
+            }
         }
     }
 
@@ -5868,7 +5995,7 @@ public struct NoteEditorView: View {
     }
 
     private func isPageBackgroundDark(atPageIndex pageIndex: Int) -> Bool {
-        let isPDFPage = document.pages.indices.contains(pageIndex) && document.pages[pageIndex].pdfRelativePath != nil
+        let isPDFPage = document.pages.indices.contains(pageIndex) && document.pages[pageIndex].pdfAssetFilename != nil
         if isPDFPage { return false }
         let bg = palette.isDark ? palette.defaultPaperBackground : document.paperColor.lightColor
         let lum = 0.2126 * bg.r + 0.7152 * bg.g + 0.0722 * bg.b
@@ -5876,7 +6003,7 @@ public struct NoteEditorView: View {
     }
 
     private func displayTextColor(for box: NoteTextBox) -> ColorRGBA {
-        let isPDFPage = document.pages.indices.contains(box.pageIndex) && document.pages[box.pageIndex].pdfRelativePath != nil
+        let isPDFPage = document.pages.indices.contains(box.pageIndex) && document.pages[box.pageIndex].pdfAssetFilename != nil
         if isPDFPage {
             // PDF paper is always bright white even in Dark Mode
             return box.color
@@ -5976,6 +6103,8 @@ private struct InkCanvasViewRepresentable: UIViewRepresentable {
     let onViewportChange: (CanvasViewportTransform) -> Void
     let onCommitStroke: (InkStroke) -> Void
     let onHoldShapeSnap: (InkStroke) -> Void
+    let onCommitHoldSnappedLine: (Vec2, Vec2, ColorRGBA, Double, InkDashPattern, Int) -> Void
+    let onStartDrawingInteraction: () -> Void
     let onCreateInteractiveShape: (GeometricShapeKind, RectD, Vec2?, Vec2?) -> Void
     let onBeginEraseGesture: () -> Void
     let onEraseWhole: ([UUID]) -> Void
@@ -5994,6 +6123,7 @@ private struct InkCanvasViewRepresentable: UIViewRepresentable {
     let onTwoFingerUndo: () -> Void
     let onThreeFingerRedo: () -> Void
     let onPencilDoubleTap: () -> Void
+    let onPencilSqueezePalette: (CGPoint?) -> Void
     let onMultiNoteSwitcher: () -> Void
     let viewportExternal: CanvasViewportTransform
 
@@ -6116,6 +6246,21 @@ private struct InkCanvasViewRepresentable: UIViewRepresentable {
             parent.onHoldShapeSnap(stroke)
         }
 
+        func canvasDidCommitHoldSnappedLine(
+            start: Vec2,
+            end: Vec2,
+            color: ColorRGBA,
+            width: Double,
+            dashPattern: InkDashPattern,
+            pageIndex: Int
+        ) {
+            parent.onCommitHoldSnappedLine(start, end, color, width, dashPattern, pageIndex)
+        }
+
+        func canvasDidStartDrawingInteraction() {
+            parent.onStartDrawingInteraction()
+        }
+
         func canvasDidCreateInteractiveShape(kind: GeometricShapeKind, rect: RectD, lineStart: Vec2?, lineEnd: Vec2?) {
             parent.onCreateInteractiveShape(kind, rect, lineStart, lineEnd)
         }
@@ -6186,6 +6331,10 @@ private struct InkCanvasViewRepresentable: UIViewRepresentable {
 
         func canvasDidRequestPencilDoubleTapToggle() {
             parent.onPencilDoubleTap()
+        }
+
+        func canvasDidRequestPencilSqueezePalette(at viewPoint: CGPoint?) {
+            parent.onPencilSqueezePalette(viewPoint)
         }
 
         func canvasDidRequestMultiNoteSwitcher() {
@@ -6377,6 +6526,22 @@ private struct SecondarySplitPaneView: View {
                     document.modifiedAt = Date()
                     spatialIndex.insert(stroke)
                 },
+                onCommitHoldSnappedLine: { start, end, color, width, dashPattern, pIdx in
+                    let shape = ShapeObject(
+                        kind: .connector,
+                        rect: RectD.bounding(points: [start, end]),
+                        strokeColor: color,
+                        fillColor: nil,
+                        strokeWidth: width,
+                        dashPattern: dashPattern,
+                        pageIndex: pIdx,
+                        lineStart: start,
+                        lineEnd: end
+                    )
+                    document.shapes.append(shape)
+                    document.modifiedAt = Date()
+                },
+                onStartDrawingInteraction: {},
                 onCreateInteractiveShape: { kind, rect, ls, le in
                     document.shapes.append(ShapeObject(kind: kind, rect: rect, strokeColor: palette.defaultInkColor, lineStart: ls, lineEnd: le))
                     document.modifiedAt = Date()
@@ -6414,6 +6579,7 @@ private struct SecondarySplitPaneView: View {
                 onTwoFingerUndo: {},
                 onThreeFingerRedo: {},
                 onPencilDoubleTap: {},
+                onPencilSqueezePalette: { _ in },
                 onMultiNoteSwitcher: {},
                 viewportExternal: viewport
             )

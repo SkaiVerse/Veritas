@@ -28,6 +28,8 @@ public enum EraserMode: String, CaseIterable {
 public protocol InkCanvasInteractionDelegate: AnyObject {
     func canvasDidCommitStroke(_ stroke: InkStroke)
     func canvasDidRequestHoldShapeSnap(for stroke: InkStroke)
+    func canvasDidCommitHoldSnappedLine(start: Vec2, end: Vec2, color: ColorRGBA, width: Double, dashPattern: InkDashPattern, pageIndex: Int)
+    func canvasDidStartDrawingInteraction()
     func canvasDidCreateInteractiveShape(kind: GeometricShapeKind, rect: RectD, lineStart: Vec2?, lineEnd: Vec2?)
     func canvasDidEraseWholeStrokes(_ ids: [UUID])
     func canvasDidPartialErase(removed: [UUID], replacements: [InkStroke])
@@ -46,6 +48,7 @@ public protocol InkCanvasInteractionDelegate: AnyObject {
     func canvasDidRequestTwoFingerUndo()
     func canvasDidRequestThreeFingerRedo()
     func canvasDidRequestPencilDoubleTapToggle()
+    func canvasDidRequestPencilSqueezePalette(at viewPoint: CGPoint?)
     func canvasDidRequestMultiNoteSwitcher()
     func canvasDidUpdateViewport(_ viewport: CanvasViewportTransform)
 }
@@ -109,6 +112,20 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
     private var holdSnapWorkItem: DispatchWorkItem?
     private var holdFillWorkItem: DispatchWorkItem?
     private var lastHoldMotionAnchor: Vec2?
+
+    private struct ActiveHoldSnappedLine {
+        var start: Vec2
+        var end: Vec2
+        let color: ColorRGBA
+        let baseWidth: Double
+        let dashPattern: InkDashPattern
+        let pageIndex: Int
+        let sheetBounds: RectD?
+        let toolKind: InkToolKind
+    }
+
+    private var activeHoldLine: ActiveHoldSnappedLine?
+    private var lastHoverLocation: CGPoint?
 
     // Hover, Lasso, Shape, Tape & Pointer Overlays
     private var isPencilHovering = false
@@ -304,6 +321,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
             if activePencilTouch == nil, let firstPencil = pencilTouches.first {
                 activePencilTouch = firstPencil
                 hoverPreviewLayer.isHidden = true
+                interactionDelegate?.canvasDidStartDrawingInteraction()
                 beginDrawingTouch(firstPencil, event: event)
             }
             return
@@ -331,6 +349,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
                 scheduleTapHoldFill(at: pt)
             }
             activeFingerDrawTouch = firstDirect
+            interactionDelegate?.canvasDidStartDrawingInteraction()
             beginDrawingTouch(firstDirect, event: event)
         }
     }
@@ -539,6 +558,14 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
         let predictedRaw = event?.predictedTouches(for: touch) ?? []
         var predictedSamples = makeSamples(from: predictedRaw, viewport: renderer.viewport, isPredicted: true)
 
+        if var holdLine = activeHoldLine, let last = samples.last {
+            let clamped = holdLine.sheetBounds.map { clampPoint(last.position, to: $0) } ?? last.position
+            holdLine.end = clamped
+            activeHoldLine = holdLine
+            updateHoldLinePreviewOverlay()
+            return
+        }
+
         switch activeTool {
         case .pen, .fountain, .pencil, .calligraphy, .highlighter:
             guard let builder = liveBuilder else { return }
@@ -636,6 +663,29 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
         let coalesced = event?.coalescedTouches(for: touch) ?? [touch]
         var samples = makeSamples(from: coalesced, viewport: renderer.viewport, isPredicted: false)
         let sheetBounds = activeDrawingPageBounds
+
+        if let holdLine = activeHoldLine {
+            let rawEnd = samples.last?.position ?? holdLine.end
+            let finalEnd = holdLine.sheetBounds.map { clampPoint(rawEnd, to: $0) } ?? rawEnd
+            activeHoldLine = nil
+            activeDrawingPageBounds = nil
+            liveBuilder = nil
+            snappedRulerEdge = nil
+            lastHoldMotionAnchor = nil
+            renderer.activeStrokeSnapshot = nil
+            shapePreviewLayer.path = nil
+            shapePreviewLayer.lineDashPattern = nil
+            interactionDelegate?.canvasDidCommitHoldSnappedLine(
+                start: holdLine.start,
+                end: finalEnd,
+                color: holdLine.color,
+                width: holdLine.baseWidth,
+                dashPattern: holdLine.dashPattern,
+                pageIndex: holdLine.pageIndex
+            )
+            return
+        }
+
         activeDrawingPageBounds = nil
 
         switch activeTool {
@@ -798,6 +848,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
 
     private func cancelActiveDrawing() {
         liveBuilder = nil
+        activeHoldLine = nil
         activeDrawingPageBounds = nil
         snappedRulerEdge = nil
         lastHoldMotionAnchor = nil
@@ -810,6 +861,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
         shapeStartPoint = nil
         shapeCurrentPoint = nil
         shapePreviewLayer.path = nil
+        shapePreviewLayer.lineDashPattern = nil
         tapePoints.removeAll()
         tapePreviewLayer.path = nil
         lastErasePoint = nil
@@ -879,21 +931,39 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
 
     private func scheduleHoldToSnap() {
         holdSnapWorkItem?.cancel()
-        guard snappedRulerEdge == nil, activeTool != .shapes, let builder = liveBuilder else { return }
+        guard snappedRulerEdge == nil, activeHoldLine == nil, activeTool != .shapes, let builder = liveBuilder else { return }
         let item = DispatchWorkItem { [weak self] in
             guard let self, let activeBuilder = self.liveBuilder, activeBuilder === builder else { return }
             let previewStroke = activeBuilder.finalizeStroke()
             let totalArc = previewStroke.segments.reduce(0.0) { $0 + $1.p0.distance(to: $1.p1) }
             guard totalArc >= 30.0 else { return }
-            if HoldToSnapRecognizer.recognize(stroke: previewStroke) != nil {
+            if let recognized = HoldToSnapRecognizer.recognize(stroke: previewStroke) {
                 self.liveBuilder = nil
-                self.activeDrawingPageBounds = nil
                 self.renderer?.activeStrokeSnapshot = nil
-                self.interactionDelegate?.canvasDidRequestHoldShapeSnap(for: previewStroke)
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                if case .line(let start, let end) = recognized {
+                    // Keep straight line interactive while Apple Pencil remains down so direction & length drag live
+                    let latest = self.lastHoldMotionAnchor ?? end
+                    let clampedEnd = self.activeDrawingPageBounds.map { self.clampPoint(latest, to: $0) } ?? latest
+                    self.activeHoldLine = ActiveHoldSnappedLine(
+                        start: start,
+                        end: clampedEnd,
+                        color: self.activeColor,
+                        baseWidth: self.activeBaseWidth,
+                        dashPattern: self.activeDashPattern,
+                        pageIndex: previewStroke.pageIndex,
+                        sheetBounds: self.activeDrawingPageBounds,
+                        toolKind: self.currentInkToolKind()
+                    )
+                    self.updateHoldLinePreviewOverlay()
+                } else {
+                    self.activeDrawingPageBounds = nil
+                    self.interactionDelegate?.canvasDidRequestHoldShapeSnap(for: previewStroke)
+                }
             }
         }
         holdSnapWorkItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.72, execute: item)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.56, execute: item)
     }
 
     private func scheduleTapHoldFill(at point: Vec2) {
@@ -1093,6 +1163,36 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
         shapePreviewLayer.path = path.cgPath
     }
 
+    private func updateHoldLinePreviewOverlay() {
+        guard let renderer, let line = activeHoldLine else {
+            shapePreviewLayer.path = nil
+            shapePreviewLayer.lineDashPattern = nil
+            return
+        }
+        let pStart = renderer.viewport.canvasToView(line.start)
+        let pEnd = renderer.viewport.canvasToView(line.end)
+        let path = UIBezierPath()
+        path.move(to: pStart)
+        path.addLine(to: pEnd)
+
+        let displayStroke = (renderer.isDarkPaper && settings.contentMatchesTheme && line.toolKind != .highlighter)
+            ? line.color.invertedForDarkPaper()
+            : line.color
+        shapePreviewLayer.strokeColor = UIColor(rgba: displayStroke).cgColor
+        shapePreviewLayer.fillColor = UIColor.clear.cgColor
+        let lw = CGFloat(line.baseWidth) * renderer.viewport.zoom
+        shapePreviewLayer.lineWidth = lw
+        shapePreviewLayer.lineCap = .round
+        if line.dashPattern == .dashed {
+            shapePreviewLayer.lineDashPattern = [NSNumber(value: Float(max(lw * 2.6, 5.2))), NSNumber(value: Float(max(lw * 2.2, 5.0)))]
+        } else if line.dashPattern == .dotted {
+            shapePreviewLayer.lineDashPattern = [NSNumber(value: 0.1), NSNumber(value: Float(max(lw * 2.6, 5.5)))]
+        } else {
+            shapePreviewLayer.lineDashPattern = nil
+        }
+        shapePreviewLayer.path = path.cgPath
+    }
+
     private func updateTapePreviewOverlay() {
         guard let renderer, tapePoints.count >= 2 else {
             tapePreviewLayer.path = nil
@@ -1150,6 +1250,13 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
     }
 
     @objc private func handleHover(_ gesture: UIHoverGestureRecognizer) {
+        switch gesture.state {
+        case .began, .changed:
+            lastHoverLocation = gesture.location(in: self)
+        default:
+            lastHoverLocation = nil
+        }
+
         guard settings.applePencilHoverEnabled, let renderer else {
             isPencilHovering = false
             hoverPreviewLayer.isHidden = true
@@ -1322,5 +1429,16 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
     public func pencilInteractionDidTap(_ interaction: UIPencilInteraction) {
         guard settings.pencilDoubleTapTogglesEraser else { return }
         interactionDelegate?.canvasDidRequestPencilDoubleTapToggle()
+    }
+
+    @available(iOS 17.5, *)
+    public func pencilInteraction(
+        _ interaction: UIPencilInteraction,
+        didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze
+    ) {
+        guard squeeze.phase == .ended else { return }
+        guard UIPencilInteraction.preferredSqueezeAction != .ignore else { return }
+        let hoverPoint = squeeze.hoverPose?.location ?? lastHoverLocation
+        interactionDelegate?.canvasDidRequestPencilSqueezePalette(at: hoverPoint)
     }
 }
