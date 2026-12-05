@@ -5,9 +5,9 @@ import InkEngineMath
 
 public struct ToolbarToolStyleState {
     public var penStyle: InkToolKind = .fountain
-    public var penColor: ColorRGBA = .white
+    public var penColor: ColorRGBA = .black
     public var penWidth: Double = 3.1875
-    public var pencilColor: ColorRGBA = ColorRGBA(hex: "#E5E7EC")
+    public var pencilColor: ColorRGBA = ColorRGBA(hex: "#2C2F36")
     public var pencilWidth: Double = 2.390625
     public var highlighterColor: ColorRGBA = .highlighterYellow
     public var highlighterWidth: Double = 15.9375
@@ -38,7 +38,7 @@ public struct ToolbarToolStyleState {
     public var pointerHasTail: Bool = true
 
     public var quickPenColors: [ColorRGBA] = [
-        .white,
+        .black,
         .notabilityBlue,
         .notabilityRed,
         .notabilityGreen
@@ -88,6 +88,7 @@ public struct FloatingToolbarView: View {
     @Binding public var dockEdge: ToolbarDockEdge
 
     public let palette: VeritasThemePalette
+    public let contentMatchesTheme: Bool
     public let containerSize: CGSize
     public let isRecordingAudio: Bool
     public let onTogglePageManager: () -> Void
@@ -102,11 +103,16 @@ public struct FloatingToolbarView: View {
     @State private var showPenPopover = false
     @State private var showStyleStabilizationPopover = false
     @State private var showAllWidths = false
+    @State private var showAllEraserWidths = false
+    @State private var showAllTapeWidths = false
+    @State private var showAllPointerWidths = false
     @State private var showShapeStrokePopover = false
     @State private var showShapeFillPopover = false
     @State private var showTapePatternPopover = false
     @State private var customColor: Color = .blue
     @State private var tapeCustomColor: Color = .yellow
+    @State private var shapeFillCustomColor: Color = .blue
+    @State private var shapeStrokeCustomColor: Color = .black
     @State private var dockDragTranslation: CGSize = .zero
 
     public init(
@@ -118,6 +124,7 @@ public struct FloatingToolbarView: View {
         calibrationPreset: Binding<InkCalibrationPreset>,
         dockEdge: Binding<ToolbarDockEdge>,
         palette: VeritasThemePalette,
+        contentMatchesTheme: Bool = true,
         containerSize: CGSize = CGSize(width: 1024, height: 768),
         isRecordingAudio: Bool,
         onTogglePageManager: @escaping () -> Void,
@@ -137,6 +144,7 @@ public struct FloatingToolbarView: View {
         self._calibrationPreset = calibrationPreset
         self._dockEdge = dockEdge
         self.palette = palette
+        self.contentMatchesTheme = contentMatchesTheme
         self.containerSize = containerSize
         self.isRecordingAudio = isRecordingAudio
         self.onTogglePageManager = onTogglePageManager
@@ -335,7 +343,7 @@ public struct FloatingToolbarView: View {
         }
 
         actionButton(icon: .settingsGear, isActive: false) {
-            onOpenCalibrationHUD()
+            onOpenEditorSettings()
         }
 
         Menu {
@@ -344,8 +352,8 @@ public struct FloatingToolbarView: View {
             Button("Dock Left") { dockEdge = .left }
             Button("Dock Right") { dockEdge = .right }
             Divider()
+            Button("App Settings") { onOpenEditorSettings() }
             Button("Ink Calibration HUD") { onOpenCalibrationHUD() }
-            Button("Editor Settings") { onOpenEditorSettings() }
         } label: {
             Image(systemName: "arrow.up.left.and.arrow.down.right")
                 .font(.system(size: 16, weight: .medium))
@@ -583,22 +591,61 @@ public struct FloatingToolbarView: View {
     }
 
     private var eraserSubTray: some View {
-        adaptiveStack(spacing: 10) {
-            ForEach([8.0, 14.0, 24.0], id: \.self) { radius in
-                let isSelected = abs(eraserRadius - radius) < 1.0
-                let dotDiameter = CGFloat(radius * 0.75)
+        adaptiveStack(spacing: 8) {
+            ForEach(Array([8.0, 14.0, 24.0].enumerated()), id: \.offset) { idx, radius in
+                let isSelected = abs(eraserRadius - radius) < 1.5
+                let dotDiameter = CGFloat(6 + idx * 5)
                 Button {
-                    eraserRadius = radius
+                    if isSelected {
+                        showAllEraserWidths.toggle()
+                    } else {
+                        eraserRadius = radius
+                    }
                 } label: {
-                    Circle()
-                        .fill(palette.pillIcon)
-                        .frame(width: dotDiameter, height: dotDiameter)
-                        .frame(width: 26, height: 26)
-                        .background(Circle().stroke(isSelected ? palette.accentBlue : Color.clear, lineWidth: 2))
-                        .frame(width: 36, height: 36)
-                        .contentShape(Rectangle())
+                    ZStack {
+                        if isSelected {
+                            Circle()
+                                .stroke(palette.accentBlue, lineWidth: 2)
+                                .frame(width: 26, height: 26)
+                        }
+                        Circle()
+                            .fill(palette.pillIcon)
+                            .frame(width: dotDiameter, height: dotDiameter)
+                    }
+                    .frame(width: 36, height: 36)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .popover(isPresented: Binding(
+                    get: { showAllEraserWidths && isSelected },
+                    set: { if !$0 { showAllEraserWidths = false } }
+                )) {
+                    twelveSizeStripPopover(
+                        sizes: InkCalibrationPreset.notabilityEraserRadii,
+                        selectedValue: $eraserRadius,
+                        onClose: { showAllEraserWidths = false }
+                    )
+                }
+            }
+
+            if !([8.0, 14.0, 24.0].contains { abs($0 - eraserRadius) < 1.5 }) {
+                Button {
+                    showAllEraserWidths.toggle()
+                } label: {
+                    Text("\(Int(eraserRadius.rounded()))")
+                        .font(.caption2.monospacedDigit().weight(.bold))
+                        .foregroundStyle(palette.accentBlue)
+                        .frame(width: 30, height: 30)
+                        .background(Circle().stroke(palette.accentBlue, lineWidth: 2))
+                }
+                .buttonStyle(.plain)
+                .popover(isPresented: $showAllEraserWidths) {
+                    twelveSizeStripPopover(
+                        sizes: InkCalibrationPreset.notabilityEraserRadii,
+                        selectedValue: $eraserRadius,
+                        onClose: { showAllEraserWidths = false }
+                    )
+                }
             }
 
             if isVerticalDock {
@@ -676,7 +723,8 @@ public struct FloatingToolbarView: View {
             ForEach(GeometricShapeKind.allCases, id: \.self) { kind in
                 let symbol: String = {
                     switch kind {
-                    case .connector: return "arrow.up.right"
+                    case .connector: return "line.diagonal"
+                    case .arrow: return "arrow.up.right"
                     case .rectangle: return "square"
                     case .circle: return "circle"
                     case .triangle: return "triangle"
@@ -807,10 +855,15 @@ public struct FloatingToolbarView: View {
                 Divider().frame(height: 20).overlay(palette.pillBorder)
             }
 
-            ForEach([14.0, 24.0, 36.0], id: \.self) { thick in
-                let isSelected = abs(styleState.tapeThickness - thick) < 2.0
+            ForEach(Array([14.0, 24.0, 36.0].enumerated()), id: \.offset) { idx, thick in
+                let isSelected = abs(styleState.tapeThickness - thick) < 1.8
+                let dotD = CGFloat(7 + idx * 5)
                 Button {
-                    styleState.tapeThickness = thick
+                    if isSelected {
+                        showAllTapeWidths.toggle()
+                    } else {
+                        styleState.tapeThickness = thick
+                    }
                 } label: {
                     ZStack {
                         if isSelected {
@@ -820,12 +873,42 @@ public struct FloatingToolbarView: View {
                         }
                         Circle()
                             .fill(palette.pillIcon)
-                            .frame(width: CGFloat(thick * 0.42), height: CGFloat(thick * 0.42))
+                            .frame(width: dotD, height: dotD)
                     }
-                    .frame(width: 38, height: 38)
+                    .frame(width: 36, height: 36)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .popover(isPresented: Binding(
+                    get: { showAllTapeWidths && isSelected },
+                    set: { if !$0 { showAllTapeWidths = false } }
+                )) {
+                    twelveSizeStripPopover(
+                        sizes: InkCalibrationPreset.notabilityTapeWidths,
+                        selectedValue: $styleState.tapeThickness,
+                        onClose: { showAllTapeWidths = false }
+                    )
+                }
+            }
+
+            if !([14.0, 24.0, 36.0].contains { abs($0 - styleState.tapeThickness) < 1.8 }) {
+                Button {
+                    showAllTapeWidths.toggle()
+                } label: {
+                    Text("\(Int(styleState.tapeThickness.rounded()))")
+                        .font(.caption2.monospacedDigit().weight(.bold))
+                        .foregroundStyle(palette.accentBlue)
+                        .frame(width: 30, height: 30)
+                        .background(Circle().stroke(palette.accentBlue, lineWidth: 2))
+                }
+                .buttonStyle(.plain)
+                .popover(isPresented: $showAllTapeWidths) {
+                    twelveSizeStripPopover(
+                        sizes: InkCalibrationPreset.notabilityTapeWidths,
+                        selectedValue: $styleState.tapeThickness,
+                        onClose: { showAllTapeWidths = false }
+                    )
+                }
             }
 
             if isVerticalDock {
@@ -906,6 +989,44 @@ public struct FloatingToolbarView: View {
                     .overlay(Capsule().stroke(!styleState.pointerHasTail ? palette.accentBlue : palette.pillBorder, lineWidth: 1))
             }
             .buttonStyle(.plain)
+
+            if isVerticalDock {
+                Divider().frame(width: 20).overlay(palette.pillBorder)
+            } else {
+                Divider().frame(height: 20).overlay(palette.pillBorder)
+            }
+
+            ForEach(Array([3.5, 5.5, 10.0].enumerated()), id: \.offset) { idx, pw in
+                let isSelected = abs(styleState.pointerWidth - pw) < 1.0
+                let dotD = CGFloat(6 + idx * 4)
+                Button {
+                    if isSelected {
+                        showAllPointerWidths.toggle()
+                    } else {
+                        styleState.pointerWidth = pw
+                    }
+                } label: {
+                    ZStack {
+                        if isSelected {
+                            Circle().stroke(palette.accentBlue, lineWidth: 2).frame(width: 26, height: 26)
+                        }
+                        Circle().fill(Color(rgba: styleState.pointerColor)).frame(width: dotD, height: dotD)
+                    }
+                    .frame(width: 34, height: 34)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .popover(isPresented: Binding(
+                    get: { showAllPointerWidths && isSelected },
+                    set: { if !$0 { showAllPointerWidths = false } }
+                )) {
+                    twelveSizeStripPopover(
+                        sizes: InkCalibrationPreset.notabilityPointerWidths,
+                        selectedValue: $styleState.pointerWidth,
+                        onClose: { showAllPointerWidths = false }
+                    )
+                }
+            }
         }
         .foregroundStyle(palette.pillIcon)
     }
@@ -1005,13 +1126,25 @@ public struct FloatingToolbarView: View {
     }
 
     private func twelveDotWidthStripPopover(selectedWidth: Binding<Double>) -> some View {
+        twelveSizeStripPopover(
+            sizes: InkCalibrationPreset.notabilityPenWidths,
+            selectedValue: selectedWidth,
+            onClose: { showAllWidths = false }
+        )
+    }
+
+    private func twelveSizeStripPopover(
+        sizes: [Double],
+        selectedValue: Binding<Double>,
+        onClose: @escaping () -> Void
+    ) -> some View {
         HStack(spacing: 6) {
-            ForEach(Array(InkCalibrationPreset.notabilityPenWidths.enumerated()), id: \.offset) { idx, w in
-                let isSelected = abs(selectedWidth.wrappedValue - w) < 0.20
+            ForEach(Array(sizes.enumerated()), id: \.offset) { idx, w in
+                let isSelected = abs(selectedValue.wrappedValue - w) < 0.45
                 let dotDiameter = CGFloat(3.5 + Double(idx) * 1.65)
                 Button {
-                    selectedWidth.wrappedValue = w
-                    showAllWidths = false
+                    selectedValue.wrappedValue = w
+                    onClose()
                 } label: {
                     Circle()
                         .fill(Color.primary)
@@ -1034,7 +1167,10 @@ public struct FloatingToolbarView: View {
                 Text("Width")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
-                Slider(value: $styleState.shapeStrokeWidth, in: 1.0...18.0)
+                Slider(value: $styleState.shapeStrokeWidth, in: 1.0...20.0)
+                Text("\(Int(styleState.shapeStrokeWidth.rounded()))")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
             }
 
             HStack(spacing: 8) {
@@ -1059,6 +1195,18 @@ public struct FloatingToolbarView: View {
                 }
             }
 
+            HStack {
+                ColorPicker("Custom Color", selection: $shapeStrokeCustomColor, supportsOpacity: false)
+                    .font(.caption)
+                    .onChange(of: shapeStrokeCustomColor) { _, picked in
+                        let ui = UIColor(picked)
+                        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
+                        ui.getRed(&r, green: &g, blue: &b, alpha: &a)
+                        styleState.shapeHasStroke = true
+                        styleState.penColor = ColorRGBA(r: Double(r), g: Double(g), b: Double(b), a: 1.0)
+                    }
+            }
+
             Button {
                 styleState.shapeHasStroke = false
                 showShapeStrokePopover = false
@@ -1072,7 +1220,7 @@ public struct FloatingToolbarView: View {
             .buttonStyle(.plain)
         }
         .padding(14)
-        .frame(width: 240)
+        .frame(width: 248)
     }
 
     private var shapeFillPopover: some View {
@@ -1097,6 +1245,15 @@ public struct FloatingToolbarView: View {
                 }
             }
 
+            ColorPicker("Custom Fill", selection: $shapeFillCustomColor, supportsOpacity: false)
+                .font(.caption)
+                .onChange(of: shapeFillCustomColor) { _, picked in
+                    let ui = UIColor(picked)
+                    var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
+                    ui.getRed(&r, green: &g, blue: &b, alpha: &a)
+                    styleState.shapeFillColor = ColorRGBA(r: Double(r), g: Double(g), b: Double(b), a: 1.0)
+                }
+
             Button {
                 styleState.shapeFillColor = nil
                 showShapeFillPopover = false
@@ -1110,7 +1267,7 @@ public struct FloatingToolbarView: View {
             .buttonStyle(.plain)
         }
         .padding(14)
-        .frame(width: 240)
+        .frame(width: 248)
     }
 
     private var tapePatternPopover: some View {
@@ -1185,7 +1342,9 @@ public struct FloatingToolbarView: View {
     }
 
     private func displaySwatchColor(_ color: ColorRGBA) -> ColorRGBA {
-        if !palette.isDark && color == .white { return .black }
+        if palette.isDark && contentMatchesTheme && activeTool != .highlighter {
+            return color.invertedForDarkPaper()
+        }
         return color
     }
 

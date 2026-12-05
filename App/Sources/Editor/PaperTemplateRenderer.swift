@@ -12,7 +12,11 @@ public struct PaperCanvasUnderlayView: View {
     public let contentMatchesTheme: Bool
     public let highlightedHitRect: (pageIndex: Int, normRect: RectD)?
     public let assetDirectory: URL?
+    public let stickersDirectory: URL?
     public let liveShapeOverride: (id: UUID, rect: RectD, rotation: Double)?
+    public let lassoShiftedShapeIDs: Set<UUID>
+    public let lassoShiftedStickerIDs: Set<UUID>
+    public let lassoDragTranslation: Vec2
 
     public init(
         document: VeritasDocument,
@@ -21,7 +25,11 @@ public struct PaperCanvasUnderlayView: View {
         contentMatchesTheme: Bool = true,
         highlightedHitRect: (pageIndex: Int, normRect: RectD)?,
         assetDirectory: URL? = nil,
-        liveShapeOverride: (id: UUID, rect: RectD, rotation: Double)? = nil
+        stickersDirectory: URL? = nil,
+        liveShapeOverride: (id: UUID, rect: RectD, rotation: Double)? = nil,
+        lassoShiftedShapeIDs: Set<UUID> = [],
+        lassoShiftedStickerIDs: Set<UUID> = [],
+        lassoDragTranslation: Vec2 = .zero
     ) {
         self.document = document
         self.palette = palette
@@ -29,7 +37,11 @@ public struct PaperCanvasUnderlayView: View {
         self.contentMatchesTheme = contentMatchesTheme
         self.highlightedHitRect = highlightedHitRect
         self.assetDirectory = assetDirectory
+        self.stickersDirectory = stickersDirectory
         self.liveShapeOverride = liveShapeOverride
+        self.lassoShiftedShapeIDs = lassoShiftedShapeIDs
+        self.lassoShiftedStickerIDs = lassoShiftedStickerIDs
+        self.lassoDragTranslation = lassoDragTranslation
     }
 
     private var effectivePaperBackground: Color {
@@ -104,6 +116,9 @@ public struct PaperCanvasUnderlayView: View {
 
             // 2. Embedded Photos & Scanned Document Images (drawn below ink and shapes)
             drawEmbeddedImages(in: &ctx)
+
+            // 2b. OwlLuna Vector & Photo Cutout Stickers (sit beneath ink so you can annotate over notes & tags)
+            drawStickers(in: &ctx)
 
             // 3. Geometric Shapes + centered wrapped labels
             drawShapes(in: &ctx)
@@ -286,6 +301,62 @@ public struct PaperCanvasUnderlayView: View {
         }
     }
 
+    private func drawStickers(in ctx: inout GraphicsContext) {
+        guard !document.stickers.isEmpty else { return }
+        for sticker in document.stickers {
+            let isMoved = lassoShiftedStickerIDs.contains(sticker.id) && !sticker.isLocked
+            let dx = isMoved ? lassoDragTranslation.x : 0
+            let dy = isMoved ? lassoDragTranslation.y : 0
+            let tl = viewport.canvasToView(Vec2(sticker.rect.x + dx, sticker.rect.y + dy))
+            let rect = CGRect(
+                x: tl.x,
+                y: tl.y,
+                width: CGFloat(sticker.rect.width) * viewport.zoom,
+                height: CGFloat(sticker.rect.height) * viewport.zoom
+            )
+
+            let uiImage: UIImage?
+            if let customFile = sticker.customAssetFilename {
+                let candidateDirs = [assetDirectory, stickersDirectory].compactMap { $0 }
+                var found: UIImage?
+                for dir in candidateDirs {
+                    let url = dir.appendingPathComponent(customFile)
+                    let key = url.path as NSString
+                    if let cached = Self.imageCache.object(forKey: key) {
+                        found = cached; break
+                    } else if let loaded = UIImage(contentsOfFile: url.path) {
+                        Self.imageCache.setObject(loaded, forKey: key)
+                        found = loaded; break
+                    }
+                }
+                uiImage = found
+            } else if let builtIn = VeritasBuiltInSticker(rawValue: sticker.stickerKind) {
+                let targetRenderW = max(120, min(640, rect.width))
+                let bucket = Int((targetRenderW / 80.0).rounded()) * 80
+                let key = "builtin_\(builtIn.rawValue)_\(bucket)" as NSString
+                if let cached = Self.imageCache.object(forKey: key) {
+                    uiImage = cached
+                } else {
+                    let rendered = builtIn.image(width: CGFloat(max(120, bucket)), scale: 2.0)
+                    Self.imageCache.setObject(rendered, forKey: key)
+                    uiImage = rendered
+                }
+            } else {
+                uiImage = nil
+            }
+
+            guard let uiImage else { continue }
+            ctx.drawLayer { layer in
+                if abs(sticker.rotation) > 1e-4 {
+                    layer.translateBy(x: rect.midX, y: rect.midY)
+                    layer.rotate(by: .radians(sticker.rotation))
+                    layer.translateBy(x: -rect.midX, y: -rect.midY)
+                }
+                layer.draw(Image(uiImage: uiImage), in: rect)
+            }
+        }
+    }
+
     // MARK: - Shapes & Clipped Wrapped Labels
 
     private func drawShapes(in ctx: inout GraphicsContext) {
@@ -294,23 +365,70 @@ public struct PaperCanvasUnderlayView: View {
             if let ov = liveShapeOverride, ov.id == shape.id {
                 shape.rect = ov.rect
                 shape.rotation = ov.rotation
+            } else if lassoShiftedShapeIDs.contains(shape.id) && !shape.isLocked {
+                shape.rect.x += lassoDragTranslation.x
+                shape.rect.y += lassoDragTranslation.y
+                if let ls = shape.lineStart, let le = shape.lineEnd {
+                    shape.lineStart = ls + lassoDragTranslation
+                    shape.lineEnd = le + lassoDragTranslation
+                }
             }
-            if shape.kind == .connector {
-                let p1 = viewport.canvasToView(Vec2(shape.rect.x, shape.rect.y))
-                let p2 = viewport.canvasToView(Vec2(shape.rect.x + shape.rect.width, shape.rect.y + shape.rect.height))
+
+            let lw = max(1.5, CGFloat(shape.strokeWidth) * viewport.zoom)
+            let dashArr: [CGFloat] = {
+                switch shape.dashPattern {
+                case .solid: return []
+                case .dashed: return [max(lw * 2.6, 5.2 * viewport.zoom), max(lw * 2.2, 5.0 * viewport.zoom)]
+                case .dotted: return [0.001, max(lw * 2.6, 5.5 * viewport.zoom)]
+                }
+            }()
+
+            if shape.kind == .connector || shape.kind == .arrow {
+                let sPt = shape.lineStart ?? Vec2(shape.rect.x, shape.rect.y)
+                let ePt = shape.lineEnd ?? Vec2(shape.rect.x + shape.rect.width, shape.rect.y + shape.rect.height)
+                let p1 = viewport.canvasToView(sPt)
+                let p2 = viewport.canvasToView(ePt)
                 var conn = Path()
                 conn.move(to: p1)
                 conn.addLine(to: p2)
+
                 let col = (palette.isDark && contentMatchesTheme) ? shape.strokeColor.invertedForDarkPaper() : shape.strokeColor
-                ctx.stroke(
-                    conn,
-                    with: .color(Color(rgba: col)),
-                    style: StrokeStyle(
-                        lineWidth: max(1.5, CGFloat(shape.strokeWidth) * viewport.zoom),
-                        lineCap: .round,
-                        dash: shape.dashPattern == .dashed ? [8 * viewport.zoom, 6 * viewport.zoom] : (shape.dashPattern == .dotted ? [2 * viewport.zoom, 5 * viewport.zoom] : [])
+                ctx.drawLayer { layer in
+                    layer.stroke(
+                        conn,
+                        with: .color(Color(rgba: col)),
+                        style: StrokeStyle(lineWidth: lw, lineCap: .round, dash: dashArr)
                     )
-                )
+                    if shape.kind == .arrow {
+                        let dx = p2.x - p1.x
+                        let dy = p2.y - p1.y
+                        let len = hypot(dx, dy)
+                        if len > 4.0 {
+                            let ang = atan2(dy, dx)
+                            let headLen = min(max(12.0 * viewport.zoom, lw * 3.8), len * 0.45)
+                            var head = Path()
+                            head.move(to: CGPoint(x: p2.x - headLen * cos(ang - 0.52), y: p2.y - headLen * sin(ang - 0.52)))
+                            head.addLine(to: p2)
+                            head.addLine(to: CGPoint(x: p2.x - headLen * cos(ang + 0.52), y: p2.y - headLen * sin(ang + 0.52)))
+                            layer.stroke(head, with: .color(Color(rgba: col)), style: StrokeStyle(lineWidth: lw, lineCap: .round, lineJoin: .round))
+                        }
+                    }
+                    if !shape.erasedPaths.isEmpty {
+                        layer.blendMode = .destinationOut
+                        for ep in shape.erasedPaths where !ep.points.isEmpty {
+                            var ePath = Path()
+                            ePath.move(to: viewport.canvasToView(ep.points[0]))
+                            for pt in ep.points.dropFirst() {
+                                ePath.addLine(to: viewport.canvasToView(pt))
+                            }
+                            if ep.points.count == 1 {
+                                let p = viewport.canvasToView(ep.points[0])
+                                ePath.addLine(to: CGPoint(x: p.x + 0.5, y: p.y + 0.5))
+                            }
+                            layer.stroke(ePath, with: .color(.black), style: StrokeStyle(lineWidth: CGFloat(ep.radius * 2.0) * viewport.zoom, lineCap: .round, lineJoin: .round))
+                        }
+                    }
+                }
                 continue
             }
 
@@ -325,52 +443,73 @@ public struct PaperCanvasUnderlayView: View {
             let path = Self.shapePath(for: shape, in: localRect, zoom: viewport.zoom)
 
             ctx.drawLayer { shapeLayer in
-                shapeLayer.translateBy(x: rect.midX, y: rect.midY)
-                if abs(shape.rotation) > 1e-4 {
-                    shapeLayer.rotate(by: .radians(shape.rotation))
-                }
-                shapeLayer.translateBy(x: -rect.width * 0.5, y: -rect.height * 0.5)
+                shapeLayer.drawLayer { inner in
+                    inner.translateBy(x: rect.midX, y: rect.midY)
+                    if abs(shape.rotation) > 1e-4 {
+                        inner.rotate(by: .radians(shape.rotation))
+                    }
+                    inner.translateBy(x: -rect.width * 0.5, y: -rect.height * 0.5)
 
-                if let fill = shape.fillColor {
-                    shapeLayer.fill(path, with: .color(Color(rgba: fill).opacity(0.36)))
-                }
-                if shape.strokeWidth > 0 {
-                    let strokeRGBA = (palette.isDark && contentMatchesTheme) ? shape.strokeColor.invertedForDarkPaper() : shape.strokeColor
-                    let style = StrokeStyle(
-                        lineWidth: CGFloat(shape.strokeWidth) * viewport.zoom,
-                        lineCap: .round,
-                        lineJoin: .round,
-                        dash: shape.dashPattern == .dashed ? [8 * viewport.zoom, 6 * viewport.zoom] : (shape.dashPattern == .dotted ? [2 * viewport.zoom, 5 * viewport.zoom] : [])
-                    )
-                    shapeLayer.stroke(path, with: .color(Color(rgba: strokeRGBA)), style: style)
-                }
-
-                if let label = shape.labelText, !label.isEmpty {
-                    let textCol: Color = {
-                        if let fill = shape.fillColor {
-                            let lum = 0.2126 * fill.r + 0.7152 * fill.g + 0.0722 * fill.b
-                            return lum > 0.52 ? .black : .white
-                        }
-                        return (palette.isDark && contentMatchesTheme) ? .white : .black
-                    }()
-                    let inset = min(localRect.width * 0.16, 10 * viewport.zoom)
-                    let textRect = localRect.insetBy(dx: inset, dy: max(4, inset * 0.8))
-                    if textRect.width > 8 && textRect.height > 8 {
-                        shapeLayer.clip(to: path)
-                        let styledText = Text(label)
-                            .font(.system(size: max(9, 14 * viewport.zoom), weight: .medium))
-                            .foregroundColor(textCol)
-                        let resolved = shapeLayer.resolve(styledText)
-                        let measured = resolved.measure(in: textRect.size)
-                        let boxW = min(textRect.width, measured.width + 2)
-                        let boxH = min(textRect.height, measured.height + 2)
-                        let centeredRect = CGRect(
-                            x: textRect.minX + max(0, (textRect.width - boxW) * 0.5),
-                            y: textRect.minY + max(0, (textRect.height - boxH) * 0.5),
-                            width: boxW,
-                            height: boxH
+                    if let fill = shape.fillColor {
+                        inner.fill(path, with: .color(Color(rgba: fill).opacity(0.36)))
+                    }
+                    if shape.strokeWidth > 0 {
+                        let strokeRGBA = (palette.isDark && contentMatchesTheme) ? shape.strokeColor.invertedForDarkPaper() : shape.strokeColor
+                        let style = StrokeStyle(
+                            lineWidth: CGFloat(shape.strokeWidth) * viewport.zoom,
+                            lineCap: .round,
+                            lineJoin: .round,
+                            dash: dashArr
                         )
-                        shapeLayer.draw(resolved, in: centeredRect)
+                        inner.stroke(path, with: .color(Color(rgba: strokeRGBA)), style: style)
+                    }
+
+                    if let label = shape.labelText, !label.isEmpty {
+                        let textCol: Color = {
+                            if let fill = shape.fillColor {
+                                let lum = 0.2126 * fill.r + 0.7152 * fill.g + 0.0722 * fill.b
+                                return lum > 0.52 ? .black : .white
+                            }
+                            return (palette.isDark && contentMatchesTheme) ? .white : .black
+                        }()
+                        let inset = min(localRect.width * 0.16, 10 * viewport.zoom)
+                        let textRect = localRect.insetBy(dx: inset, dy: max(4, inset * 0.8))
+                        if textRect.width > 8 && textRect.height > 8 {
+                            inner.clip(to: path)
+                            let styledText = Text(label)
+                                .font(.system(size: max(9, 14 * viewport.zoom), weight: .medium))
+                                .foregroundColor(textCol)
+                            let resolved = inner.resolve(styledText)
+                            let measured = resolved.measure(in: textRect.size)
+                            let boxW = min(textRect.width, measured.width + 2)
+                            let boxH = min(textRect.height, measured.height + 2)
+                            let centeredRect = CGRect(
+                                x: textRect.minX + max(0, (textRect.width - boxW) * 0.5),
+                                y: textRect.minY + max(0, (textRect.height - boxH) * 0.5),
+                                width: boxW,
+                                height: boxH
+                            )
+                            inner.draw(resolved, in: centeredRect)
+                        }
+                    }
+                }
+
+                if !shape.erasedPaths.isEmpty {
+                    shapeLayer.drawLayer { cutout in
+                        cutout.blendMode = .destinationOut
+                        for ep in shape.erasedPaths where !ep.points.isEmpty {
+                            var ePath = Path()
+                            let shift = lassoShiftedShapeIDs.contains(shape.id) && !shape.isLocked ? lassoDragTranslation : .zero
+                            ePath.move(to: viewport.canvasToView(ep.points[0] + shift))
+                            for pt in ep.points.dropFirst() {
+                                ePath.addLine(to: viewport.canvasToView(pt + shift))
+                            }
+                            if ep.points.count == 1 {
+                                let p = viewport.canvasToView(ep.points[0] + shift)
+                                ePath.addLine(to: CGPoint(x: p.x + 0.5, y: p.y + 0.5))
+                            }
+                            cutout.stroke(ePath, with: .color(.black), style: StrokeStyle(lineWidth: CGFloat(ep.radius * 2.0) * viewport.zoom, lineCap: .round, lineJoin: .round))
+                        }
                     }
                 }
             }
@@ -452,6 +591,15 @@ public struct PaperCanvasUnderlayView: View {
         case .connector:
             path.move(to: CGPoint(x: rect.minX, y: rect.maxY))
             path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+        case .arrow:
+            let p1 = CGPoint(x: rect.minX, y: rect.midY)
+            let p2 = CGPoint(x: rect.maxX, y: rect.midY)
+            path.move(to: p1)
+            path.addLine(to: p2)
+            let headLen = max(10, min(22, rect.width * 0.25))
+            path.move(to: CGPoint(x: p2.x - headLen * cos(-0.52), y: p2.y - headLen * sin(-0.52)))
+            path.addLine(to: p2)
+            path.addLine(to: CGPoint(x: p2.x - headLen * cos(0.52), y: p2.y - headLen * sin(0.52)))
         }
         return path
     }

@@ -82,40 +82,42 @@ public struct RichTextBoxHostView: UIViewRepresentable {
         tv.autocorrectionType = .default
         tv.autocapitalizationType = .sentences
         tv.inputAccessoryView = context.coordinator.buildAccessoryToolbar(for: tv)
-        applyProperties(to: tv)
+        applyProperties(to: tv, coordinator: context.coordinator, forceApply: true)
         return tv
     }
 
     public func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
         let maxCanvasScreenW = max(60, CGFloat(canvasWidth) * zoom)
         let targetW = proposal.width.map { min($0, maxCanvasScreenW) } ?? maxCanvasScreenW
-        let pad: CGFloat = narrowMargins ? 2 : 6
-        uiView.textContainer.size = CGSize(width: max(20, targetW - pad * 2), height: .greatestFiniteMagnitude)
-        let fitted = uiView.sizeThatFits(CGSize(width: targetW, height: .greatestFiniteMagnitude))
+        let fitted = uiView.sizeThatFits(CGSize(width: max(40, targetW), height: .greatestFiniteMagnitude))
         if let fixedH = proposal.height, fixedH > 0, onMeasuredCanvasHeight == nil {
             return CGSize(width: targetW, height: fixedH)
         }
-        return CGSize(width: targetW, height: max(28, fitted.height))
+        return CGSize(width: targetW, height: max(32, fitted.height))
     }
 
     public func updateUIView(_ uiView: UITextView, context: Context) {
         context.coordinator.parent = self
-        if uiView.text != text {
-            uiView.text = text
-        }
-        applyProperties(to: uiView)
+        applyProperties(to: uiView, coordinator: context.coordinator, forceApply: false)
 
-        if isEditing && !uiView.isFirstResponder {
-            DispatchQueue.main.async {
-                uiView.becomeFirstResponder()
+        if isEditing != context.coordinator.lastRequestedEditing {
+            context.coordinator.lastRequestedEditing = isEditing
+            if isEditing {
+                DispatchQueue.main.async { [weak uiView] in
+                    guard let uiView, uiView.window != nil, !uiView.isFirstResponder else { return }
+                    _ = uiView.becomeFirstResponder()
+                }
+            } else if uiView.isFirstResponder {
+                DispatchQueue.main.async { [weak uiView] in
+                    guard let uiView, uiView.isFirstResponder else { return }
+                    uiView.resignFirstResponder()
+                }
             }
-        } else if !isEditing && uiView.isFirstResponder {
-            uiView.resignFirstResponder()
         }
     }
 
     private func resolvedUIFont() -> UIFont {
-        let sz = max(10, CGFloat(fontSize) * zoom)
+        let sz = max(10, CGFloat(fontSize) * max(zoom, 0.25))
         var baseFont: UIFont
         if fontFamily == "Inter" || fontFamily == "System" {
             baseFont = UIFont.systemFont(ofSize: sz, weight: isBold ? .bold : .regular)
@@ -133,10 +135,26 @@ public struct RichTextBoxHostView: UIViewRepresentable {
         return baseFont
     }
 
-    private func applyProperties(to tv: UITextView) {
+    private func applyProperties(to tv: UITextView, coordinator: Coordinator, forceApply: Bool) {
+        let pad: CGFloat = narrowMargins ? 2 : 6
+        tv.textContainerInset = UIEdgeInsets(top: pad, left: pad, bottom: pad, right: pad)
+        tv.isEditable = isEditing
+        tv.isSelectable = isEditing
+        tv.isUserInteractionEnabled = isEditing
+
+        if tv.text != text && tv.markedTextRange == nil && !tv.isFirstResponder {
+            tv.text = text
+        }
+
+        let styleSig = "\(fontFamily)|\(Int((fontSize * 10).rounded()))|\(Int((zoom * 100).rounded()))|\(isBold)|\(isItalic)|\(isUnderline)|\(textAlignmentRaw)|\(isRTL)|\(narrowMargins)|\(displayTextColor.r),\(displayTextColor.g),\(displayTextColor.b)"
+        guard forceApply || coordinator.lastStyleSignature != styleSig else { return }
+        coordinator.lastStyleSignature = styleSig
+
         let font = resolvedUIFont()
         tv.font = font
         tv.textColor = UIColor(rgba: displayTextColor)
+        tv.tintColor = UIColor.systemBlue
+
         if isCentered {
             tv.textAlignment = .center
         } else if isRTL {
@@ -149,36 +167,38 @@ public struct RichTextBoxHostView: UIViewRepresentable {
             }
         }
         tv.semanticContentAttribute = isRTL ? .forceRightToLeft : .forceLeftToRight
+
+        let para = NSMutableParagraphStyle()
+        para.lineBreakMode = .byWordWrapping
+        para.alignment = tv.textAlignment
+        para.baseWritingDirection = isRTL ? .rightToLeft : .leftToRight
         var attrs: [NSAttributedString.Key: Any] = [
             .font: font,
-            .foregroundColor: UIColor(rgba: displayTextColor)
+            .foregroundColor: UIColor(rgba: displayTextColor),
+            .paragraphStyle: para
         ]
         if isUnderline {
             attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
         }
         tv.typingAttributes = attrs
-        if isUnderline {
+
+        if tv.markedTextRange == nil && !(tv.text ?? "").isEmpty {
             let sel = tv.selectedRange
             let m = NSMutableAttributedString(string: tv.text ?? "", attributes: attrs)
             tv.attributedText = m
-            tv.selectedRange = sel
+            let len = (tv.text as NSString?)?.length ?? 0
+            let safeLoc = min(sel.location, len)
+            let safeLen = min(sel.length, max(0, len - safeLoc))
+            tv.selectedRange = NSRange(location: safeLoc, length: safeLen)
         }
-        let pad: CGFloat = narrowMargins ? 2 : 6
-        tv.textContainerInset = UIEdgeInsets(top: pad, left: pad, bottom: pad, right: pad)
-        let maxW = max(60, CGFloat(canvasWidth) * zoom)
-        let containerW = max(20, maxW - pad * 2)
-        if abs(tv.textContainer.size.width - containerW) > 0.5 {
-            tv.textContainer.size = CGSize(width: containerW, height: .greatestFiniteMagnitude)
-        }
-        tv.clipsToBounds = true
-        tv.isEditable = isEditing
-        tv.isSelectable = isEditing
-        tv.isUserInteractionEnabled = isEditing
     }
 
     @MainActor
     public final class Coordinator: NSObject, UITextViewDelegate {
         var parent: RichTextBoxHostView
+        var lastRequestedEditing: Bool?
+        var lastStyleSignature: String = ""
+        var lastReportedHeight: Double = 0
         private weak var attachedTextView: UITextView?
 
         init(parent: RichTextBoxHostView) {
@@ -186,20 +206,34 @@ public struct RichTextBoxHostView: UIViewRepresentable {
         }
 
         public func textViewDidChange(_ textView: UITextView) {
-            parent.text = textView.text ?? ""
-            let targetWidth = max(60, CGFloat(parent.canvasWidth) * parent.zoom)
-            let pad: CGFloat = parent.narrowMargins ? 2 : 6
-            textView.textContainer.size = CGSize(width: max(20, targetWidth - pad * 2), height: .greatestFiniteMagnitude)
+            let latest = textView.text ?? ""
+            let targetWidth = max(60, CGFloat(parent.canvasWidth) * max(parent.zoom, 0.25))
             let fitted = textView.sizeThatFits(CGSize(width: targetWidth, height: .greatestFiniteMagnitude))
-            let canvasH = Double(fitted.height / max(parent.zoom, 0.1))
-            parent.onMeasuredCanvasHeight?(max(36, canvasH + 8))
-            parent.onCommit()
+            let canvasH = max(36.0, Double(fitted.height / max(parent.zoom, 0.25)) + 8.0)
+
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if self.parent.text != latest {
+                    self.parent.text = latest
+                }
+                if abs(self.lastReportedHeight - canvasH) > 3.0 {
+                    self.lastReportedHeight = canvasH
+                    self.parent.onMeasuredCanvasHeight?(canvasH)
+                }
+                self.parent.onCommit()
+            }
         }
 
         public func textViewDidEndEditing(_ textView: UITextView) {
-            parent.text = textView.text ?? ""
-            parent.onCommit()
-            parent.onEndEditing()
+            let latest = textView.text ?? ""
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if self.parent.text != latest {
+                    self.parent.text = latest
+                }
+                self.parent.onCommit()
+                self.parent.onEndEditing()
+            }
         }
 
         func buildAccessoryToolbar(for textView: UITextView) -> UIView {

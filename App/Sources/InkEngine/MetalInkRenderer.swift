@@ -36,6 +36,10 @@ private struct StrokeUniformsGPU {
     var toolKind: Float
     var timePhase: Float
     var grainStrength: Float
+    var dashMode: Float
+    var dashWidth: Float
+    var pad0: Float
+    var pad1: Float
 }
 
 private struct CachedRibbonMesh {
@@ -359,7 +363,15 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
             meshCache[stroke.id] = mesh
         }
 
-        var uniforms = makeUniforms(tool: stroke.tool, color: stroke.color, proj: proj, alphaOverride: alphaOverride, alphaMultiplier: alphaMultiplier)
+        var uniforms = makeUniforms(
+            tool: stroke.tool,
+            dash: stroke.dashPattern,
+            baseWidth: stroke.baseWidth,
+            color: stroke.color,
+            proj: proj,
+            alphaOverride: alphaOverride,
+            alphaMultiplier: alphaMultiplier
+        )
         encoder.setVertexBuffer(mesh.buffer, offset: 0, index: 0)
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<StrokeUniformsGPU>.stride, index: 1)
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<StrokeUniformsGPU>.stride, index: 1)
@@ -386,7 +398,14 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
         let byteSize = verts.count * MemoryLayout<InkVertexData>.stride
         guard let buf = device.makeBuffer(bytes: verts, length: byteSize, options: .storageModeShared) else { return }
 
-        var uniforms = makeUniforms(tool: tool, color: color, proj: proj, alphaOverride: alphaOverride)
+        var uniforms = makeUniforms(
+            tool: tool,
+            dash: dash,
+            baseWidth: baseWidth,
+            color: color,
+            proj: proj,
+            alphaOverride: alphaOverride
+        )
         encoder.setVertexBuffer(buf, offset: 0, index: 0)
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<StrokeUniformsGPU>.stride, index: 1)
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<StrokeUniformsGPU>.stride, index: 1)
@@ -395,6 +414,8 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
 
     private func makeUniforms(
         tool: InkToolKind,
+        dash: InkDashPattern,
+        baseWidth: Double,
         color: ColorRGBA,
         proj: simd_float4x4,
         alphaOverride: Float?,
@@ -412,13 +433,23 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
         case .calligraphy: kindVal = 3
         case .highlighter: kindVal = 4
         }
+        let dashVal: Float
+        switch dash {
+        case .solid: dashVal = 0
+        case .dashed: dashVal = 1
+        case .dotted: dashVal = 2
+        }
         return StrokeUniformsGPU(
             viewProjMatrix: proj,
             color: simd_float4(Float(displayColor.r), Float(displayColor.g), Float(displayColor.b), finalA),
             zoomScale: Float(viewport.zoom),
             toolKind: kindVal,
             timePhase: 0,
-            grainStrength: 1.0
+            grainStrength: 1.0,
+            dashMode: dashVal,
+            dashWidth: Float(max(baseWidth, 0.8)),
+            pad0: 0,
+            pad1: 0
         )
     }
 
@@ -486,6 +517,10 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
         float toolKind;      // 0=pen, 1=fountain, 2=pencil, 3=calligraphy, 4=highlighter
         float timePhase;
         float grainStrength;
+        float dashMode;      // 0=solid, 1=dashed, 2=dotted
+        float dashWidth;     // base stroke width in canvas points
+        float pad0;
+        float pad1;
     };
 
     struct VertexOut {
@@ -537,31 +572,58 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
         VertexOut in [[stage_in]],
         constant StrokeUniforms& uniforms [[buffer(1)]]
     ) {
-        // Screen-pixel analytic antialiasing: guarantees solid continuous center even on fast hairline strokes
+        // Screen-pixel analytic antialiasing across ribbon width & dash/dot SDF shapes
         float screenHalfPx = max(in.halfWidth * uniforms.zoomScale, 0.55f);
+        float featherCanvas = max(0.75f / max(uniforms.zoomScale, 0.1f), 0.12f);
         float edgeDist = abs(in.edgeSign);
         float pixelInsideDist = (1.0f - edgeDist) * screenHalfPx;
         float coverage = clamp(pixelInsideDist + 0.5f, 0.0f, 1.0f);
 
+        if (uniforms.dashMode > 0.5f) {
+            float r = max(in.halfWidth, 0.45f);
+            if (uniforms.dashMode < 1.5f) {
+                float period = max(uniforms.dashWidth * 4.8f, 10.0f);
+                float dashLen = max(uniforms.dashWidth * 2.6f, 5.2f);
+                float halfBody = max((dashLen - 2.0f * r) * 0.5f, 0.0f);
+                float shiftArc = in.arcLength + period * 0.5f;
+                float phase = shiftArc - period * floor(shiftArc / period);
+                float dx = max(abs(phase - period * 0.5f) - halfBody, 0.0f);
+                float dy = edgeDist * r;
+                float dist = length(float2(dx, dy));
+                coverage = 1.0f - smoothstep(r - featherCanvas, r + featherCanvas * 0.5f, dist);
+            } else {
+                float period = max(uniforms.dashWidth * 2.6f, 5.5f);
+                float shiftArc = in.arcLength + period * 0.5f;
+                float phase = shiftArc - period * floor(shiftArc / period);
+                float dx = abs(phase - period * 0.5f);
+                float dy = edgeDist * r;
+                float dist = length(float2(dx, dy));
+                coverage = 1.0f - smoothstep(r - featherCanvas, r + featherCanvas * 0.5f, dist);
+            }
+        }
+
         float alpha = uniforms.color.a * coverage;
 
         if (uniforms.toolKind > 1.5f && uniforms.toolKind < 2.5f) {
-            // Fine-grained Notability-style HB graphite core + organic paper tooth along outer edge
-            float gFine = valueNoise(in.worldPos * 6.5f);
-            float gMicro = valueNoise(in.worldPos * 16.0f + float2(11.3f, 7.1f));
-            float gFiber = valueNoise(float2(in.worldPos.x * 3.2f, in.worldPos.y * 9.8f));
-            float paperTooth = gFine * 0.45f + gMicro * 0.35f + gFiber * 0.20f;
+            // Multi-scale cotton-paper tooth + dry carbon micro-splat stipple (upright sharp core, tilted grainy shading)
+            float2 wp = in.worldPos;
+            float2 wpRot = float2(wp.x * 0.866f - wp.y * 0.5f, wp.x * 0.5f + wp.y * 0.866f);
+            float gCoarse = valueNoise(wp * 4.5f);
+            float gTooth  = valueNoise(wp * 18.0f + float2(5.1f, 9.7f));
+            float gSplat  = valueNoise(wpRot * 46.0f + float2(17.3f, 23.1f));
+            float gSpark  = valueNoise(wp * 92.0f + float2(3.7f, 31.9f));
+            float paperGrain = gTooth * 0.36f + gSplat * 0.34f + gSpark * 0.20f + gCoarse * 0.10f;
 
-            float tiltFactor = clamp((1.08f - in.altitude) / (0.28f * 3.1415926f), 0.0f, 1.0f);
-            float forceDensity = clamp(in.force * 0.55f + 0.45f, 0.30f, 1.0f);
+            float tiltFactor = clamp((1.08f - in.altitude) / (0.30f * 3.1415926f), 0.0f, 1.0f);
+            float forceDensity = clamp(in.force * 0.62f + 0.38f, 0.22f, 1.0f);
 
-            float radialBreakup = smoothstep(0.35f, 1.0f, edgeDist);
-            float low = mix(0.18f, 0.42f, radialBreakup) + tiltFactor * 0.14f - (forceDensity - 0.5f) * 0.14f;
-            float grainMask = smoothstep(low - 0.16f, low + 0.24f, paperTooth);
-            float coreRichness = mix(0.84f, 1.0f, grainMask);
-            float edgeFeather = 1.0f - smoothstep(0.60f, 1.0f, edgeDist) * mix(0.45f, 0.78f, 1.0f - grainMask);
-            float graphiteBaseOpacity = mix(0.86f, 0.58f, tiltFactor);
-            alpha *= mix(coreRichness, grainMask, radialBreakup) * edgeFeather * graphiteBaseOpacity;
+            float radialEdge = smoothstep(0.18f, 0.96f, edgeDist);
+            float threshold = mix(0.22f, 0.56f, radialEdge) + tiltFactor * 0.24f - (forceDensity - 0.5f) * 0.22f;
+            float toothMask = smoothstep(threshold - 0.18f, threshold + 0.18f, paperGrain);
+            float coreVelvet = mix(0.62f, 0.98f, toothMask);
+            float edgeDisintegrate = mix(coreVelvet, toothMask * 0.85f, radialEdge);
+            float uprightVsShaded = mix(0.92f, 0.54f, tiltFactor) * mix(0.62f, 1.0f, forceDensity);
+            alpha *= edgeDisintegrate * uprightVsShaded;
         }
 
         return float4(uniforms.color.rgb * alpha, alpha);

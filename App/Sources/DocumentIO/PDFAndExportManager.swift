@@ -23,9 +23,12 @@ public enum PDFAndExportManager {
 
         for pageIdx in 0..<pdf.pageCount {
             guard let pdfPage = pdf.page(at: pageIdx) else { continue }
-            let box = pdfPage.bounds(for: .mediaBox)
+            let crop = pdfPage.bounds(for: .cropBox)
+            let isRotated = (pdfPage.rotation % 180 != 0)
+            let uprightW = isRotated ? crop.height : crop.width
+            let uprightH = isRotated ? crop.width : crop.height
             let targetWidth = 612.0
-            let aspect = box.height / max(box.width, 1)
+            let aspect = uprightH / max(uprightW, 1)
             let scaledHeight = targetWidth * aspect
             document.pages.append(VeritasPage(
                 index: document.pages.count,
@@ -37,11 +40,60 @@ public enum PDFAndExportManager {
         }
     }
 
-    /// Exports a portable `.veritas` archive JSON payload compatible with "Open in Veritas".
-    public static func exportVeritasArchive(document: VeritasDocument) throws -> Data {
+    private struct VeritasPortableBundle: Codable {
+        var formatVersion: Int
+        var document: VeritasDocument
+        var assets: [String: Data]
+    }
+
+    /// Exports a portable `.veritas` archive containing the document + referenced assets (PDFs, images, audio, videos).
+    public static func exportVeritasArchive(document: VeritasDocument, assetDirectory: URL? = nil) throws -> Data {
         let enc = JSONEncoder()
         enc.dateEncodingStrategy = .iso8601
+
+        if let assetDirectory, FileManager.default.fileExists(atPath: assetDirectory.path) {
+            var bundledAssets: [String: Data] = [:]
+            let files = (try? FileManager.default.contentsOfDirectory(at: assetDirectory, includingPropertiesForKeys: nil)) ?? []
+            for file in files where file.isFileURL {
+                if let data = try? Data(contentsOf: file) {
+                    bundledAssets[file.lastPathComponent] = data
+                }
+            }
+            let bundle = VeritasPortableBundle(formatVersion: 2, document: document, assets: bundledAssets)
+            let raw = try enc.encode(bundle)
+            if let compressed = try? (raw as NSData).compressed(using: .zlib) as Data {
+                return compressed
+            }
+            return raw
+        }
         return try enc.encode(document)
+    }
+
+    /// Imports `.veritas` files created by any Veritas version (compressed v2 portable bundle OR legacy plain JSON).
+    public static func importVeritasArchive(from rawData: Data) throws -> (document: VeritasDocument, assets: [String: Data]) {
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .iso8601
+
+        let payloadData: Data
+        if let decompressed = try? (rawData as NSData).decompressed(using: .zlib) as Data {
+            payloadData = decompressed
+        } else {
+            payloadData = rawData
+        }
+
+        if let bundle = try? dec.decode(VeritasPortableBundle.self, from: payloadData) {
+            return (bundle.document, bundle.assets)
+        }
+        let doc = try dec.decode(VeritasDocument.self, from: payloadData)
+        return (doc, [:])
+    }
+
+    /// Deletes redundant copies left inside the app's `Documents/Inbox` folder by "Open in..." so Files app shows no duplicate PDF.
+    public static func cleanupInboxDuplicateIfNeeded(url: URL) {
+        let stdPath = url.standardizedFileURL.path
+        if stdPath.contains("/Documents/Inbox/") || stdPath.contains("\\Documents\\Inbox\\") {
+            try? FileManager.default.removeItem(at: url)
+        }
     }
 
     /// Exports an entire note (PDF backgrounds, templates, shapes, highlights, foreground ink, tapes, text) into a vector PDF.
@@ -66,12 +118,14 @@ public enum PDFAndExportManager {
                    let pdf = PDFDocument(url: assetDirectory.appendingPathComponent(pdfName)),
                    let pdfPage = pdf.page(at: pdfIdx) {
                     cg.saveGState()
-                    let media = pdfPage.bounds(for: .cropBox)
-                    let scaleX = pageRect.width / max(media.width, 1)
-                    let scaleY = pageRect.height / max(media.height, 1)
+                    let crop = pdfPage.bounds(for: .cropBox)
+                    let isRotated = (pdfPage.rotation % 180 != 0)
+                    let uprightW = max(1, isRotated ? crop.height : crop.width)
+                    let uprightH = max(1, isRotated ? crop.width : crop.height)
+                    let scaleX = pageRect.width / uprightW
+                    let scaleY = pageRect.height / uprightH
                     cg.translateBy(x: 0, y: pageRect.height)
                     cg.scaleBy(x: scaleX, y: -scaleY)
-                    cg.translateBy(x: -media.minX, y: -media.minY)
                     pdfPage.draw(with: .cropBox, to: cg)
                     cg.restoreGState()
                 } else {
@@ -274,9 +328,25 @@ public enum PDFAndExportManager {
                 path.addRect(r)
             case .circle:
                 path.addEllipse(in: r)
-            case .connector:
-                path.move(to: CGPoint(x: r.minX, y: r.midY))
-                path.addLine(to: CGPoint(x: r.maxX, y: r.midY))
+            case .connector, .arrow:
+                let sPt = shape.lineStart ?? Vec2(shape.rect.x, shape.rect.y)
+                let ePt = shape.lineEnd ?? Vec2(shape.rect.x + shape.rect.width, shape.rect.y + shape.rect.height)
+                let p1 = CGPoint(x: sPt.x, y: sPt.y + yShift)
+                let p2 = CGPoint(x: ePt.x, y: ePt.y + yShift)
+                path.move(to: p1)
+                path.addLine(to: p2)
+                if shape.kind == .arrow {
+                    let dx = p2.x - p1.x
+                    let dy = p2.y - p1.y
+                    let len = hypot(dx, dy)
+                    if len > 4.0 {
+                        let ang = atan2(dy, dx)
+                        let headLen = min(max(12.0, CGFloat(shape.strokeWidth) * 3.8), len * 0.45)
+                        path.move(to: CGPoint(x: p2.x - headLen * cos(ang - 0.52), y: p2.y - headLen * sin(ang - 0.52)))
+                        path.addLine(to: p2)
+                        path.addLine(to: CGPoint(x: p2.x - headLen * cos(ang + 0.52), y: p2.y - headLen * sin(ang + 0.52)))
+                    }
+                }
             case .triangle:
                 path.move(to: CGPoint(x: r.midX, y: r.minY))
                 path.addLine(to: CGPoint(x: r.maxX, y: r.maxY))
@@ -311,23 +381,45 @@ public enum PDFAndExportManager {
             }
         }
 
-        if let fill = shape.fillColor, shape.kind != .connector {
+        if !shape.erasedPaths.isEmpty {
+            cg.beginTransparencyLayer(auxiliaryInfo: nil)
+        }
+        if let fill = shape.fillColor, shape.kind != .connector && shape.kind != .arrow {
             cg.addPath(path)
-            cg.setFillColor(UIColor(rgba: fill).cgColor)
+            cg.setFillColor(UIColor(rgba: fill).withAlphaComponent(0.36).cgColor)
             cg.fillPath()
         }
         if shape.strokeWidth > 0 {
             cg.addPath(path)
             cg.setStrokeColor(UIColor(rgba: shape.strokeColor).cgColor)
-            cg.setLineWidth(CGFloat(shape.strokeWidth))
+            let sw = CGFloat(shape.strokeWidth)
+            cg.setLineWidth(sw)
             cg.setLineCap(.round)
             cg.setLineJoin(.round)
             if shape.dashPattern == .dashed {
-                cg.setLineDash(phase: 0, lengths: [8, 6])
+                cg.setLineDash(phase: 0, lengths: [max(sw * 2.6, 5.2), max(sw * 2.2, 5.0)])
             } else if shape.dashPattern == .dotted {
-                cg.setLineDash(phase: 0, lengths: [2, 6])
+                cg.setLineDash(phase: 0, lengths: [0.001, max(sw * 2.6, 5.5)])
             }
             cg.strokePath()
+        }
+        if !shape.erasedPaths.isEmpty {
+            cg.setBlendMode(.clear)
+            cg.setLineCap(.round)
+            cg.setLineJoin(.round)
+            for ep in shape.erasedPaths where !ep.points.isEmpty {
+                cg.setLineWidth(CGFloat(ep.radius * 2.0))
+                cg.beginPath()
+                cg.move(to: CGPoint(x: ep.points[0].x, y: ep.points[0].y + yShift))
+                for pt in ep.points.dropFirst() {
+                    cg.addLine(to: CGPoint(x: pt.x, y: pt.y + yShift))
+                }
+                if ep.points.count == 1 {
+                    cg.addLine(to: CGPoint(x: ep.points[0].x + 0.5, y: ep.points[0].y + yShift + 0.5))
+                }
+                cg.strokePath()
+            }
+            cg.endTransparencyLayer()
         }
 
         if let label = shape.labelText, !label.isEmpty {

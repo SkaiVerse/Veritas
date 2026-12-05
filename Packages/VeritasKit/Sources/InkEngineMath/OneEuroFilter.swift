@@ -100,26 +100,39 @@ public struct StrokePointFilter2D: Sendable {
     }
 
     public mutating func filter(sample: StrokeInputSample, stabilizationStrength: Double) -> StrokeInputSample {
-        // 1. One-Euro adaptive anti-jitter pass: eliminates sub-pixel digitizer tremor without magnetic pull
+        // 1. Dynamic One-Euro cutoff tuned to stabilizationStrength so Low feels smooth on circles yet snappy
         let s = min(max(stabilizationStrength, 0.0), 1.0)
-        // High minCutoff at rest + beta speed compensation ensures 0ms lag on fast flicks
+        let adaptiveCutoff = max(1.8, xFilter.minCutoff - s * 2.8)
+        let savedMinCutoff = xFilter.minCutoff
+        xFilter.minCutoff = adaptiveCutoff
+        yFilter.minCutoff = adaptiveCutoff
+
         let fx = xFilter.filter(sample.position.x, timestamp: sample.timestamp)
         let fy = yFilter.filter(sample.position.y, timestamp: sample.timestamp)
+        xFilter.minCutoff = savedMinCutoff
+        yFilter.minCutoff = savedMinCutoff
+
         let ff = fFilter.filter(sample.force, timestamp: sample.timestamp)
         let euroPoint = Vec2(fx, fy)
 
-        // 2. Gentle optional temporal boxcar blend only when user explicitly raises Stabilization slider > 0.15
+        // 2. Smooth 18ms rolling weighted average scaled smoothly from Low (0.18) -> High (0.72)
         recentPositions.append((euroPoint, sample.timestamp))
-        if recentPositions.count > 3 {
-            recentPositions.removeFirst(recentPositions.count - 3)
+        if recentPositions.count > 4 {
+            recentPositions.removeFirst(recentPositions.count - 4)
         }
-        let blendWeight = max(0.0, (s - 0.15) * 0.42)
+        let blendWeight = 0.16 + s * 0.56
         let finalPos: Vec2
-        if blendWeight > 0.005 {
-            let windowed = recentPositions.filter { (sample.timestamp - $0.timestamp) <= smoothWindowSeconds }
-            let avgSource = windowed.isEmpty ? [euroPoint] : windowed.map { $0.pos }
-            let sum = avgSource.reduce(Vec2.zero) { $0 + $1 }
-            let smoothedPos = Vec2(sum.x / Double(avgSource.count), sum.y / Double(avgSource.count))
+        let windowSec = smoothWindowSeconds + s * 0.014
+        let windowed = recentPositions.filter { (sample.timestamp - $0.timestamp) <= windowSec }
+        if windowed.count >= 2 {
+            var wSum = 0.0
+            var acc = Vec2.zero
+            for (idx, item) in windowed.enumerated() {
+                let w = Double(idx + 1)
+                acc = acc + item.pos * w
+                wSum += w
+            }
+            let smoothedPos = acc * (1.0 / max(wSum, 1.0))
             finalPos = Vec2(
                 euroPoint.x * (1.0 - blendWeight) + smoothedPos.x * blendWeight,
                 euroPoint.y * (1.0 - blendWeight) + smoothedPos.y * blendWeight

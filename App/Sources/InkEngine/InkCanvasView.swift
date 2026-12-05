@@ -28,11 +28,11 @@ public enum EraserMode: String, CaseIterable {
 public protocol InkCanvasInteractionDelegate: AnyObject {
     func canvasDidCommitStroke(_ stroke: InkStroke)
     func canvasDidRequestHoldShapeSnap(for stroke: InkStroke)
-    func canvasDidCreateInteractiveShape(kind: GeometricShapeKind, rect: RectD)
+    func canvasDidCreateInteractiveShape(kind: GeometricShapeKind, rect: RectD, lineStart: Vec2?, lineEnd: Vec2?)
     func canvasDidEraseWholeStrokes(_ ids: [UUID])
     func canvasDidPartialErase(removed: [UUID], replacements: [InkStroke])
     func canvasDidBeginEraseGesture()
-    func canvasDidEraseShapesAndTapes(from a: Vec2, to b: Vec2, radius: Double)
+    func canvasDidEraseShapesAndTapes(from a: Vec2, to b: Vec2, radius: Double, mode: EraserMode)
     func canvasDidEndEraseGesture()
     func canvasDidCompleteLasso(polygon: [Vec2], selectedIDs: [UUID])
     func canvasDidUpdateLassoDrag(translation: Vec2, ended: Bool)
@@ -41,6 +41,7 @@ public protocol InkCanvasInteractionDelegate: AnyObject {
     func canvasDidCreateTapeStrip(points: [Vec2])
     func canvasDidTapTapeStrip(id: UUID)
     func canvasDidTapTextCanvas(at point: Vec2)
+    func canvasDidSingleFingerTapCanvas(at point: Vec2)
     func canvasDidTapFillShape(at point: Vec2)
     func canvasDidRequestTwoFingerUndo()
     func canvasDidRequestThreeFingerRedo()
@@ -481,7 +482,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
             activeDrawingPageBounds = nil
             let pad = 16.0 / max(Double(renderer.viewport.zoom), 0.25)
             let hasActiveSel = (currentLassoSelectionRect?.width ?? 0) > 0 || currentLassoPolygon.count >= 3
-            if hasActiveSel && pointHitsCurrentLassoSelection(first.position, pad: pad) {
+            if hasActiveSel && lassoCombineModeIsReplace && pointHitsCurrentLassoSelection(first.position, pad: pad) {
                 isDraggingLassoSelection = true
                 lassoDragAnchor = first.position
                 lassoPoints.removeAll()
@@ -653,8 +654,11 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
             self.lastHoldMotionAnchor = nil
             renderer.activeStrokeSnapshot = nil
 
-            if finished.segments.count <= 2, let audioTime = findTappedAudioOffset(near: samples.last?.position) {
+            if finished.segments.count <= 2,
+               finished.bounds.width < 18 && finished.bounds.height < 18,
+               let audioTime = findTappedAudioOffset(near: samples.last?.position ?? finished.segments.first?.p0) {
                 interactionDelegate?.canvasDidTapStrokeWithAudio(offsetSeconds: audioTime)
+                return
             }
             interactionDelegate?.canvasDidCommitStroke(finished)
 
@@ -668,13 +672,20 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
                 let h = abs(end.y - start.y)
                 if w > 8 || h > 8 {
                     let rect = RectD(x: minX, y: minY, width: max(12, w), height: max(12, h))
-                    if activeShapeKind == .connector {
+                    if activeShapeKind == .connector || activeShapeKind == .arrow {
                         interactionDelegate?.canvasDidCreateInteractiveShape(
-                            kind: .connector,
-                            rect: RectD(x: start.x, y: start.y, width: end.x - start.x, height: end.y - start.y)
+                            kind: activeShapeKind,
+                            rect: rect,
+                            lineStart: start,
+                            lineEnd: end
                         )
                     } else {
-                        interactionDelegate?.canvasDidCreateInteractiveShape(kind: activeShapeKind, rect: rect)
+                        interactionDelegate?.canvasDidCreateInteractiveShape(
+                            kind: activeShapeKind,
+                            rect: rect,
+                            lineStart: nil,
+                            lineEnd: nil
+                        )
                     }
                 }
             }
@@ -917,13 +928,13 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
                 }
             }
         }
-        interactionDelegate?.canvasDidEraseShapesAndTapes(from: a, to: b, radius: effectiveRadius)
+        interactionDelegate?.canvasDidEraseShapesAndTapes(from: a, to: b, radius: effectiveRadius, mode: eraserMode)
     }
 
-    private func findTappedAudioOffset(near point: Vec2?) -> Double? {
+    private func findTappedAudioOffset(near point: Vec2?, radius: Double = 22.0) -> Double? {
         guard let point, let spatialIndex else { return nil }
         let pageIdx = pageHeightProvider?(point) ?? 0
-        let nearby = spatialIndex.strokesIntersecting(point: point, radius: 10, pageIndex: pageIdx)
+        let nearby = spatialIndex.strokesIntersecting(point: point, radius: radius, pageIndex: pageIdx)
         return nearby.compactMap { $0.audioOffsetSeconds }.first
     }
 
@@ -1004,6 +1015,21 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
         case .connector:
             path.move(to: pStart)
             path.addLine(to: pEnd)
+        case .arrow:
+            path.move(to: pStart)
+            path.addLine(to: pEnd)
+            let dx = pEnd.x - pStart.x
+            let dy = pEnd.y - pStart.y
+            let len = hypot(dx, dy)
+            if len > 4.0 {
+                let ang = atan2(dy, dx)
+                let headLen = min(max(12.0, CGFloat(activeBaseWidth) * renderer.viewport.zoom * 3.8), len * 0.45)
+                let wing1 = CGPoint(x: pEnd.x - headLen * cos(ang - 0.52), y: pEnd.y - headLen * sin(ang - 0.52))
+                let wing2 = CGPoint(x: pEnd.x - headLen * cos(ang + 0.52), y: pEnd.y - headLen * sin(ang + 0.52))
+                path.move(to: wing1)
+                path.addLine(to: pEnd)
+                path.addLine(to: wing2)
+            }
         case .rectangle:
             path.append(UIBezierPath(rect: rect))
         case .circle:
@@ -1117,10 +1143,30 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
         case .began, .changed:
             isPencilHovering = true
             let pt = gesture.location(in: self)
-            let radius = max(3.0, (CGFloat(activeBaseWidth) * renderer.viewport.zoom) * 0.5)
-            let rect = CGRect(x: pt.x - radius, y: pt.y - radius, width: radius * 2, height: radius * 2)
+            let rawR = activeTool == .eraser
+                ? CGFloat(eraserRadius) * renderer.viewport.zoom
+                : max(3.5, (CGFloat(activeBaseWidth) * renderer.viewport.zoom) * 0.5)
+            let rect = CGRect(x: pt.x - rawR, y: pt.y - rawR, width: rawR * 2, height: rawR * 2)
             hoverPreviewLayer.path = UIBezierPath(ovalIn: rect).cgPath
-            hoverPreviewLayer.strokeColor = UIColor(rgba: activeColor).withAlphaComponent(0.75).cgColor
+
+            let displayHoverCol: UIColor
+            if activeTool == .eraser {
+                displayHoverCol = renderer.isDarkPaper ? UIColor.white.withAlphaComponent(0.85) : UIColor.darkGray.withAlphaComponent(0.85)
+            } else if renderer.isDarkPaper {
+                let adapted = (renderer.contentMatchesTheme && activeTool != .highlighter)
+                    ? activeColor.invertedForDarkPaper()
+                    : activeColor
+                let lum = 0.2126 * adapted.r + 0.7152 * adapted.g + 0.0722 * adapted.b
+                displayHoverCol = lum < 0.25 ? UIColor.white.withAlphaComponent(0.88) : UIColor(rgba: adapted).withAlphaComponent(0.85)
+            } else {
+                displayHoverCol = UIColor(rgba: activeColor).withAlphaComponent(0.75)
+            }
+            hoverPreviewLayer.strokeColor = displayHoverCol.cgColor
+            hoverPreviewLayer.lineWidth = renderer.isDarkPaper ? 1.5 : 1.25
+            hoverPreviewLayer.shadowColor = (renderer.isDarkPaper ? UIColor.white : UIColor.black).cgColor
+            hoverPreviewLayer.shadowRadius = 1.6
+            hoverPreviewLayer.shadowOpacity = renderer.isDarkPaper ? 0.55 : 0.22
+            hoverPreviewLayer.shadowOffset = .zero
             hoverPreviewLayer.isHidden = (activePencilTouch != nil)
         default:
             isPencilHovering = false
@@ -1192,17 +1238,23 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
             interactionDelegate?.canvasDidTapTapeStrip(id: hitTape.id)
             return
         }
+        // Allow tapping Audio-Synced ink strokes with finger to jump & play audio!
+        if let audioTime = findTappedAudioOffset(near: pt, radius: 22.0) {
+            interactionDelegate?.canvasDidTapStrokeWithAudio(offsetSeconds: audioTime)
+            return
+        }
         if activeTool == .lasso {
             let pad = 16.0 / max(Double(renderer.viewport.zoom), 0.25)
             let hasActiveSel = (currentLassoSelectionRect?.width ?? 0) > 0 || currentLassoPolygon.count >= 3
             if hasActiveSel && !pointHitsCurrentLassoSelection(pt, pad: pad) {
                 interactionDelegate?.canvasDidClearLassoSelection()
-                return
             }
         }
         if activeTool == .textBox {
             interactionDelegate?.canvasDidTapTextCanvas(at: pt)
+            return
         }
+        interactionDelegate?.canvasDidSingleFingerTapCanvas(at: pt)
     }
 
     @objc private func handleTwoFingerTap(_ gesture: UITapGestureRecognizer) {

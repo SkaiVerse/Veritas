@@ -88,6 +88,12 @@ public struct VeritasApp: App {
                     .transition(.opacity)
                 }
             }
+            .onAppear {
+                UIApplication.shared.isIdleTimerDisabled = manifest.settings.keepScreenAwake
+            }
+            .onChange(of: manifest.settings.keepScreenAwake) { _, awake in
+                UIApplication.shared.isIdleTimerDisabled = awake
+            }
             .onOpenURL { url in
                 handleIncomingExternalFile(url: url)
             }
@@ -120,15 +126,14 @@ public struct VeritasApp: App {
 
     private func saveUpdatedDocument(_ doc: VeritasDocument, immediate: Bool = false) {
         syncSummary(for: doc)
-        let thumbURL = store.thumbnailURL(for: doc.id)
         if immediate {
             try? store.saveDocument(doc)
-            try? FileManager.default.removeItem(at: thumbURL)
+            store.removeThumbnails(for: doc.id)
             try? store.saveManifest(manifest)
         } else {
             store.scheduleSaveDocument(doc, debounce: 0.25)
-            DispatchQueue.global(qos: .utility).async {
-                try? FileManager.default.removeItem(at: thumbURL)
+            DispatchQueue.global(qos: .utility).async { [store, id = doc.id] in
+                store.removeThumbnails(for: id)
             }
             store.scheduleSaveManifest(manifest, debounce: 0.45)
         }
@@ -189,17 +194,28 @@ public struct VeritasApp: App {
                 AppLogManager.shared.log(.info, category: "PDF", "Opened external PDF \(url.lastPathComponent): \(doc.pages.count) pages")
             } else if ext == "veritas" || ext == "json" {
                 let data = try Data(contentsOf: url)
-                let dec = JSONDecoder()
-                dec.dateDecodingStrategy = .iso8601
-                var doc = try dec.decode(VeritasDocument.self, from: data)
+                let imported = try PDFAndExportManager.importVeritasArchive(from: data)
+                var doc = imported.document
                 doc.id = UUID()
                 doc.modifiedAt = Date()
-                saveUpdatedDocument(doc)
+                if doc.subjectId == nil {
+                    doc.subjectId = manifest.subjects.first(where: { $0.name == "Welcome" })?.id ?? manifest.subjects.first?.id
+                }
+                let assetDir = store.assetDirectory(for: doc.id)
+                if !imported.assets.isEmpty {
+                    try FileManager.default.createDirectory(at: assetDir, withIntermediateDirectories: true)
+                    for (filename, bytes) in imported.assets {
+                        try? bytes.write(to: assetDir.appendingPathComponent(filename))
+                    }
+                }
+                saveUpdatedDocument(doc, immediate: true)
                 ocrIndexer.indexEntireDocument(doc)
                 pendingSearchJump = nil
                 editorDocument = doc
                 isEditingNote = true
+                AppLogManager.shared.log(.info, category: "IMPORT", "Opened external Veritas archive \(url.lastPathComponent): \(doc.strokes.count) strokes")
             }
+            PDFAndExportManager.cleanupInboxDuplicateIfNeeded(url: url)
         } catch {
             AppLogManager.shared.log(.error, category: "IMPORT", "Failed opening external file \(url.lastPathComponent): \(error.localizedDescription)")
         }

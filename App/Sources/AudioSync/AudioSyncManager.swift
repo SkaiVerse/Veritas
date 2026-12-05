@@ -234,12 +234,76 @@ public final class AudioSyncManager: NSObject, ObservableObject, AVAudioRecorder
         isTranscribing = true
         defer { isTranscribing = false }
 
-        let req = SFSpeechURLRecognitionRequest(url: url)
-        req.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition
-        req.shouldReportPartialResults = false
         AppLogManager.shared.log(.info, category: "AUDIO", "Transcribing \(url.lastPathComponent) via \(recognizer.locale.identifier) (onDevice=\(recognizer.supportsOnDeviceRecognition))")
 
-        let outcome: (segments: [AudioTranscriptSegment], errorMessage: String?) = await withCheckedContinuation { continuation in
+        let chunkDurationSeconds: Double = 40.0
+        var allSegments: [AudioTranscriptSegment] = []
+        var lastChunkError: String? = nil
+
+        if let audioFile = try? AVAudioFile(forReading: url) {
+            let sampleRate = audioFile.processingFormat.sampleRate
+            let totalFrames = audioFile.length
+            let totalDuration = sampleRate > 0 ? Double(totalFrames) / sampleRate : 0
+
+            if totalDuration > chunkDurationSeconds + 2.0 && sampleRate > 0 {
+                let framesPerChunk = AVAudioFrameCount(chunkDurationSeconds * sampleRate)
+                var currentFrame: AVAudioFramePosition = 0
+                var chunkIndex = 0
+                while currentFrame < totalFrames {
+                    let remaining = totalFrames - currentFrame
+                    let toRead = AVAudioFrameCount(min(AVAudioFramePosition(framesPerChunk), remaining))
+                    guard toRead > 0,
+                          let buf = AVAudioPCMBuffer(pcmFormat: audioFile.processingFormat, frameCapacity: toRead) else {
+                        break
+                    }
+                    audioFile.framePosition = currentFrame
+                    try? audioFile.read(into: buf, frameCount: toRead)
+                    let chunkURL = FileManager.default.temporaryDirectory
+                        .appendingPathComponent("veritas_chunk_\(UUID().uuidString)_\(chunkIndex).caf")
+                    defer { try? FileManager.default.removeItem(at: chunkURL) }
+                    if let outFile = try? AVAudioFile(forWriting: chunkURL, settings: audioFile.processingFormat.settings) {
+                        try? outFile.write(from: buf)
+                    }
+                    let offsetSec = Double(currentFrame) / sampleRate
+                    let chunkOutcome = await recognizeSingleAudioFile(recognizer: recognizer, fileURL: chunkURL, timeOffsetSeconds: offsetSec)
+                    allSegments.append(contentsOf: chunkOutcome.segments)
+                    if let err = chunkOutcome.errorMessage, chunkOutcome.segments.isEmpty {
+                        lastChunkError = err
+                    }
+                    currentFrame += AVAudioFramePosition(toRead)
+                    chunkIndex += 1
+                }
+            } else {
+                let single = await recognizeSingleAudioFile(recognizer: recognizer, fileURL: url, timeOffsetSeconds: 0)
+                allSegments = single.segments
+                lastChunkError = single.errorMessage
+            }
+        } else {
+            let single = await recognizeSingleAudioFile(recognizer: recognizer, fileURL: url, timeOffsetSeconds: 0)
+            allSegments = single.segments
+            lastChunkError = single.errorMessage
+        }
+
+        if allSegments.isEmpty {
+            let msg = lastChunkError ?? "No speech detected in audio recording."
+            lastError = msg
+            AppLogManager.shared.log(.warning, category: "AUDIO", msg)
+        } else {
+            AppLogManager.shared.log(.info, category: "AUDIO", "Transcribed \(allSegments.count) segments across full audio")
+        }
+        return allSegments
+    }
+
+    private func recognizeSingleAudioFile(
+        recognizer: SFSpeechRecognizer,
+        fileURL: URL,
+        timeOffsetSeconds: Double
+    ) async -> (segments: [AudioTranscriptSegment], errorMessage: String?) {
+        let req = SFSpeechURLRecognitionRequest(url: fileURL)
+        req.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition
+        req.shouldReportPartialResults = false
+
+        return await withCheckedContinuation { continuation in
             var didResume = false
             recognizer.recognitionTask(with: req) { result, error in
                 if didResume { return }
@@ -252,24 +316,16 @@ public final class AudioSyncManager: NSObject, ObservableObject, AVAudioRecorder
                     didResume = true
                     let segs = result.bestTranscription.segments.map { seg in
                         AudioTranscriptSegment(
-                            startSeconds: seg.timestamp,
-                            endSeconds: seg.timestamp + seg.duration,
+                            startSeconds: timeOffsetSeconds + seg.timestamp,
+                            endSeconds: timeOffsetSeconds + seg.timestamp + seg.duration,
                             text: seg.substring
                         )
                     }
-                    let msg = segs.isEmpty ? "No speech detected in audio recording." : nil
+                    let msg = segs.isEmpty ? "No speech detected in segment." : nil
                     continuation.resume(returning: (segs, msg))
                 }
             }
         }
-
-        if let msg = outcome.errorMessage {
-            lastError = msg
-            AppLogManager.shared.log(.warning, category: "AUDIO", msg)
-        } else {
-            AppLogManager.shared.log(.info, category: "AUDIO", "Transcribed \(outcome.segments.count) segments")
-        }
-        return outcome.segments
     }
 
     private func startTimer() {

@@ -627,7 +627,7 @@ public struct LibraryRootView: View {
                 Button {
                     showUniversalImportPicker = true
                 } label: {
-                    Label("Import (.ntb / .note / .pdf)", systemImage: "square.and.arrow.down")
+                    Label("Import (.ntb / .note / .veritas / .pdf)", systemImage: "square.and.arrow.down")
                 }
                 Button {
                     sidebarDestination = .templates
@@ -675,7 +675,7 @@ public struct LibraryRootView: View {
 
                 quickActionCard(
                     title: "Import a file",
-                    subtitle: ".ntb, .note, or .pdf",
+                    subtitle: ".ntb, .note, .veritas, or .pdf",
                     icon: "square.and.arrow.down.fill",
                     tint: .green
                 ) {
@@ -1204,7 +1204,26 @@ public struct LibraryRootView: View {
                     manifest.summaries.insert(NoteCardSummary(from: doc), at: 0)
                     ocrIndexer.indexEntireDocument(doc)
                     AppLogManager.shared.log(.info, category: "PDF", "Imported PDF \(url.lastPathComponent): \(doc.pages.count) pages")
+                } else if ext == "veritas" || ext == "json" {
+                    let data = try Data(contentsOf: url)
+                    let imported = try PDFAndExportManager.importVeritasArchive(from: data)
+                    var doc = imported.document
+                    doc.id = UUID()
+                    doc.subjectId = targetSubject
+                    doc.modifiedAt = Date()
+                    let assetDir = store.assetDirectory(for: doc.id)
+                    if !imported.assets.isEmpty {
+                        try FileManager.default.createDirectory(at: assetDir, withIntermediateDirectories: true)
+                        for (name, bytes) in imported.assets {
+                            try? bytes.write(to: assetDir.appendingPathComponent(name))
+                        }
+                    }
+                    try store.saveDocument(doc)
+                    manifest.summaries.insert(NoteCardSummary(from: doc), at: 0)
+                    ocrIndexer.indexEntireDocument(doc)
+                    AppLogManager.shared.log(.info, category: "IMPORT", "Imported Veritas archive \(url.lastPathComponent): \(doc.strokes.count) strokes")
                 }
+                PDFAndExportManager.cleanupInboxDuplicateIfNeeded(url: url)
             } catch {
                 importErrorAlertMessage = "Failed to import \(url.lastPathComponent): \(error.localizedDescription)"
                 AppLogManager.shared.log(.error, category: "IMPORT", "Import failed for \(url.lastPathComponent): \(error.localizedDescription)")
@@ -1374,8 +1393,12 @@ private struct CachedNoteThumbnailView: View {
 
     @State private var renderedImage: UIImage?
 
+    private var themeVariantTag: String {
+        "\(isDark ? "dark" : "light")_\(contentMatchesTheme ? "a" : "r")"
+    }
+
     private var cacheKey: String {
-        "\(card.id.uuidString)_\(Int(card.modifiedAt.timeIntervalSince1970))_\(isDark)"
+        "\(card.id.uuidString)_\(Int(card.modifiedAt.timeIntervalSince1970))_\(themeVariantTag)"
     }
 
     var body: some View {
@@ -1401,9 +1424,9 @@ private struct CachedNoteThumbnailView: View {
             return
         }
 
-        let thumbURL = store.thumbnailURL(for: card.id)
+        let thumbURL = store.thumbnailURL(for: card.id, variant: themeVariantTag)
         let img: UIImage? = await Task.detached(priority: .utility) {
-            // Fast path: check disk PNG if newer than card.modifiedAt
+            // Fast path: check theme-specific disk PNG if newer than card.modifiedAt
             if let attrs = try? FileManager.default.attributesOfItem(atPath: thumbURL.path),
                let modDate = attrs[.modificationDate] as? Date,
                modDate >= card.modifiedAt,
@@ -1448,12 +1471,14 @@ private struct CachedNoteThumbnailView: View {
                let pdfDoc = PDFDocument(url: store.assetDirectory(for: doc.id).appendingPathComponent(pdfName)),
                let pdfPage = pdfDoc.page(at: pdfIdx) {
                 let crop = pdfPage.bounds(for: .cropBox)
+                let isRotated = (pdfPage.rotation % 180 != 0)
+                let uprightW = max(1, isRotated ? crop.height : crop.width)
+                let uprightH = max(1, isRotated ? crop.width : crop.height)
                 cg.saveGState()
                 UIColor.white.setFill()
                 cg.fill(CGRect(origin: .zero, size: size))
                 cg.translateBy(x: 0, y: size.height)
-                cg.scaleBy(x: size.width / max(crop.width, 1), y: -(size.height / max(crop.height, 1)))
-                cg.translateBy(x: -crop.minX, y: -crop.minY)
+                cg.scaleBy(x: size.width / uprightW, y: -(size.height / uprightH))
                 pdfPage.draw(with: .cropBox, to: cg)
                 cg.restoreGState()
             }
@@ -1511,7 +1536,8 @@ private struct UniversalFileImportPicker: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
         let ntbType = UTType(filenameExtension: "ntb") ?? .data
         let noteType = UTType(filenameExtension: "note") ?? .data
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [ntbType, noteType, .pdf], asCopy: true)
+        let veritasType = UTType(filenameExtension: "veritas") ?? UTType("com.veritas.notes.veritasnote") ?? .data
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [ntbType, noteType, veritasType, .pdf, .zip, .json], asCopy: true)
         picker.allowsMultipleSelection = true
         picker.delegate = context.coordinator
         return picker

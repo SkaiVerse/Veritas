@@ -144,8 +144,21 @@ public final class VeritasLibraryStore: @unchecked Sendable {
         notesDirectory.appendingPathComponent("\(id.uuidString).veritas.json")
     }
 
-    public func thumbnailURL(for id: UUID) -> URL {
-        thumbnailsDirectory.appendingPathComponent("\(id.uuidString).png")
+    public func thumbnailURL(for id: UUID, variant: String = "") -> URL {
+        let suffix = variant.isEmpty ? "" : "_\(variant)"
+        return thumbnailsDirectory.appendingPathComponent("\(id.uuidString)\(suffix).png")
+    }
+
+    public func removeThumbnails(for id: UUID) {
+        let prefix = id.uuidString
+        let files = (try? FileManager.default.contentsOfDirectory(at: thumbnailsDirectory, includingPropertiesForKeys: nil)) ?? []
+        for f in files where f.lastPathComponent.hasPrefix(prefix) {
+            try? FileManager.default.removeItem(at: f)
+        }
+    }
+
+    public var stickersDirectory: URL {
+        rootDirectory.appendingPathComponent("Stickers", isDirectory: true)
     }
 
     public func assetDirectory(for noteId: UUID) -> URL {
@@ -186,7 +199,7 @@ public final class VeritasLibraryStore: @unchecked Sendable {
 
     public func deleteDocumentPermanently(id: UUID) throws {
         try? FileManager.default.removeItem(at: noteURL(for: id))
-        try? FileManager.default.removeItem(at: thumbnailURL(for: id))
+        removeThumbnails(for: id)
         try? FileManager.default.removeItem(at: assetDirectory(for: id))
     }
 

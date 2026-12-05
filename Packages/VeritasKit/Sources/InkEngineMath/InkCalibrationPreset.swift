@@ -36,12 +36,12 @@ public struct InkCalibrationPreset: Codable, Hashable, Sendable {
         maxWidthRatio: Double = 1.24,
         velocityInfluenceWeight: Double = 0.62,
         velocityReferenceCeiling: Double = 700.0,
-        oneEuroMinCutoff: Double = 7.5,
-        oneEuroBeta: Double = 0.045,
-        oneEuroDerivativeCutoff: Double = 1.5,
+        oneEuroMinCutoff: Double = 5.2,
+        oneEuroBeta: Double = 0.032,
+        oneEuroDerivativeCutoff: Double = 1.4,
         stabilizationStrength: Double = 0.12,
-        taperStartLength: Double = 3.0,
-        taperEndLength: Double = 8.5,
+        taperStartLength: Double = 1.8,
+        taperEndLength: Double = 4.2,
         enablePredictedTouches: Bool = true,
         pageWidthScaleFactor: Double = 612.0 / 768.0
     ) {
@@ -73,6 +73,22 @@ public struct InkCalibrationPreset: Codable, Hashable, Sendable {
 
     /// Highlighter width dots.
     public static let quickHighlighterSizes: [Double] = [9.5625, 15.9375, 23.90625]
+
+    /// Full 12 sizes for Tape, Eraser & Pointer width parity matching Pen.
+    public static let notabilityTapeWidths: [Double] = [
+        8.0, 11.0, 14.0, 18.0, 22.0, 24.0,
+        28.0, 32.0, 36.0, 42.0, 48.0, 56.0
+    ]
+
+    public static let notabilityEraserRadii: [Double] = [
+        4.0, 6.0, 8.0, 10.0, 12.0, 14.0,
+        18.0, 22.0, 26.0, 32.0, 38.0, 46.0
+    ]
+
+    public static let notabilityPointerWidths: [Double] = [
+        2.5, 3.5, 4.5, 5.5, 7.0, 8.5,
+        10.0, 12.0, 14.0, 16.0, 20.0, 24.0
+    ]
 
     /// Generates clean copy-pasteable preset text for the HUD "Copy Preset" button.
     public func formattedPresetReport() -> String {

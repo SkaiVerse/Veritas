@@ -176,5 +176,78 @@ final class InkPhysicsTests: XCTestCase {
         XCTAssertEqual(decodedShape.cornerRadius, 0)
         XCTAssertEqual(decodedShape.isLocked, false)
         XCTAssertNil(decodedShape.polygonSides)
+        XCTAssertTrue(decodedShape.erasedPaths.isEmpty)
+        XCTAssertNil(decodedShape.lineStart)
+    }
+
+    func testHoldToSnapRecognizesSingleStrokeArrow() {
+        var pts: [Vec2] = []
+        for i in 0...16 {
+            pts.append(Vec2(20.0 + Double(i) * 10.0, 100.0))
+        }
+        pts.append(Vec2(165.0, 86.0))
+        pts.append(Vec2(150.0, 74.0))
+
+        var segs: [CubicInkSegment] = []
+        for i in 0..<(pts.count - 1) {
+            segs.append(CubicInkSegment(
+                p0: pts[i], cp1: pts[i], cp2: pts[i + 1], p1: pts[i + 1],
+                width0: 3.1875, width1: 3.1875
+            ))
+        }
+        let stroke = InkStroke(tool: .pen, segments: segs)
+        let snap = HoldToSnapRecognizer.recognize(stroke: stroke)
+        if case .arrow(let start, let end) = snap {
+            XCTAssertEqual(start.x, 20.0, accuracy: 1.0)
+            XCTAssertEqual(end.x, 180.0, accuracy: 2.0)
+        } else {
+            XCTFail("Expected arrow recognition, got \(String(describing: snap))")
+        }
+    }
+
+    func testBluntPenCapDoesNotPinchToNeedle() {
+        var segs: [CubicInkSegment] = []
+        for i in 0..<10 {
+            segs.append(CubicInkSegment(
+                p0: Vec2(Double(i) * 10.0, 50.0),
+                cp1: Vec2(Double(i) * 10.0 + 3.0, 50.0),
+                cp2: Vec2(Double(i) * 10.0 + 7.0, 50.0),
+                p1: Vec2(Double(i + 1) * 10.0, 50.0),
+                width0: 4.0,
+                width1: 4.0
+            ))
+        }
+        InkWidthPhysics.applyTaper(to: &segs, tool: .pen, startTaperLength: 2.0, endTaperLength: 4.2)
+        XCTAssertGreaterThanOrEqual(segs.first!.width0, 3.5)
+        XCTAssertGreaterThanOrEqual(segs.last!.width1, 3.5)
+    }
+
+    func testVeritasDocumentExtendedCodableDefaults() throws {
+        let doc = VeritasDocument(
+            title: "Media & Stickers Test",
+            shapes: [
+                ShapeObject(
+                    kind: .arrow,
+                    rect: RectD(x: 10, y: 20, width: 100, height: 40),
+                    strokeColor: .black,
+                    lineStart: Vec2(10, 60),
+                    lineEnd: Vec2(110, 20),
+                    erasedPaths: [ErasedMaskPath(points: [Vec2(40, 40)], radius: 10)]
+                )
+            ],
+            stickers: [StickerObject(stickerKind: "noteYellow", rect: RectD(x: 50, y: 50, width: 200, height: 200))],
+            mediaEmbeds: [MediaEmbedObject(kind: .webArticle, title: "Docs", urlString: "https://apple.com", rect: RectD(x: 60, y: 280, width: 300, height: 80))]
+        )
+        let enc = JSONEncoder()
+        enc.dateEncodingStrategy = .iso8601
+        let data = try enc.encode(doc)
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .iso8601
+        let decoded = try dec.decode(VeritasDocument.self, from: data)
+        XCTAssertEqual(decoded.stickers.count, 1)
+        XCTAssertEqual(decoded.mediaEmbeds.count, 1)
+        XCTAssertEqual(decoded.shapes.first?.kind, .arrow)
+        XCTAssertEqual(decoded.shapes.first?.erasedPaths.count, 1)
+        XCTAssertEqual(decoded.shapes.first?.lineStart, Vec2(10, 60))
     }
 }

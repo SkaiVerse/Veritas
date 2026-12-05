@@ -70,5 +70,7 @@ targets:
       - sdk: PhotosUI.framework
       - sdk: VisionKit.framework
       - sdk: UniformTypeIdentifiers.framework
+      - sdk: AVKit.framework
+      - sdk: WebKit.framework
     scheme:
       testTargets: []

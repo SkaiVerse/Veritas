@@ -57,23 +57,30 @@ public final class VisionOCRIndexer: @unchecked Sendable {
     private func indexPageNow(document: VeritasDocument, pageIndex: Int) {
         guard let ftsIndex, pageIndex >= 0, pageIndex < document.pages.count else { return }
         let page = document.pages[pageIndex]
+        let pageOriginY: Double = {
+            guard document.layoutMode != .whiteboard, pageIndex > 0 else { return 0.0 }
+            var y = 0.0
+            for i in 0..<pageIndex {
+                y += document.pages[i].height + 16.0
+            }
+            return y
+        }()
         let pageStrokes = document.strokes.filter { $0.pageIndex == pageIndex }
         let pageTexts = document.textBoxes.filter { $0.pageIndex == pageIndex }
 
         var snippets: [RecognizedPageSnippet] = []
 
-        // 1. Index typed text boxes directly with exact normalized boxes
+        // 1. Index typed text boxes with page-relative normalized coordinates
         for box in pageTexts where !box.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let nr = RectD(
-                x: box.rect.x / max(page.width, 1),
-                y: box.rect.y / max(page.height, 1),
-                width: box.rect.width / max(page.width, 1),
-                height: box.rect.height / max(page.height, 1)
-            )
-            snippets.append(RecognizedPageSnippet(text: box.text, normalizedRect: nr, sourceType: "typed"))
+            let localY = box.rect.y - pageOriginY
+            let nx = max(0.0, min(0.98, box.rect.x / max(page.width, 1)))
+            let ny = max(0.0, min(0.98, localY / max(page.height, 1)))
+            let nw = max(0.02, min(1.0 - nx, box.rect.width / max(page.width, 1)))
+            let nh = max(0.02, min(1.0 - ny, box.rect.height / max(page.height, 1)))
+            snippets.append(RecognizedPageSnippet(text: box.text, normalizedRect: RectD(x: nx, y: ny, width: nw, height: nh), sourceType: "typed"))
         }
 
-        // 2. Index embedded PDF text layer OR run Vision OCR on scanned PDF pages
+        // 2. Index embedded PDF text layer OR run Vision OCR on scanned PDF pages (handles page rotation + cropBox!)
         if let pdfName = page.pdfAssetFilename,
            let pdfIdx = page.pdfPageIndex {
             let pdfURL = assetsRootDirectory
@@ -82,6 +89,10 @@ public final class VisionOCRIndexer: @unchecked Sendable {
             if let pdfDoc = PDFDocument(url: pdfURL),
                let pdfPage = pdfDoc.page(at: pdfIdx) {
                 let crop = pdfPage.bounds(for: .cropBox)
+                let isRotated = (pdfPage.rotation % 180 != 0)
+                let uprightW = max(1.0, Double(isRotated ? crop.height : crop.width))
+                let uprightH = max(1.0, Double(isRotated ? crop.width : crop.height))
+                let pageTx = pdfPage.transform(for: .cropBox)
                 let rawPDFText = pdfPage.string ?? ""
                 let trimmedPDF = rawPDFText.trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -95,11 +106,12 @@ public final class VisionOCRIndexer: @unchecked Sendable {
                             var normRect = RectD(x: 0.05, y: 0.05, width: 0.90, height: 0.05)
                             if let selection = pdfPage.selection(for: lineRange) {
                                 let sb = selection.bounds(for: pdfPage)
-                                if !sb.isEmpty, crop.width > 1, crop.height > 1 {
-                                    let nx = max(0.0, min(0.98, (sb.origin.x - crop.origin.x) / crop.width))
-                                    let nw = max(0.02, min(1.0 - nx, sb.size.width / crop.width))
-                                    let nh = max(0.015, min(1.0, sb.size.height / crop.height))
-                                    let nyBottom = (sb.origin.y - crop.origin.y) / crop.height
+                                if !sb.isEmpty {
+                                    let tb = sb.applying(pageTx)
+                                    let nx = max(0.0, min(0.98, Double(tb.minX) / uprightW))
+                                    let nw = max(0.02, min(1.0 - nx, Double(tb.width) / uprightW))
+                                    let nh = max(0.015, min(1.0, Double(tb.height) / uprightH))
+                                    let nyBottom = Double(tb.minY) / uprightH
                                     let nyTop = max(0.0, min(0.98, 1.0 - nyBottom - nh))
                                     normRect = RectD(x: nx, y: nyTop, width: nw, height: nh)
                                 }
@@ -124,9 +136,9 @@ public final class VisionOCRIndexer: @unchecked Sendable {
             }
         }
 
-        // 3. Render handwritten ink to offscreen high-contrast monochrome bitmap (3x scale + 36pt margin) & run VNRecognizeTextRequest
+        // 3. Render handwritten ink relative to this page's origin (fixes Page 2+ blank OCR images!)
         if !pageStrokes.isEmpty,
-           let rendered = renderStrokesForOCR(pageStrokes, pageSize: CGSize(width: page.width, height: page.height)) {
+           let rendered = renderStrokesForOCR(pageStrokes, pageSize: CGSize(width: page.width, height: page.height), pageOriginY: pageOriginY) {
             let inkOCR = performVisionOCR(
                 on: rendered.image,
                 languageCode: document.handwritingLanguage,
@@ -197,10 +209,13 @@ public final class VisionOCRIndexer: @unchecked Sendable {
 
     private func renderPDFPageForOCR(_ pdfPage: PDFPage) -> CGImage? {
         let crop = pdfPage.bounds(for: .cropBox)
-        guard crop.width > 1, crop.height > 1 else { return nil }
-        let targetW = min(max(Int(crop.width * 2.5), 1100), 2600)
-        let scale = CGFloat(targetW) / crop.width
-        let targetH = max(256, min(3600, Int(crop.height * scale)))
+        let isRotated = (pdfPage.rotation % 180 != 0)
+        let uprightW = isRotated ? crop.height : crop.width
+        let uprightH = isRotated ? crop.width : crop.height
+        guard uprightW > 1, uprightH > 1 else { return nil }
+        let targetW = min(max(Int(uprightW * 2.5), 1100), 2600)
+        let scale = CGFloat(targetW) / uprightW
+        let targetH = max(256, min(3600, Int(uprightH * scale)))
 
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1.0
@@ -212,13 +227,12 @@ public final class VisionOCRIndexer: @unchecked Sendable {
             cg.fill(CGRect(x: 0, y: 0, width: targetW, height: targetH))
             cg.translateBy(x: 0, y: CGFloat(targetH))
             cg.scaleBy(x: scale, y: -scale)
-            cg.translateBy(x: -crop.minX, y: -crop.minY)
             pdfPage.draw(with: .cropBox, to: cg)
         }
         return img.cgImage
     }
 
-    private func renderStrokesForOCR(_ strokes: [InkStroke], pageSize: CGSize) -> (image: CGImage, drawRect: CGRect)? {
+    private func renderStrokesForOCR(_ strokes: [InkStroke], pageSize: CGSize, pageOriginY: Double) -> (image: CGImage, drawRect: CGRect)? {
         let margin: CGFloat = 36.0
         let unionRect = strokes.dropFirst().reduce(strokes[0].bounds) { $0.union($1.bounds) }
         let rawBounds = pageSize.width > 1600
@@ -240,7 +254,7 @@ public final class VisionOCRIndexer: @unchecked Sendable {
             cg.fill(CGRect(x: 0, y: 0, width: targetW, height: targetH))
 
             cg.scaleBy(x: scale, y: scale)
-            cg.translateBy(x: -drawBounds.origin.x, y: -drawBounds.origin.y)
+            cg.translateBy(x: -drawBounds.origin.x, y: -drawBounds.origin.y - CGFloat(pageOriginY))
             cg.setLineCap(.round)
             cg.setLineJoin(.round)
             cg.setStrokeColor(UIColor.black.cgColor)

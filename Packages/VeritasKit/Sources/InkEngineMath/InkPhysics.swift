@@ -89,27 +89,30 @@ public enum InkWidthPhysics {
         let totalLen = cumulative.last ?? 0
         guard totalLen > 1.0 else { return }
 
+        let startFloor: Double = (tool == .pen) ? 0.92 : 0.85
+        let endFloor: Double = (tool == .pen) ? 0.90 : 0.78
+
         for i in 0..<segments.count {
             let dStart0 = cumulative[i]
             let dStart1 = cumulative[i + 1]
             let dEnd0 = totalLen - dStart0
             let dEnd1 = totalLen - dStart1
 
-            let sFactor0 = startTaperLength > 0 ? min(1.0, max(0.55, dStart0 / startTaperLength)) : 1.0
-            let sFactor1 = startTaperLength > 0 ? min(1.0, max(0.55, dStart1 / startTaperLength)) : 1.0
+            let sFactor0 = startTaperLength > 0 ? (startFloor + (1.0 - startFloor) * min(1.0, max(0.0, dStart0 / startTaperLength))) : 1.0
+            let sFactor1 = startTaperLength > 0 ? (startFloor + (1.0 - startFloor) * min(1.0, max(0.0, dStart1 / startTaperLength))) : 1.0
 
-            // Smooth cosine fade at lift-off tail down to 0.32x width
+            // Gentle Notability-matched rounded end without needle points
             let eFactor0: Double
             if endTaperLength > 0 && dEnd0 < endTaperLength && totalLen > 8.0 {
                 let u = min(max(dEnd0 / endTaperLength, 0.0), 1.0)
-                eFactor0 = 0.32 + 0.68 * (0.5 - 0.5 * cos(u * .pi))
+                eFactor0 = endFloor + (1.0 - endFloor) * (0.5 - 0.5 * cos(u * .pi))
             } else {
                 eFactor0 = 1.0
             }
             let eFactor1: Double
             if endTaperLength > 0 && dEnd1 < endTaperLength && totalLen > 8.0 {
                 let u = min(max(dEnd1 / endTaperLength, 0.0), 1.0)
-                eFactor1 = 0.32 + 0.68 * (0.5 - 0.5 * cos(u * .pi))
+                eFactor1 = endFloor + (1.0 - endFloor) * (0.5 - 0.5 * cos(u * .pi))
             } else {
                 eFactor1 = 1.0
             }
@@ -179,8 +182,8 @@ public final class LiveInkStrokeBuilder {
             beta: preset.oneEuroBeta,
             dCutoff: preset.oneEuroDerivativeCutoff
         )
-        // Minimum knot separation in canvas points prevents 240Hz digitizer quantization wobble
-        let minKnotDistance = 1.65
+        // Minimum knot separation in canvas points prevents 240Hz digitizer quantization wobble on curves
+        let minKnotDistance = 2.4 + min(max(preset.stabilizationStrength, 0.0), 1.0) * 2.2
 
         for raw in samples {
             let filtered = pointFilter.filter(sample: raw, stabilizationStrength: preset.stabilizationStrength)
@@ -312,7 +315,13 @@ public final class LiveInkStrokeBuilder {
             )
             all = [dot]
         } else {
-            all = finalizedSegments + speculativeSegments
+            // Corner-preserving geometry fairing removes polygonal facets on circles & curves cleanly
+            let fairSamples = applyCurvatureFairing(to: committedSamples, strength: preset.stabilizationStrength)
+            all = []
+            all.reserveCapacity(max(0, fairSamples.count - 1))
+            for i in 0..<(fairSamples.count - 1) {
+                all.append(fitCatmullRomSegment(samples: fairSamples, widths: committedWidths, index: i))
+            }
             InkWidthPhysics.applyTaper(
                 to: &all,
                 tool: tool,
@@ -332,6 +341,33 @@ public final class LiveInkStrokeBuilder {
             audioOffsetSeconds: audioOffsetSeconds,
             segments: all
         )
+    }
+
+    private func applyCurvatureFairing(to input: [StrokeInputSample], strength: Double) -> [StrokeInputSample] {
+        guard input.count >= 5 else { return input }
+        var cur = input
+        let passes = strength >= 0.45 ? 3 : 2
+        let weight = 0.16 + min(max(strength, 0.0), 1.0) * 0.14
+        for _ in 0..<passes {
+            var next = cur
+            for i in 1..<(cur.count - 1) {
+                let d0 = cur[i].position - cur[i - 1].position
+                let d1 = cur[i + 1].position - cur[i].position
+                if d0.lengthSquared > 0.25 && d1.lengthSquared > 0.25 {
+                    let u0 = d0.normalized()
+                    let u1 = d1.normalized()
+                    // Preserve sharp handwritten corners while smoothing curved arcs & circles
+                    if (u0.x * u1.x + u0.y * u1.y) >= 0.70 {
+                        let p = cur[i].position * (1.0 - 2.0 * weight)
+                            + cur[i - 1].position * weight
+                            + cur[i + 1].position * weight
+                        next[i].position = p
+                    }
+                }
+            }
+            cur = next
+        }
+        return cur
     }
 
     private func buildPendingTipSegment() -> CubicInkSegment? {
@@ -636,19 +672,8 @@ public enum StrokeTessellator {
             lastValidDir = tangent
             let hw = Float(max(cur.width * 0.5, 0.45))
 
-            // Optional dashed / dotted visibility encoded via zero half-width gaps
-            let gapVisible: Bool
-            switch dashPattern {
-            case .solid:
-                gapVisible = true
-            case .dashed:
-                let period = max(baseWidth * 4.5, 8.0)
-                gapVisible = cur.arc.truncatingRemainder(dividingBy: period) < (baseWidth * 2.5)
-            case .dotted:
-                let period = max(baseWidth * 2.4, 5.0)
-                gapVisible = cur.arc.truncatingRemainder(dividingBy: period) < (baseWidth * 0.9)
-            }
-            let effectiveHW = gapVisible ? hw : 0.0
+            // Keep full ribbon width across dashed/dotted strokes; crisp circular/capsule SDF dashes run in inkFragmentShader!
+            let effectiveHW = hw
 
             let dirsToEmit = bevelPairs ?? [tangent]
             for dir in dirsToEmit {
@@ -745,13 +770,14 @@ public enum StrokeTessellator {
 public enum HoldToSnapRecognizer {
     public enum RecognizedShape: Sendable {
         case line(start: Vec2, end: Vec2)
+        case arrow(start: Vec2, end: Vec2)
         case circle(center: Vec2, radius: Double)
         case ellipse(rect: RectD)
         case rectangle(rect: RectD)
         case triangle(vertices: [Vec2])
     }
 
-    /// Inspects a completed freehand stroke on pause-and-hold and snaps to clean geometry while preserving ellipses and right-angle triangles.
+    /// Inspects a completed freehand stroke on pause-and-hold and snaps to clean geometry while preserving ellipses, arrows, and right-angle triangles.
     public static func recognize(stroke: InkStroke) -> RecognizedShape? {
         let pts = stroke.segments.map { $0.p0 } + (stroke.segments.last.map { [$0.p1] } ?? [])
         guard pts.count >= 4, let first = pts.first, let last = pts.last else { return nil }
@@ -762,6 +788,11 @@ public enum HoldToSnapRecognizer {
         let endDist = first.distance(to: last)
         let bounds = RectD.bounding(points: pts)
         let diag = hypot(bounds.width, bounds.height)
+
+        // 0. Open Single-Stroke Arrow check (shaft + sharp foldback chevron at tip)
+        if let arrow = recognizeArrow(pts: pts, totalLen: totalLen) {
+            return arrow
+        }
 
         // 1. Open Straight Line check (end-to-end ratio >= 0.94)
         if endDist / max(totalLen, 1.0) >= 0.94 && endDist > 24.0 {
@@ -825,6 +856,63 @@ public enum HoldToSnapRecognizer {
             return .triangle(vertices: tri)
         }
         return .rectangle(rect: bounds)
+    }
+
+    private static func recognizeArrow(pts: [Vec2], totalLen: Double) -> RecognizedShape? {
+        guard pts.count >= 6, let first = pts.first else { return nil }
+        // Find the sharpest turnaround tip in the final 45% of the stroke where a straight shaft becomes a head wing
+        var cum = [Double](repeating: 0, count: pts.count)
+        for i in 1..<pts.count {
+            cum[i] = cum[i - 1] + pts[i - 1].distance(to: pts[i])
+        }
+        var bestIdx: Int?
+        var bestScore = -1.0
+        for i in 2..<(pts.count - 1) {
+            let sFrac = cum[i] / max(totalLen, 1.0)
+            guard sFrac >= 0.42 && sFrac <= 0.93 else { continue }
+            let tip = pts[i]
+            let shaftChord = first.distance(to: tip)
+            let shaftPathLen = cum[i]
+            let headPathLen = totalLen - shaftPathLen
+            guard shaftChord >= 24.0, shaftPathLen > 1.0 else { continue }
+            guard (shaftChord / shaftPathLen) >= 0.87 else { continue }
+            guard headPathLen >= 8.0, headPathLen <= shaftChord * 1.15 else { continue }
+
+            let shaftDir = (tip - first).normalized()
+            // Check that head moves back alongside -shaftDir at an acute wing angle
+            let tailEnd = pts.last!
+            let wingVec = tailEnd - tip
+            if wingVec.length >= 6.0 {
+                let wingDir = wingVec.normalized()
+                let dotBack = -(shaftDir.x * wingDir.x + shaftDir.y * wingDir.y)
+                if dotBack > 0.32 && dotBack < 0.97 {
+                    let score = shaftChord - abs(dotBack - 0.78) * 10.0
+                    if score > bestScore {
+                        bestScore = score
+                        bestIdx = i
+                    }
+                }
+            }
+            // Or V-head: tip -> wing1 -> wing2 where max perp deviation on head side is significant
+            var maxHeadDist = 0.0
+            var reverseOk = false
+            for j in (i + 1)..<pts.count {
+                let dv = pts[j] - tip
+                let proj = dv.x * shaftDir.x + dv.y * shaftDir.y
+                if proj < -4.0 { reverseOk = true }
+                maxHeadDist = max(maxHeadDist, dv.length)
+            }
+            if reverseOk && maxHeadDist >= 8.0 && maxHeadDist <= min(72.0, max(24.0, shaftChord * 0.55)) {
+                let farCheck = pts.filter { $0.distance(to: first) < shaftChord * 0.25 }
+                if farCheck.count < max(2, pts.count / 5) && bestIdx == nil {
+                    bestIdx = i
+                }
+            }
+        }
+        if let idx = bestIdx {
+            return .arrow(start: first, end: pts[idx])
+        }
+        return nil
     }
 
     private static func simplifyCorners(_ pts: [Vec2], epsilon: Double) -> [Vec2] {

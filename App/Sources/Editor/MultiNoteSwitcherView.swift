@@ -63,17 +63,24 @@ public struct MultiNoteSwitcherDrawer: View {
             ScrollView {
                 LazyVStack(spacing: 8) {
                     ForEach(summaries.filter { $0.deletedAt == nil }) { card in
-                        HStack(spacing: 10) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(card.title)
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(palette.primaryText)
-                                    .lineLimit(1)
-                                Text(card.modifiedAt, style: .date)
-                                    .font(.caption2)
-                                    .foregroundStyle(palette.secondaryText)
+                        HStack(spacing: 8) {
+                            Button {
+                                onOpenPrimary(card.id)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(card.title)
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(palette.primaryText)
+                                        .lineLimit(1)
+                                    Text(card.modifiedAt, style: .date)
+                                        .font(.caption2)
+                                        .foregroundStyle(palette.secondaryText)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
                             }
-                            Spacer()
+                            .buttonStyle(.plain)
+
                             if card.id == currentPrimaryID {
                                 Text("Active")
                                     .font(.caption2.weight(.semibold))
@@ -82,12 +89,13 @@ public struct MultiNoteSwitcherDrawer: View {
                                 Button {
                                     onOpenSecondary(card.id)
                                 } label: {
-                                    Image(systemName: secondaryNoteID == card.id ? "rectangle.righthalf.inset.filled" : "rectangle.split.2x1")
-                                        .font(.system(size: 13))
+                                    Label(secondaryNoteID == card.id ? "Opened" : "Split", systemImage: "rectangle.split.2x1")
+                                        .font(.caption2.weight(.semibold))
                                 }
                                 .buttonStyle(.bordered)
+                                .tint(secondaryNoteID == card.id ? palette.accentBlue : .secondary)
                                 .controlSize(.mini)
-                                .help("Open Side-by-Side")
+                                .help("Open Side-by-Side Split View")
                             }
                         }
                         .padding(10)
@@ -95,10 +103,6 @@ public struct MultiNoteSwitcherDrawer: View {
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
                                 .fill(card.id == currentPrimaryID ? palette.sidebarSelectedRow : palette.cardBackground)
                         )
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            onOpenPrimary(card.id)
-                        }
                     }
                 }
                 .padding(12)

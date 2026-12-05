@@ -335,12 +335,23 @@ public struct InkStroke: Identifiable, Codable, Hashable, Sendable {
 
 public enum GeometricShapeKind: String, Codable, CaseIterable, Sendable {
     case connector
+    case arrow
     case rectangle
     case circle
     case triangle
     case star
     case diamond
     case hexagon
+}
+
+public struct ErasedMaskPath: Codable, Hashable, Sendable {
+    public var points: [Vec2]
+    public var radius: Double
+
+    public init(points: [Vec2] = [], radius: Double = 14.0) {
+        self.points = points
+        self.radius = radius
+    }
 }
 
 public struct ShapeObject: Identifiable, Codable, Hashable, Sendable {
@@ -360,6 +371,11 @@ public struct ShapeObject: Identifiable, Codable, Hashable, Sendable {
     public var polygonSides: Int?
     public var cornerRadius: Double
     public var isLocked: Bool
+    /// Explicit directional start/end points in canvas space for `.connector` and `.arrow` (supports 360-degree directions).
+    public var lineStart: Vec2?
+    public var lineEnd: Vec2?
+    /// Partial-eraser cutout strokes masking portions of this shape cleanly.
+    public var erasedPaths: [ErasedMaskPath]
 
     public init(
         id: UUID = UUID(),
@@ -375,7 +391,10 @@ public struct ShapeObject: Identifiable, Codable, Hashable, Sendable {
         customVertices: [Vec2]? = nil,
         polygonSides: Int? = nil,
         cornerRadius: Double = 0,
-        isLocked: Bool = false
+        isLocked: Bool = false,
+        lineStart: Vec2? = nil,
+        lineEnd: Vec2? = nil,
+        erasedPaths: [ErasedMaskPath] = []
     ) {
         self.id = id
         self.kind = kind
@@ -391,11 +410,15 @@ public struct ShapeObject: Identifiable, Codable, Hashable, Sendable {
         self.polygonSides = polygonSides
         self.cornerRadius = cornerRadius
         self.isLocked = isLocked
+        self.lineStart = lineStart
+        self.lineEnd = lineEnd
+        self.erasedPaths = erasedPaths
     }
 
     enum CodingKeys: String, CodingKey {
         case id, kind, rect, rotation, strokeColor, fillColor, strokeWidth, dashPattern
         case pageIndex, labelText, customVertices, polygonSides, cornerRadius, isLocked
+        case lineStart, lineEnd, erasedPaths
     }
 
     public init(from decoder: Decoder) throws {
@@ -414,6 +437,9 @@ public struct ShapeObject: Identifiable, Codable, Hashable, Sendable {
         polygonSides = try c.decodeIfPresent(Int.self, forKey: .polygonSides)
         cornerRadius = try c.decodeIfPresent(Double.self, forKey: .cornerRadius) ?? 0
         isLocked = try c.decodeIfPresent(Bool.self, forKey: .isLocked) ?? false
+        lineStart = try c.decodeIfPresent(Vec2.self, forKey: .lineStart)
+        lineEnd = try c.decodeIfPresent(Vec2.self, forKey: .lineEnd)
+        erasedPaths = try c.decodeIfPresent([ErasedMaskPath].self, forKey: .erasedPaths) ?? []
     }
 }
 
@@ -585,6 +611,108 @@ public struct VeritasImageObject: Identifiable, Codable, Hashable, Sendable {
     }
 }
 
+/// Built-in vector sticker (or user photo-cutout sticker) placed beneath ink on a note canvas.
+public struct StickerObject: Identifiable, Codable, Hashable, Sendable {
+    public var id: UUID
+    public var stickerKind: String
+    public var customAssetFilename: String?
+    public var rect: RectD
+    public var rotation: Double
+    public var pageIndex: Int
+    public var isLocked: Bool
+
+    public init(
+        id: UUID = UUID(),
+        stickerKind: String,
+        customAssetFilename: String? = nil,
+        rect: RectD,
+        rotation: Double = 0,
+        pageIndex: Int = 0,
+        isLocked: Bool = false
+    ) {
+        self.id = id
+        self.stickerKind = stickerKind
+        self.customAssetFilename = customAssetFilename
+        self.rect = rect
+        self.rotation = rotation
+        self.pageIndex = pageIndex
+        self.isLocked = isLocked
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, stickerKind, customAssetFilename, rect, rotation, pageIndex, isLocked
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        stickerKind = try c.decode(String.self, forKey: .stickerKind)
+        customAssetFilename = try c.decodeIfPresent(String.self, forKey: .customAssetFilename)
+        rect = try c.decode(RectD.self, forKey: .rect)
+        rotation = try c.decodeIfPresent(Double.self, forKey: .rotation) ?? 0
+        pageIndex = try c.decodeIfPresent(Int.self, forKey: .pageIndex) ?? 0
+        isLocked = try c.decodeIfPresent(Bool.self, forKey: .isLocked) ?? false
+    }
+}
+
+public enum MediaEmbedKind: String, Codable, CaseIterable, Sendable {
+    case webArticle
+    case videoURL
+    case videoFile
+}
+
+/// Embedded clickable Web Article card or playable Video card placed on a note canvas.
+public struct MediaEmbedObject: Identifiable, Codable, Hashable, Sendable {
+    public var id: UUID
+    public var kind: MediaEmbedKind
+    public var title: String
+    public var urlString: String?
+    public var assetFilename: String?
+    public var thumbnailFilename: String?
+    public var rect: RectD
+    public var pageIndex: Int
+    public var isLocked: Bool
+
+    public init(
+        id: UUID = UUID(),
+        kind: MediaEmbedKind,
+        title: String,
+        urlString: String? = nil,
+        assetFilename: String? = nil,
+        thumbnailFilename: String? = nil,
+        rect: RectD,
+        pageIndex: Int = 0,
+        isLocked: Bool = false
+    ) {
+        self.id = id
+        self.kind = kind
+        self.title = title
+        self.urlString = urlString
+        self.assetFilename = assetFilename
+        self.thumbnailFilename = thumbnailFilename
+        self.rect = rect
+        self.pageIndex = pageIndex
+        self.isLocked = isLocked
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, title, urlString, assetFilename, thumbnailFilename, rect, pageIndex, isLocked
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        kind = try c.decode(MediaEmbedKind.self, forKey: .kind)
+        title = try c.decode(String.self, forKey: .title)
+        urlString = try c.decodeIfPresent(String.self, forKey: .urlString)
+        assetFilename = try c.decodeIfPresent(String.self, forKey: .assetFilename)
+        thumbnailFilename = try c.decodeIfPresent(String.self, forKey: .thumbnailFilename)
+        rect = try c.decode(RectD.self, forKey: .rect)
+        pageIndex = try c.decodeIfPresent(Int.self, forKey: .pageIndex) ?? 0
+        isLocked = try c.decodeIfPresent(Bool.self, forKey: .isLocked) ?? false
+    }
+}
+
 // MARK: - Paper & Page Specifications (Verified from Notability PaperTemplates)
 
 public enum PaperSizePreset: String, Codable, CaseIterable, Sendable {
@@ -735,6 +863,8 @@ public struct VeritasDocument: Identifiable, Codable, Hashable, Sendable {
     public var tapes: [TapeStrip]
     public var textBoxes: [NoteTextBox]
     public var images: [VeritasImageObject]
+    public var stickers: [StickerObject]
+    public var mediaEmbeds: [MediaEmbedObject]
     public var audioTracks: [VeritasAudioTrack]
 
     public init(
@@ -760,6 +890,8 @@ public struct VeritasDocument: Identifiable, Codable, Hashable, Sendable {
         tapes: [TapeStrip] = [],
         textBoxes: [NoteTextBox] = [],
         images: [VeritasImageObject] = [],
+        stickers: [StickerObject] = [],
+        mediaEmbeds: [MediaEmbedObject] = [],
         audioTracks: [VeritasAudioTrack] = []
     ) {
         self.id = id
@@ -794,6 +926,8 @@ public struct VeritasDocument: Identifiable, Codable, Hashable, Sendable {
         self.tapes = tapes
         self.textBoxes = textBoxes
         self.images = images
+        self.stickers = stickers
+        self.mediaEmbeds = mediaEmbeds
         self.audioTracks = audioTracks
     }
 
@@ -802,7 +936,7 @@ public struct VeritasDocument: Identifiable, Codable, Hashable, Sendable {
         case layoutMode, paperSize, paperPattern, paperColor
         case defaultFontFamily, defaultFontSize, handwritingLanguage
         case isHighlighterBehindText, narrowMargins
-        case pages, strokes, shapes, tapes, textBoxes, images, audioTracks
+        case pages, strokes, shapes, tapes, textBoxes, images, stickers, mediaEmbeds, audioTracks
     }
 
     public init(from decoder: Decoder) throws {
@@ -829,6 +963,8 @@ public struct VeritasDocument: Identifiable, Codable, Hashable, Sendable {
         tapes = try c.decodeIfPresent([TapeStrip].self, forKey: .tapes) ?? []
         textBoxes = try c.decodeIfPresent([NoteTextBox].self, forKey: .textBoxes) ?? []
         images = try c.decodeIfPresent([VeritasImageObject].self, forKey: .images) ?? []
+        stickers = try c.decodeIfPresent([StickerObject].self, forKey: .stickers) ?? []
+        mediaEmbeds = try c.decodeIfPresent([MediaEmbedObject].self, forKey: .mediaEmbeds) ?? []
         audioTracks = try c.decodeIfPresent([VeritasAudioTrack].self, forKey: .audioTracks) ?? []
     }
 }
