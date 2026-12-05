@@ -355,7 +355,7 @@ public final class LiveInkStrokeBuilder {
     }
 
     /// Corner-preserving bidirectional arc-length triweight + size-preserving unsharp fairing modeled after OwlLuna's LineSmoothing.
-    /// Scales lightly from 2.5pt (1 pass at 0%) up to 18.0pt (2 passes at 100%) while only anchoring genuine acute reversals (dot < -0.25).
+    /// Single crisp pass (6.2pt at 0% -> 13.0pt at 100%) anchoring genuine acute reversals (dot < -0.25) so handwriting stays crisp.
     private func applyArcLengthFairing(
         to input: [StrokeInputSample],
         strength: Double,
@@ -402,77 +402,68 @@ public final class LiveInkStrokeBuilder {
         }
 
         let sortedAnchors = anchors.sorted()
-        let baseSigma = 2.5 + sNorm * 15.5
-        let bendShare = 1.95 + sNorm * 1.45
-        let passes = sNorm > 0.5 ? 2 : 1
-
-        var pts = input.map { $0.position }
-
-        for _ in 0..<passes {
-            var arc = [Double](repeating: 0, count: n)
-            for i in 1..<n {
-                arc[i] = arc[i - 1] + pts[i - 1].distance(to: pts[i])
-            }
-
-            func triweightLowPass(source: [Vec2]) -> [Vec2] {
-                var out = source
-                for segIdx in 0..<(sortedAnchors.count - 1) {
-                    let startIdx = sortedAnchors[segIdx]
-                    let endIdx = sortedAnchors[segIdx + 1]
-                    if endIdx - startIdx < 2 { continue }
-                    for i in (startIdx + 1)..<endIdx {
-                        if i < frozenPrefixCount { continue }
-                        let leftSpan = arc[i] - arc[startIdx]
-                        let rightSpan = arc[endIdx] - arc[i]
-                        let arm = min(source[i].distance(to: source[i - 1]), source[i + 1].distance(to: source[i]))
-                        let d0 = source[i] - source[i - 1]
-                        let d1 = source[i + 1] - source[i]
-                        var turn = 0.0
-                        if d0.lengthSquared > 1e-6 && d1.lengthSquared > 1e-6 {
-                            let u0 = d0.normalized(), u1 = d1.normalized()
-                            turn = acos(min(max(u0.x * u1.x + u0.y * u1.y, -1.0), 1.0))
-                        }
-                        let bendCap = turn > 0.14 ? (bendShare * arm / max(turn, 0.08)) : baseSigma
-                        let sigma = max(2.2, min(baseSigma, min(leftSpan, rightSpan) * 0.94, bendCap))
-
-                        var sum = Vec2.zero
-                        var wSum = 0.0
-                        let sCenter = arc[i]
-                        for j in startIdx...endIdx {
-                            let d = abs(arc[j] - sCenter)
-                            if d >= sigma { continue }
-                            let u = d / sigma
-                            let u2 = 1.0 - u * u
-                            let w = u2 * u2 * u2
-                            sum = sum + source[j] * w
-                            wSum += w
-                        }
-                        if wSum > 1e-6 {
-                            out[i] = sum * (1.0 / wSum)
-                        }
-                    }
-                }
-                return out
-            }
-
-            let once = triweightLowPass(source: pts)
-            let twice = triweightLowPass(source: once)
-            var nextPts = pts
-            for i in 1..<(n - 1) {
-                if anchors.contains(i) || i < frozenPrefixCount { continue }
-                let chord = 0.5 * (pts[i].distance(to: pts[i - 1]) + pts[i].distance(to: pts[i + 1]))
-                let unsharp = once[i] - twice[i]
-                let maxShift = min(3.6, chord * (0.42 + sNorm * 0.35))
-                let len = unsharp.length
-                let clampedShift = len > maxShift && len > 1e-6 ? unsharp * (maxShift / len) : unsharp
-                nextPts[i] = once[i] + clampedShift
-            }
-            pts = nextPts
+        var arc = [Double](repeating: 0, count: n)
+        for i in 1..<n {
+            arc[i] = arc[i - 1] + input[i - 1].position.distance(to: input[i].position)
         }
 
+        let baseSigma = 6.2 + sNorm * 6.8
+        let bendShare = 1.65
+
+        func triweightLowPass(points: [Vec2]) -> [Vec2] {
+            var out = points
+            for segIdx in 0..<(sortedAnchors.count - 1) {
+                let startIdx = sortedAnchors[segIdx]
+                let endIdx = sortedAnchors[segIdx + 1]
+                if endIdx - startIdx < 2 { continue }
+                for i in (startIdx + 1)..<endIdx {
+                    if i < frozenPrefixCount { continue }
+                    let leftSpan = arc[i] - arc[startIdx]
+                    let rightSpan = arc[endIdx] - arc[i]
+                    let arm = min(points[i].distance(to: points[i - 1]), points[i + 1].distance(to: points[i]))
+                    let d0 = points[i] - points[i - 1]
+                    let d1 = points[i + 1] - points[i]
+                    var turn = 0.0
+                    if d0.lengthSquared > 1e-6 && d1.lengthSquared > 1e-6 {
+                        let u0 = d0.normalized(), u1 = d1.normalized()
+                        turn = acos(min(max(u0.x * u1.x + u0.y * u1.y, -1.0), 1.0))
+                    }
+                    let bendCap = turn > 0.10 ? (bendShare * arm / max(turn, 0.08)) : baseSigma
+                    let sigma = max(1.8, min(baseSigma, min(leftSpan, rightSpan) * 0.92, bendCap))
+
+                    var sum = Vec2.zero
+                    var wSum = 0.0
+                    let sCenter = arc[i]
+                    for j in startIdx...endIdx {
+                        let d = abs(arc[j] - sCenter)
+                        if d >= sigma { continue }
+                        let u = d / sigma
+                        let u2 = 1.0 - u * u
+                        let w = u2 * u2 * u2
+                        sum = sum + points[j] * w
+                        wSum += w
+                    }
+                    if wSum > 1e-6 {
+                        out[i] = sum * (1.0 / wSum)
+                    }
+                }
+            }
+            return out
+        }
+
+        let rawPts = input.map { $0.position }
+        let once = triweightLowPass(points: rawPts)
+        let twice = triweightLowPass(points: once)
+
         var result = input
-        for i in 0..<n {
-            result[i].position = pts[i]
+        for i in 1..<(n - 1) {
+            if anchors.contains(i) || i < frozenPrefixCount { continue }
+            let chord = 0.5 * (rawPts[i].distance(to: rawPts[i - 1]) + rawPts[i].distance(to: rawPts[i + 1]))
+            let unsharp = once[i] - twice[i]
+            let maxShift = min(2.0, chord * 0.35)
+            let len = unsharp.length
+            let clampedShift = len > maxShift && len > 1e-6 ? unsharp * (maxShift / len) : unsharp
+            result[i].position = once[i] + clampedShift
         }
         return result
     }
@@ -591,8 +582,6 @@ public final class LiveInkStrokeBuilder {
         let d23 = p2.distance(to: p3)
         let chordDir = (p2 - p1) * (1.0 / d12)
 
-        let sharpCornerCutoff = 0.20 - min(max(preset.stabilizationStrength, 0.0), 1.0) * 0.28
-
         // Start handle cp1 (uses centripetal parameter weighting unless at start cap or sharp corner)
         let cp1: Vec2
         if i == 0 || d01 < 1e-4 {
@@ -600,7 +589,7 @@ public final class LiveInkStrokeBuilder {
         } else {
             let prevDir = (p1 - p0) * (1.0 / d01)
             let cornerDot = prevDir.x * chordDir.x + prevDir.y * chordDir.y
-            if cornerDot < sharpCornerCutoff {
+            if cornerDot < 0.25 {
                 cp1 = p1 + (p2 - p1) * 0.28
             } else {
                 let a1 = sqrt(d01)
@@ -620,7 +609,7 @@ public final class LiveInkStrokeBuilder {
         } else {
             let nextDir = (p3 - p2) * (1.0 / d23)
             let cornerDot = chordDir.x * nextDir.x + chordDir.y * nextDir.y
-            if cornerDot < sharpCornerCutoff {
+            if cornerDot < 0.25 {
                 cp2 = p2 - (p2 - p1) * 0.28
             } else {
                 let a2 = sqrt(d12)

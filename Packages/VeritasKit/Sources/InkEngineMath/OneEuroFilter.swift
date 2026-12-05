@@ -102,62 +102,47 @@ public struct StrokePointFilter2D: Sendable {
     }
 
     public mutating func filter(sample: StrokeInputSample, stabilizationStrength: Double) -> StrokeInputSample {
-        // 1. Cascaded Notability temporal pre-window (8ms..22ms) feeds de-jittered input into One-Euro
-        //    so nib quantization doesn't inflate velocity derivative while 0% begins smooth and 100% flows deeply.
+        // 1. Dynamic One-Euro cutoff tuned to stabilizationStrength so Low stays locked under the nib on curves
         let s = min(max(stabilizationStrength, 0.0), 1.0)
-        recentPositions.append((sample.position, sample.timestamp))
-        if recentPositions.count > 12 {
-            recentPositions.removeFirst(recentPositions.count - 12)
-        }
+        let adaptiveCutoff = max(2.8, xFilter.minCutoff * (1.42 - s * 0.42))
+        let savedMinCutoff = xFilter.minCutoff
+        xFilter.minCutoff = adaptiveCutoff
+        yFilter.minCutoff = adaptiveCutoff
 
-        let n = recentPositions.count
-        let windowSec = smoothWindowSeconds + s * 0.014
+        let fx = xFilter.filter(sample.position.x, timestamp: sample.timestamp)
+        let fy = yFilter.filter(sample.position.y, timestamp: sample.timestamp)
+        xFilter.minCutoff = savedMinCutoff
+        yFilter.minCutoff = savedMinCutoff
+
+        let ff = fFilter.filter(sample.force, timestamp: sample.timestamp)
+        let fa = min(max(aFilter.filter(sample.altitude, timestamp: sample.timestamp), 0.10), Double.pi * 0.5)
+        let euroPoint = Vec2(fx, fy)
+
+        // 2. Crisp near-zero lag on Low -> gentle weighted damping at higher stabilization (without mushy lag)
+        recentPositions.append((euroPoint, sample.timestamp))
+        if recentPositions.count > 4 {
+            recentPositions.removeFirst(recentPositions.count - 4)
+        }
+        let blendWeight = 0.06 + s * 0.50
+        let finalPos: Vec2
+        let windowSec = smoothWindowSeconds + s * 0.008
         let windowed = recentPositions.filter { (sample.timestamp - $0.timestamp) <= windowSec }
-        let inputPos: Vec2
         if windowed.count >= 2 {
             var wSum = 0.0
             var acc = Vec2.zero
             for (idx, item) in windowed.enumerated() {
-                let w = pow(Double(idx + 1), 1.1)
+                let w = Double(idx + 1)
                 acc = acc + item.pos * w
                 wSum += w
             }
-            let smoothedRaw = acc * (1.0 / max(wSum, 1.0))
-            let rawBlend = 0.10 + s * 0.35
-            inputPos = Vec2(
-                sample.position.x * (1.0 - rawBlend) + smoothedRaw.x * rawBlend,
-                sample.position.y * (1.0 - rawBlend) + smoothedRaw.y * rawBlend
+            let smoothedPos = acc * (1.0 / max(wSum, 1.0))
+            finalPos = Vec2(
+                euroPoint.x * (1.0 - blendWeight) + smoothedPos.x * blendWeight,
+                euroPoint.y * (1.0 - blendWeight) + smoothedPos.y * blendWeight
             )
         } else {
-            inputPos = sample.position
+            finalPos = euroPoint
         }
-
-        // Fast initial settling across the first few samples sheds step-0 landing noise quickly before ramping smoothing
-        let warmupWeights = [0.15, 0.25, 0.45, 0.65, 0.85, 0.95]
-        let onsetBoosts = [1.0, 2.8, 1.8, 1.35, 1.15, 1.05]
-        let warmupFactor = n <= warmupWeights.count ? warmupWeights[n - 1] : 1.0
-        let onsetBoost = n <= onsetBoosts.count ? onsetBoosts[n - 1] : 1.0
-        let sEff = s * warmupFactor
-
-        let adaptiveCutoff = max(1.05, xFilter.minCutoff * (0.92 - sEff * 0.58) * onsetBoost)
-        let savedMinCutoff = xFilter.minCutoff
-        let savedBeta = xFilter.beta
-        xFilter.minCutoff = adaptiveCutoff
-        yFilter.minCutoff = adaptiveCutoff
-        let adaptiveBeta = max(0.012, savedBeta * (0.95 - sEff * 0.35))
-        xFilter.beta = adaptiveBeta
-        yFilter.beta = adaptiveBeta
-
-        let fx = xFilter.filter(inputPos.x, timestamp: sample.timestamp)
-        let fy = yFilter.filter(inputPos.y, timestamp: sample.timestamp)
-        xFilter.minCutoff = savedMinCutoff
-        yFilter.minCutoff = savedMinCutoff
-        xFilter.beta = savedBeta
-        yFilter.beta = savedBeta
-
-        let ff = fFilter.filter(sample.force, timestamp: sample.timestamp)
-        let fa = min(max(aFilter.filter(sample.altitude, timestamp: sample.timestamp), 0.10), Double.pi * 0.5)
-        let finalPos = Vec2(fx, fy)
 
         return StrokeInputSample(
             position: finalPos,
