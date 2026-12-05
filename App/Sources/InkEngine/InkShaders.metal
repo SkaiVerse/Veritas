@@ -110,7 +110,7 @@ fragment float4 inkFragmentShader(
     float alpha = uniforms.color.a * coverage;
 
     if (uniforms.toolKind > 1.5f && uniforms.toolKind < 2.5f) {
-        // Multi-scale cotton-paper tooth + contrasting grain peaks (sharp upright tip -> wide airy graphite shading on tilt)
+        // Multi-scale cotton-paper tooth + contrasting grain peaks (sharp upright tip -> airy wide graphite shading on tilt)
         float2 wp = in.worldPos;
         float2 wpRot = float2(wp.x * 0.866f - wp.y * 0.5f, wp.x * 0.5f + wp.y * 0.866f);
         float gCoarse = valueNoise(wp * 4.5f);
@@ -118,17 +118,19 @@ fragment float4 inkFragmentShader(
         float gSplat  = valueNoise(wpRot * 46.0f + float2(17.3f, 23.1f));
         float gSpark  = valueNoise(wp * 92.0f + float2(3.7f, 31.9f));
         float rawGrain = gTooth * 0.36f + gSplat * 0.34f + gSpark * 0.20f + gCoarse * 0.10f;
-        float paperGrain = clamp((rawGrain - 0.27f) / 0.46f, 0.0f, 1.0f);
+        float paperGrain = clamp((rawGrain - 0.24f) / 0.40f, 0.0f, 1.0f);
 
-        float tiltFactor = clamp((1.28f - in.altitude) / 1.02f, 0.0f, 1.0f);
+        float tiltFactor = clamp((0.92f - in.altitude) / 0.68f, 0.0f, 1.0f);
         float forceDensity = clamp(in.force * 0.62f + 0.38f, 0.22f, 1.0f);
 
-        float radialEdge = smoothstep(mix(0.42f, 0.08f, tiltFactor), 0.96f, edgeDist);
-        float threshold = mix(0.14f, 0.48f, radialEdge) + tiltFactor * 0.26f - (forceDensity - 0.5f) * 0.22f;
+        // Spread radial grain threshold evenly across edgeDist so edgeSign=0 hinges on zig-zags never spike dark
+        float radialEdge = smoothstep(mix(0.35f, 0.0f, tiltFactor), 0.96f, edgeDist);
+        float baseThreshold = mix(0.16f, 0.38f, tiltFactor);
+        float threshold = mix(baseThreshold, 0.56f, radialEdge) - (forceDensity - 0.5f) * 0.22f;
         float toothMask = smoothstep(threshold - 0.16f, threshold + 0.16f, paperGrain);
-        float coreVelvet = mix(mix(0.76f, 0.34f, tiltFactor), 0.98f, toothMask);
-        float edgeDisintegrate = mix(coreVelvet, toothMask * mix(0.86f, 0.68f, tiltFactor), radialEdge);
-        float uprightVsShaded = mix(0.95f, 0.45f, tiltFactor) * mix(0.62f, 1.0f, forceDensity);
+        float coreVelvet = mix(mix(0.76f, 0.22f, tiltFactor), 0.96f, toothMask);
+        float edgeDisintegrate = mix(coreVelvet, toothMask * mix(0.86f, 0.62f, tiltFactor), radialEdge);
+        float uprightVsShaded = mix(0.95f, 0.28f, tiltFactor) * mix(0.62f, 1.0f, forceDensity);
         alpha *= edgeDisintegrate * uprightVsShaded;
     }
 

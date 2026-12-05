@@ -123,7 +123,7 @@ public struct StrokePointFilter2D: Sendable {
                 wSum += w
             }
             let smoothedRaw = acc * (1.0 / max(wSum, 1.0))
-            let rawBlend = 0.38 + s * 0.36
+            let rawBlend = 0.10 + s * 0.35
             inputPos = Vec2(
                 sample.position.x * (1.0 - rawBlend) + smoothedRaw.x * rawBlend,
                 sample.position.y * (1.0 - rawBlend) + smoothedRaw.y * rawBlend

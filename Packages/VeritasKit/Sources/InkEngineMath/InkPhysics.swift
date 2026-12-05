@@ -54,13 +54,13 @@ public enum InkWidthPhysics {
             return max(0.75, baseWidth * min(max(combined, 0.40), 1.70))
 
         case .pencil:
-            // Sharp fine tip when upright (~1.28 rad+) -> noticeably broad, soft graphite shading when tilted sideways
+            // Sharp fine tip upright (53-90 deg) -> immediate dramatic jump to wide soft graphite shading when tilted (< 53 deg)
             let clampedAlt = min(max(altitude, 0.18), Double.pi * 0.5)
-            let tiltNorm = min(max((1.28 - clampedAlt) / 1.02, 0.0), 1.0)
+            let tiltNorm = min(max((0.92 - clampedAlt) / 0.68, 0.0), 1.0)
             let tiltCurve = pow(tiltNorm, 1.15)
             let clampedForce = min(max(force, 0.08), 2.0)
             let forceFactor = 0.78 + 0.28 * pow(min(clampedForce, 1.5), preset.pressureExponent)
-            let tiltBroadening = 1.0 + tiltCurve * 3.15
+            let tiltBroadening = 1.0 + tiltCurve * 3.80
             return max(0.55, baseWidth * forceFactor * tiltBroadening)
 
         case .calligraphy:
@@ -149,9 +149,9 @@ public final class LiveInkStrokeBuilder {
     private var committedWidths: [Double] = []
     private var predictedSamples: [StrokeInputSample] = []
 
-    /// Number of trailing segments kept speculative (expands dynamically with stabilization so smooth curves converge cleanly with zero seam).
+    /// Number of trailing segments kept speculative (compact range 4..8 prevents lift-off popping while keeping curves smooth).
     private var dynamicLookahead: Int {
-        6 + Int((min(max(preset.stabilizationStrength, 0.0), 1.0) * 8.0).rounded())
+        4 + Int((min(max(preset.stabilizationStrength, 0.0), 1.0) * 4.0).rounded())
     }
     private var fairedSamples: [StrokeInputSample] = []
     private var finalizedSegments: [CubicInkSegment] = []
@@ -355,7 +355,7 @@ public final class LiveInkStrokeBuilder {
     }
 
     /// Corner-preserving bidirectional arc-length triweight + size-preserving unsharp fairing modeled after OwlLuna's LineSmoothing.
-    /// At 0% starts at previous 100% (~12.5pt radius); ramps smoothly to 38pt flowy multi-pass smoothing at 100% without boxy corners.
+    /// Scales lightly from 2.5pt (1 pass at 0%) up to 18.0pt (2 passes at 100%) while only anchoring genuine acute reversals (dot < -0.25).
     private func applyArcLengthFairing(
         to input: [StrokeInputSample],
         strength: Double,
@@ -365,9 +365,9 @@ public final class LiveInkStrokeBuilder {
         guard n >= 4 else { return input }
 
         let sNorm = min(max(strength, 0.0), 1.0)
-        // Anchor endpoints, frozen history knots, and only genuine sharp cusps (scales tighter with sNorm so loops stay flowy)
-        let dotCutoff1 = 0.32 - sNorm * 0.30
-        let dotCutoff2 = 0.35 - sNorm * 0.30
+        // Only lock genuine acute reversals (~105+ deg turn) so smooth circles and cursive loops never lock false anchors
+        let dotCutoff1 = -0.25
+        let dotCutoff2 = -0.25
         var anchors = Set<Int>([0, n - 1])
         for i in 0..<min(frozenPrefixCount, n) {
             anchors.insert(i)
@@ -402,9 +402,9 @@ public final class LiveInkStrokeBuilder {
         }
 
         let sortedAnchors = anchors.sorted()
-        let baseSigma = 12.5 + sNorm * 25.5
+        let baseSigma = 2.5 + sNorm * 15.5
         let bendShare = 1.95 + sNorm * 1.45
-        let passes = sNorm > 0.72 ? 3 : (sNorm > 0.34 ? 2 : 1)
+        let passes = sNorm > 0.5 ? 2 : 1
 
         var pts = input.map { $0.position }
 
@@ -733,7 +733,7 @@ public enum StrokeTessellator {
         guard count >= 2 else { return [] }
 
         func stableStartDir() -> Vec2 {
-            let lookDist = min(max(samples[0].width * 0.42, 2.0), max(totalArc * 0.45, 0.05))
+            let lookDist = min(max(samples[0].width * 0.85, 3.5), max(totalArc * 0.45, 0.05))
             for i in 1..<count {
                 if samples[i].arc >= lookDist || i == count - 1 {
                     let d = samples[i].pos - samples[0].pos
@@ -745,7 +745,7 @@ public enum StrokeTessellator {
         }
 
         func stableEndDir(fallback: Vec2) -> Vec2 {
-            let lookDist = min(max(samples[count - 1].width * 0.42, 2.0), max(totalArc * 0.45, 0.05))
+            let lookDist = min(max(samples[count - 1].width * 0.85, 3.5), max(totalArc * 0.45, 0.05))
             let endArc = samples[count - 1].arc
             for i in stride(from: count - 2, through: 0, by: -1) {
                 if (endArc - samples[i].arc) >= lookDist || i == 0 {
@@ -760,30 +760,31 @@ public enum StrokeTessellator {
         var vertices: [InkVertexData] = []
         vertices.reserveCapacity(count * 3 + 72)
 
-        // Start semi-circle rounded endcap (16 smooth wedges bridged into spine strip)
+        // Start semi-circle rounded endcap bridged with exact shared normal & halfWidth into spine strip
         let first = samples[0]
         let firstDir = stableStartDir()
         let firstN = Vec2(-firstDir.y, firstDir.x)
+        let hw0 = Float(max(first.width * 0.5, 0.45))
         appendCap(
             center: first.pos,
             forward: Vec2(-firstDir.x, -firstDir.y),
             normal: firstN,
-            radius: max(first.width * 0.5, 0.45),
+            radius: Double(hw0),
             arc: 0,
             force: first.force,
             alt: first.alt,
             az: first.az,
             into: &vertices
         )
+        let bridgeLeftPos = Vec2(first.pos.x + firstN.x * Double(hw0), first.pos.y + firstN.y * Double(hw0))
+        let bridgeLeft = InkVertexData(
+            x: Float(bridgeLeftPos.x), y: Float(bridgeLeftPos.y), edgeSign: 1,
+            arcLength: 0, halfWidth: hw0,
+            force: Float(first.force), altitude: Float(first.alt), azimuth: Float(first.az)
+        )
         if let lastCapV = vertices.last {
             vertices.append(lastCapV)
-            let hw0 = Float(max(first.width * 0.5, 0.45))
-            let bridgeLeft = Vec2(first.pos.x + firstN.x * Double(hw0), first.pos.y + firstN.y * Double(hw0))
-            vertices.append(InkVertexData(
-                x: Float(bridgeLeft.x), y: Float(bridgeLeft.y), edgeSign: 1,
-                arcLength: 0, halfWidth: hw0,
-                force: Float(first.force), altitude: Float(first.alt), azimuth: Float(first.az)
-            ))
+            vertices.append(bridgeLeft)
         }
 
         @inline(__always)
@@ -830,14 +831,23 @@ public enum StrokeTessellator {
             let turnAngle = atan2(crossPN, dotPN)
 
             if abs(turnAngle) > 0.30 {
-                // Non-overlapping outer round fan hinged at cur.pos (zero inner fold-over or corner spikes on zig-zags)
+                // Zero-overlap outer round fan hinged at cur.pos with degenerate bridges into/out of orthogonal spine edges
                 emitEdgePair(pos: cur.pos, dir: dPrev, hw: hw, cur: cur)
-                let steps = max(4, min(14, Int(ceil(abs(turnAngle) / 0.22))))
+                let nPrev = Vec2(-dPrev.y, dPrev.x)
+                let prevRight = Vec2(cur.pos.x - nPrev.x * Double(hw), cur.pos.y - nPrev.y * Double(hw))
                 let centerV = InkVertexData(
                     x: Float(cur.pos.x), y: Float(cur.pos.y), edgeSign: 0,
                     arcLength: Float(cur.arc), halfWidth: hw,
                     force: Float(cur.force), altitude: Float(cur.alt), azimuth: Float(cur.az)
                 )
+                vertices.append(InkVertexData(
+                    x: Float(prevRight.x), y: Float(prevRight.y), edgeSign: -1,
+                    arcLength: Float(cur.arc), halfWidth: hw,
+                    force: Float(cur.force), altitude: Float(cur.alt), azimuth: Float(cur.az)
+                ))
+                vertices.append(centerV)
+
+                let steps = max(4, min(14, Int(ceil(abs(turnAngle) / 0.22))))
                 for s in 0...steps {
                     let th = turnAngle * (Double(s) / Double(steps))
                     let c = cos(th), sn = sin(th)
@@ -853,13 +863,23 @@ public enum StrokeTessellator {
                         ))
                     } else {
                         let outer = Vec2(cur.pos.x + n.x * Double(hw), cur.pos.y + n.y * Double(hw))
+                        vertices.append(centerV)
                         vertices.append(InkVertexData(
                             x: Float(outer.x), y: Float(outer.y), edgeSign: 1,
                             arcLength: Float(cur.arc), halfWidth: hw,
                             force: Float(cur.force), altitude: Float(cur.alt), azimuth: Float(cur.az)
                         ))
-                        vertices.append(centerV)
                     }
+                }
+                if let lastFanOuter = vertices.last {
+                    let nNext = Vec2(-dNext.y, dNext.x)
+                    let nextLeft = Vec2(cur.pos.x + nNext.x * Double(hw), cur.pos.y + nNext.y * Double(hw))
+                    vertices.append(lastFanOuter)
+                    vertices.append(InkVertexData(
+                        x: Float(nextLeft.x), y: Float(nextLeft.y), edgeSign: 1,
+                        arcLength: Float(cur.arc), halfWidth: hw,
+                        force: Float(cur.force), altitude: Float(cur.alt), azimuth: Float(cur.az)
+                    ))
                 }
                 emitEdgePair(pos: cur.pos, dir: dNext, hw: hw, cur: cur)
                 lastValidDir = dNext
@@ -871,22 +891,26 @@ public enum StrokeTessellator {
             }
         }
 
-        // End semi-circle rounded endcap (bridged via degenerate vertex from spine, matched flush to endDirStable)
+        // End semi-circle rounded endcap (bridged with exact shared normal & halfWidth from spine edge)
         let last = samples[count - 1]
         let lastN = Vec2(-endDirStable.y, endDirStable.x)
-        if let prevSpineV = vertices.last {
-            vertices.append(prevSpineV)
-            vertices.append(InkVertexData(
-                x: Float(last.pos.x), y: Float(last.pos.y), edgeSign: 0,
-                arcLength: Float(last.arc), halfWidth: Float(max(last.width * 0.5, 0.45)),
-                force: Float(last.force), altitude: Float(last.alt), azimuth: Float(last.az)
-            ))
-        }
+        let hwLast = Float(max(last.width * 0.5, 0.45))
+        let bridgeRightPos = Vec2(last.pos.x - lastN.x * Double(hwLast), last.pos.y - lastN.y * Double(hwLast))
+        vertices.append(InkVertexData(
+            x: Float(bridgeRightPos.x), y: Float(bridgeRightPos.y), edgeSign: -1,
+            arcLength: Float(last.arc), halfWidth: hwLast,
+            force: Float(last.force), altitude: Float(last.alt), azimuth: Float(last.az)
+        ))
+        vertices.append(InkVertexData(
+            x: Float(last.pos.x), y: Float(last.pos.y), edgeSign: 0,
+            arcLength: Float(last.arc), halfWidth: hwLast,
+            force: Float(last.force), altitude: Float(last.alt), azimuth: Float(last.az)
+        ))
         appendCap(
             center: last.pos,
             forward: endDirStable,
             normal: lastN,
-            radius: max(last.width * 0.5, 0.45),
+            radius: Double(hwLast),
             arc: last.arc,
             force: last.force,
             alt: last.alt,
