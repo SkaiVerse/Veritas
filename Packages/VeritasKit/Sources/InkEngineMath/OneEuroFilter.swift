@@ -100,9 +100,9 @@ public struct StrokePointFilter2D: Sendable {
     }
 
     public mutating func filter(sample: StrokeInputSample, stabilizationStrength: Double) -> StrokeInputSample {
-        // 1. Dynamic One-Euro cutoff tuned to stabilizationStrength so Low feels smooth on circles yet snappy
+        // 1. Dynamic One-Euro cutoff tuned to stabilizationStrength so Low feels crisp on circles yet jitter-free
         let s = min(max(stabilizationStrength, 0.0), 1.0)
-        let adaptiveCutoff = max(1.8, xFilter.minCutoff - s * 2.8)
+        let adaptiveCutoff = max(2.8, xFilter.minCutoff * (1.28 - s * 0.28))
         let savedMinCutoff = xFilter.minCutoff
         xFilter.minCutoff = adaptiveCutoff
         yFilter.minCutoff = adaptiveCutoff
@@ -115,14 +115,14 @@ public struct StrokePointFilter2D: Sendable {
         let ff = fFilter.filter(sample.force, timestamp: sample.timestamp)
         let euroPoint = Vec2(fx, fy)
 
-        // 2. Smooth 18ms rolling weighted average scaled smoothly from Low (0.18) -> High (0.72)
+        // 2. Smooth 8-16ms rolling weighted average scaled smoothly from Low -> High
         recentPositions.append((euroPoint, sample.timestamp))
         if recentPositions.count > 4 {
             recentPositions.removeFirst(recentPositions.count - 4)
         }
-        let blendWeight = 0.16 + s * 0.56
+        let blendWeight = 0.16 + s * 0.44
         let finalPos: Vec2
-        let windowSec = smoothWindowSeconds + s * 0.014
+        let windowSec = smoothWindowSeconds + s * 0.008
         let windowed = recentPositions.filter { (sample.timestamp - $0.timestamp) <= windowSec }
         if windowed.count >= 2 {
             var wSum = 0.0

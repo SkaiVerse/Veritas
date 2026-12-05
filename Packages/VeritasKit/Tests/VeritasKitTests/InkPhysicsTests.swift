@@ -73,11 +73,26 @@ final class InkPhysicsTests: XCTestCase {
         let stroke = builder.finalizeStroke()
 
         XCTAssertGreaterThan(stroke.segments.count, 5)
-        // Taper should narrow start & end compared to middle width (~3.1875)
+        // Pen stays blunt & rounded at ends (no needle-sharp tip), while maintaining mid width
         let midW = stroke.segments[stroke.segments.count / 2].width0
         let endW = stroke.segments.last!.width1
         XCTAssertEqual(midW, 3.1875, accuracy: 0.05)
-        XCTAssertLessThan(endW, midW * 0.6)
+        XCTAssertGreaterThanOrEqual(endW, midW * 0.85)
+        XCTAssertLessThanOrEqual(endW, midW)
+
+        // Fountain pen keeps a stronger gentle lift-off taper (floor ~0.78)
+        let fountainBuilder = LiveInkStrokeBuilder(
+            tool: .fountain,
+            color: .black,
+            baseWidth: 3.1875,
+            preset: .notabilityDefault
+        )
+        fountainBuilder.appendCoalesced(samples)
+        let fountainStroke = fountainBuilder.finalizeStroke()
+        let fMidW = fountainStroke.segments[fountainStroke.segments.count / 2].width0
+        let fEndW = fountainStroke.segments.last!.width1
+        XCTAssertLessThan(fEndW, fMidW * 0.88)
+        XCTAssertGreaterThanOrEqual(fEndW, fMidW * 0.70)
     }
 
     func testQuadTreePartialEraserSplitsStroke() {
