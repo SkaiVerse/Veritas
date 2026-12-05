@@ -371,9 +371,10 @@ public struct ShapeObject: Identifiable, Codable, Hashable, Sendable {
     public var polygonSides: Int?
     public var cornerRadius: Double
     public var isLocked: Bool
-    /// Explicit directional start/end points in canvas space for `.connector` and `.arrow` (supports 360-degree directions).
+    /// Explicit directional start/end points and optional quadratic bend handle in canvas space for `.connector` and `.arrow`.
     public var lineStart: Vec2?
     public var lineEnd: Vec2?
+    public var controlPoint: Vec2?
     /// Partial-eraser cutout strokes masking portions of this shape cleanly.
     public var erasedPaths: [ErasedMaskPath]
 
@@ -394,6 +395,7 @@ public struct ShapeObject: Identifiable, Codable, Hashable, Sendable {
         isLocked: Bool = false,
         lineStart: Vec2? = nil,
         lineEnd: Vec2? = nil,
+        controlPoint: Vec2? = nil,
         erasedPaths: [ErasedMaskPath] = []
     ) {
         self.id = id
@@ -412,13 +414,14 @@ public struct ShapeObject: Identifiable, Codable, Hashable, Sendable {
         self.isLocked = isLocked
         self.lineStart = lineStart
         self.lineEnd = lineEnd
+        self.controlPoint = controlPoint
         self.erasedPaths = erasedPaths
     }
 
     enum CodingKeys: String, CodingKey {
         case id, kind, rect, rotation, strokeColor, fillColor, strokeWidth, dashPattern
         case pageIndex, labelText, customVertices, polygonSides, cornerRadius, isLocked
-        case lineStart, lineEnd, erasedPaths
+        case lineStart, lineEnd, controlPoint, erasedPaths
     }
 
     public init(from decoder: Decoder) throws {
@@ -439,6 +442,7 @@ public struct ShapeObject: Identifiable, Codable, Hashable, Sendable {
         isLocked = try c.decodeIfPresent(Bool.self, forKey: .isLocked) ?? false
         lineStart = try c.decodeIfPresent(Vec2.self, forKey: .lineStart)
         lineEnd = try c.decodeIfPresent(Vec2.self, forKey: .lineEnd)
+        controlPoint = try c.decodeIfPresent(Vec2.self, forKey: .controlPoint)
         erasedPaths = try c.decodeIfPresent([ErasedMaskPath].self, forKey: .erasedPaths) ?? []
     }
 }

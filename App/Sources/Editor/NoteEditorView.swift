@@ -100,6 +100,8 @@ public struct NoteEditorView: View {
     @State private var shapeDragStartRect: RectD?
     @State private var shapeRotateStartAngle: Double?
     @State private var liveShapeTransform: (id: UUID, rect: RectD, rotation: Double)?
+    @State private var liveArrowTransform: (id: UUID, start: Vec2, end: Vec2, control: Vec2?)?
+    @State private var arrowDragStart: (start: Vec2, end: Vec2, control: Vec2?)?
 
     // Eraser gesture batching (1 undo + 1 async save per swipe -> zero .ntb lag)
     @State private var hasPushedUndoInEraseGesture = false
@@ -455,6 +457,8 @@ public struct NoteEditorView: View {
         selectedShapeID = nil
         editingShapeLabelID = nil
         liveShapeTransform = nil
+        liveArrowTransform = nil
+        arrowDragStart = nil
         selectedTextBoxID = nil
         editingTextBoxID = nil
         clearLassoSelection()
@@ -473,6 +477,8 @@ public struct NoteEditorView: View {
             selectedShapeID = nil
             editingShapeLabelID = nil
             liveShapeTransform = nil
+            liveArrowTransform = nil
+            arrowDragStart = nil
         }
         if newTool != .textBox {
             editingTextBoxID = nil
@@ -546,6 +552,7 @@ public struct NoteEditorView: View {
                     assetDirectory: assetDirectory,
                     stickersDirectory: store.stickersDirectory,
                     liveShapeOverride: liveShapeTransform,
+                    liveArrowOverride: liveArrowTransform,
                     lassoShiftedShapeIDs: Set(lassoSelectedShapeIDs),
                     lassoShiftedStickerIDs: Set(lassoSelectedStickerIDs),
                     lassoDragTranslation: lassoDragTranslationCanvas
@@ -676,6 +683,8 @@ public struct NoteEditorView: View {
             },
             onCommitStroke: { stroke in
                 pendingPasteCanvasPoint = nil
+                selectedShapeID = nil
+                liveArrowTransform = nil
                 pushUndoSnapshot()
                 hideNewNoteQuickBar = true
                 document.strokes.append(stroke)
@@ -714,6 +723,8 @@ public struct NoteEditorView: View {
             },
             onBeginEraseGesture: {
                 pendingPasteCanvasPoint = nil
+                selectedShapeID = nil
+                liveArrowTransform = nil
                 hasPushedUndoInEraseGesture = false
                 didEraseMutateDocument = false
                 activePartialEraseMaskIndexByShape.removeAll()
@@ -808,6 +819,8 @@ public struct NoteEditorView: View {
             onSingleFingerTapCanvas: { canvasPt in
                 selectedStickerID = nil
                 selectedMediaEmbedID = nil
+                selectedShapeID = nil
+                liveArrowTransform = nil
                 if copiedLassoPayload != nil || copiedTextBoxPayload != nil {
                     pendingPasteCanvasPoint = (pendingPasteCanvasPoint != nil) ? nil : canvasPt
                 } else {
@@ -1090,8 +1103,8 @@ public struct NoteEditorView: View {
         // A. Interactive Shapes (Zero-Lag liveShapeTransform drag/resize/rotate -> commits once on .onEnded)
         if activeTool == .shapes || activeTool == .lasso || selectedShapeID != nil || editingShapeLabelID != nil {
             ForEach($document.shapes) { $shape in
+                let isLassoMoving = lassoShiftedShapes.contains(shape.id) && !shape.isLocked
                 if shape.kind != .connector && shape.kind != .arrow {
-                    let isLassoMoving = lassoShiftedShapes.contains(shape.id) && !shape.isLocked
                     let dxCanvas = isLassoMoving ? lassoDragTranslationCanvas.x : 0
                     let dyCanvas = isLassoMoving ? lassoDragTranslationCanvas.y : 0
                     let liveOv = (liveShapeTransform?.id == shape.id) ? liveShapeTransform : nil
@@ -1222,6 +1235,8 @@ public struct NoteEditorView: View {
                     .rotationEffect(.radians(activeRot))
                     .frame(width: w, height: h)
                     .position(x: tl.x + w * 0.5, y: tl.y + h * 0.5)
+                } else {
+                    arrowShapeOverlay(shape: $shape, lassoShifted: isLassoMoving)
                 }
             }
         }
@@ -1637,6 +1652,219 @@ public struct NoteEditorView: View {
                 )
                 .position(x: width * 0.5, y: height + 26)
         }
+    }
+
+    private func arrowBoundingRect(start: Vec2, end: Vec2, control: Vec2?) -> RectD {
+        let pts = control.map { [start, end, $0] } ?? [start, end]
+        let b = RectD.bounding(points: pts, padding: 6.0)
+        return RectD(x: b.x, y: b.y, width: max(16.0, b.width), height: max(16.0, b.height))
+    }
+
+    private func arrowCurveHitPath(p1: CGPoint, p2: CGPoint, pCtrl: CGPoint?) -> Path {
+        var path = Path()
+        path.move(to: p1)
+        if let cp = pCtrl {
+            path.addQuadCurve(to: p2, control: cp)
+        } else {
+            path.addLine(to: p2)
+        }
+        return path
+    }
+
+    @ViewBuilder
+    private func arrowShapeOverlay(shape: Binding<ShapeObject>, lassoShifted: Bool) -> some View {
+        let shift = (lassoShifted && !shape.wrappedValue.isLocked) ? lassoDragTranslationCanvas : .zero
+        let liveOv = (liveArrowTransform?.id == shape.wrappedValue.id) ? liveArrowTransform : nil
+        let baseStart = liveOv?.start ?? shape.wrappedValue.lineStart ?? Vec2(shape.wrappedValue.rect.x, shape.wrappedValue.rect.y)
+        let baseEnd = liveOv?.end ?? shape.wrappedValue.lineEnd ?? Vec2(shape.wrappedValue.rect.maxX, shape.wrappedValue.rect.maxY)
+        let baseCtrl = (liveOv != nil) ? liveOv?.control : shape.wrappedValue.controlPoint
+        let sPt = baseStart + shift
+        let ePt = baseEnd + shift
+        let cPt = baseCtrl.map { $0 + shift }
+        let midCanvas = cPt.map { ($0 * 2.0 + sPt + ePt) * 0.25 } ?? (sPt + ePt) * 0.5
+
+        let p1 = viewport.canvasToView(sPt)
+        let p2 = viewport.canvasToView(ePt)
+        let pCtrl = cPt.map { viewport.canvasToView($0) }
+        let pMid = viewport.canvasToView(midCanvas)
+        let isSel = (selectedShapeID == shape.wrappedValue.id)
+        let hitEnabled = (activeTool == .shapes || isSel)
+        let hitPath = arrowCurveHitPath(p1: p1, p2: p2, pCtrl: pCtrl)
+            .strokedPath(StrokeStyle(lineWidth: 28, lineCap: .round, lineJoin: .round))
+
+        ZStack(alignment: .topLeading) {
+            Color.clear
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .allowsHitTesting(false)
+
+            hitPath
+                .fill(Color.white.opacity(0.001))
+                .contentShape(hitPath)
+                .allowsHitTesting(hitEnabled)
+                .onTapGesture {
+                    selectedTextBoxID = nil
+                    editingShapeLabelID = nil
+                    selectedShapeID = shape.wrappedValue.id
+                }
+                .gesture(
+                    DragGesture(minimumDistance: 4, coordinateSpace: .named("EditorCanvasSpace"))
+                        .onChanged { value in
+                            guard (activeTool == .shapes || isSel), !shape.wrappedValue.isLocked else { return }
+                            selectedShapeID = shape.wrappedValue.id
+                            selectedTextBoxID = nil
+                            if arrowDragStart == nil {
+                                pushUndoSnapshot()
+                                arrowDragStart = (baseStart, baseEnd, baseCtrl)
+                            }
+                            if let base = arrowDragStart {
+                                let delta = Vec2(Double(value.translation.width / viewport.zoom), Double(value.translation.height / viewport.zoom))
+                                liveArrowTransform = (shape.wrappedValue.id, base.start + delta, base.end + delta, base.control.map { $0 + delta })
+                            }
+                        }
+                        .onEnded { _ in
+                            if let fin = liveArrowTransform, fin.id == shape.wrappedValue.id {
+                                shape.wrappedValue.lineStart = fin.start
+                                shape.wrappedValue.lineEnd = fin.end
+                                shape.wrappedValue.controlPoint = fin.control
+                                shape.wrappedValue.rect = arrowBoundingRect(start: fin.start, end: fin.end, control: fin.control)
+                            }
+                            arrowDragStart = nil
+                            liveArrowTransform = nil
+                            document.modifiedAt = Date()
+                            onSaveDocument(document)
+                        }
+                )
+
+            if isSel {
+                if shape.wrappedValue.isLocked {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(5)
+                        .background(Color.orange, in: Circle())
+                        .position(x: pMid.x, y: pMid.y)
+                        .allowsHitTesting(false)
+                } else {
+                    Path { guide in
+                        guide.move(to: p1)
+                        guide.addLine(to: pMid)
+                        guide.addLine(to: p2)
+                    }
+                    .stroke(palette.accentBlue.opacity(0.45), style: StrokeStyle(lineWidth: 1.2, dash: [4, 4]))
+                    .allowsHitTesting(false)
+
+                    arrowEndpointKnob(shape: shape, isStart: true, position: p1, curStart: baseStart, curEnd: baseEnd, curCtrl: baseCtrl)
+                    arrowEndpointKnob(shape: shape, isStart: false, position: p2, curStart: baseStart, curEnd: baseEnd, curCtrl: baseCtrl)
+                    arrowBendKnob(shape: shape, position: pMid, curStart: baseStart, curEnd: baseEnd, curCtrl: baseCtrl)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func arrowEndpointKnob(
+        shape: Binding<ShapeObject>,
+        isStart: Bool,
+        position: CGPoint,
+        curStart: Vec2,
+        curEnd: Vec2,
+        curCtrl: Vec2?
+    ) -> some View {
+        Circle()
+            .fill(Color.white)
+            .overlay(Circle().stroke(palette.accentBlue, lineWidth: 2.2))
+            .shadow(radius: 2)
+            .frame(width: 14, height: 14)
+            .contentShape(Circle().inset(by: -12))
+            .gesture(
+                DragGesture(minimumDistance: 2, coordinateSpace: .named("EditorCanvasSpace"))
+                    .onChanged { val in
+                        if arrowDragStart == nil {
+                            pushUndoSnapshot()
+                            arrowDragStart = (curStart, curEnd, curCtrl)
+                        }
+                        guard let base = arrowDragStart else { return }
+                        let delta = Vec2(Double(val.translation.width / viewport.zoom), Double(val.translation.height / viewport.zoom))
+                        let nextS = isStart ? (base.start + delta) : base.start
+                        let nextE = isStart ? base.end : (base.end + delta)
+                        liveArrowTransform = (shape.wrappedValue.id, nextS, nextE, base.control)
+                    }
+                    .onEnded { _ in
+                        if let fin = liveArrowTransform, fin.id == shape.wrappedValue.id {
+                            shape.wrappedValue.lineStart = fin.start
+                            shape.wrappedValue.lineEnd = fin.end
+                            shape.wrappedValue.controlPoint = fin.control
+                            shape.wrappedValue.rect = arrowBoundingRect(start: fin.start, end: fin.end, control: fin.control)
+                        }
+                        arrowDragStart = nil
+                        liveArrowTransform = nil
+                        document.modifiedAt = Date()
+                        onSaveDocument(document)
+                    }
+            )
+            .position(x: position.x, y: position.y)
+    }
+
+    @ViewBuilder
+    private func arrowBendKnob(
+        shape: Binding<ShapeObject>,
+        position: CGPoint,
+        curStart: Vec2,
+        curEnd: Vec2,
+        curCtrl: Vec2?
+    ) -> some View {
+        ZStack {
+            Circle()
+                .fill(palette.accentBlue)
+                .frame(width: 16, height: 16)
+            Circle()
+                .fill(Color.white)
+                .frame(width: 6, height: 6)
+        }
+        .overlay(Circle().stroke(Color.white, lineWidth: 1.5))
+        .shadow(color: Color.black.opacity(0.22), radius: 3, y: 1)
+        .contentShape(Circle().inset(by: -14))
+        .onTapGesture(count: 2) {
+            pushUndoSnapshot()
+            shape.wrappedValue.controlPoint = nil
+            let s = shape.wrappedValue.lineStart ?? curStart
+            let e = shape.wrappedValue.lineEnd ?? curEnd
+            shape.wrappedValue.rect = arrowBoundingRect(start: s, end: e, control: nil)
+            document.modifiedAt = Date()
+            onSaveDocument(document)
+        }
+        .gesture(
+            DragGesture(minimumDistance: 2, coordinateSpace: .named("EditorCanvasSpace"))
+                .onChanged { val in
+                    if arrowDragStart == nil {
+                        pushUndoSnapshot()
+                        arrowDragStart = (curStart, curEnd, curCtrl)
+                    }
+                    guard let base = arrowDragStart else { return }
+                    let delta = Vec2(Double(val.translation.width / viewport.zoom), Double(val.translation.height / viewport.zoom))
+                    let chordMid = (base.start + base.end) * 0.5
+                    let baseMid = base.control.map { ($0 * 2.0 + base.start + base.end) * 0.25 } ?? chordMid
+                    let targetMid = baseMid + delta
+                    let snapTol = 6.0 / max(Double(viewport.zoom), 0.25)
+                    let nextCtrl: Vec2? = targetMid.distance(to: chordMid) <= snapTol
+                        ? nil
+                        : Vec2(targetMid.x * 2.0 - chordMid.x, targetMid.y * 2.0 - chordMid.y)
+                    liveArrowTransform = (shape.wrappedValue.id, base.start, base.end, nextCtrl)
+                }
+                .onEnded { _ in
+                    if let fin = liveArrowTransform, fin.id == shape.wrappedValue.id {
+                        shape.wrappedValue.lineStart = fin.start
+                        shape.wrappedValue.lineEnd = fin.end
+                        shape.wrappedValue.controlPoint = fin.control
+                        shape.wrappedValue.rect = arrowBoundingRect(start: fin.start, end: fin.end, control: fin.control)
+                    }
+                    arrowDragStart = nil
+                    liveArrowTransform = nil
+                    document.modifiedAt = Date()
+                    onSaveDocument(document)
+                }
+        )
+        .position(x: position.x, y: position.y)
     }
 
     // MARK: - Top / Bottom / Left / Right Floating Toolbar & Chrome
@@ -2235,6 +2463,17 @@ public struct NoteEditorView: View {
                     onSaveDocument(document)
                 }
                 Divider()
+                if shape?.controlPoint != nil {
+                    Button("Straighten Curve") {
+                        guard let i = document.shapes.firstIndex(where: { $0.id == shapeID }) else { return }
+                        pushUndoSnapshot()
+                        document.shapes[i].controlPoint = nil
+                        liveArrowTransform = nil
+                        document.modifiedAt = Date()
+                        onSaveDocument(document)
+                    }
+                    Divider()
+                }
                 Button((shape?.isLocked ?? false) ? "Unlock Shape" : "Lock Shape") {
                     guard let i = document.shapes.firstIndex(where: { $0.id == shapeID }) else { return }
                     pushUndoSnapshot()
@@ -2272,6 +2511,8 @@ public struct NoteEditorView: View {
                 selectedShapeID = nil
                 editingShapeLabelID = nil
                 liveShapeTransform = nil
+                liveArrowTransform = nil
+                arrowDragStart = nil
                 document.modifiedAt = Date()
                 onSaveDocument(document)
             } label: {
@@ -2288,6 +2529,8 @@ public struct NoteEditorView: View {
                 selectedShapeID = nil
                 editingShapeLabelID = nil
                 liveShapeTransform = nil
+                liveArrowTransform = nil
+                arrowDragStart = nil
                 onSaveDocument(document)
             } label: {
                 Image(systemName: "checkmark")
@@ -2488,6 +2731,14 @@ public struct NoteEditorView: View {
         copy.id = UUID()
         copy.rect.x += 28
         copy.rect.y += 28
+        if let ls = copy.lineStart, let le = copy.lineEnd {
+            let off = Vec2(28, 28)
+            copy.lineStart = ls + off
+            copy.lineEnd = le + off
+        }
+        if let cp = copy.controlPoint {
+            copy.controlPoint = cp + Vec2(28, 28)
+        }
         copy.isLocked = false
         document.shapes.append(copy)
         selectedShapeID = copy.id
@@ -3741,6 +3992,24 @@ public struct NoteEditorView: View {
         if shape.kind == .connector || shape.kind == .arrow {
             let p1 = shape.lineStart ?? Vec2(shape.rect.x, shape.rect.y)
             let p2 = shape.lineEnd ?? Vec2(shape.rect.x + shape.rect.width, shape.rect.y + shape.rect.height)
+            if let cp = shape.controlPoint {
+                let steps = 8
+                var prev = p1
+                for k in 1...steps {
+                    let t = Double(k) / Double(steps)
+                    let u = 1.0 - t
+                    let cur = Vec2(
+                        u * u * p1.x + 2.0 * u * t * cp.x + t * t * p2.x,
+                        u * u * p1.y + 2.0 * u * t * cp.y + t * t * p2.y
+                    )
+                    if HoldToSnapRecognizer.pointToSegmentDistance(a, prev, cur) <= hitR ||
+                       HoldToSnapRecognizer.pointToSegmentDistance(b, prev, cur) <= hitR {
+                        return true
+                    }
+                    prev = cur
+                }
+                return false
+            }
             let minD = min(
                 HoldToSnapRecognizer.pointToSegmentDistance(a, p1, p2),
                 HoldToSnapRecognizer.pointToSegmentDistance(b, p1, p2)
@@ -3939,6 +4208,9 @@ public struct NoteEditorView: View {
                 document.shapes[i].lineStart = ls + d
                 document.shapes[i].lineEnd = le + d
             }
+            if let cp = document.shapes[i].controlPoint {
+                document.shapes[i].controlPoint = cp + d
+            }
             for eIdx in document.shapes[i].erasedPaths.indices {
                 document.shapes[i].erasedPaths[eIdx].points = document.shapes[i].erasedPaths[eIdx].points.map { $0 + d }
             }
@@ -4030,6 +4302,9 @@ public struct NoteEditorView: View {
                 document.shapes[i].lineStart = reflect(ls)
                 document.shapes[i].lineEnd = reflect(le)
             }
+            if let cp = document.shapes[i].controlPoint {
+                document.shapes[i].controlPoint = reflect(cp)
+            }
             for eIdx in document.shapes[i].erasedPaths.indices {
                 document.shapes[i].erasedPaths[eIdx].points = document.shapes[i].erasedPaths[eIdx].points.map { reflect($0) }
             }
@@ -4074,6 +4349,9 @@ public struct NoteEditorView: View {
             if let ls = document.shapes[i].lineStart, let le = document.shapes[i].lineEnd {
                 document.shapes[i].lineStart = rotPt(ls)
                 document.shapes[i].lineEnd = rotPt(le)
+            }
+            if let cp = document.shapes[i].controlPoint {
+                document.shapes[i].controlPoint = rotPt(cp)
             }
             for eIdx in document.shapes[i].erasedPaths.indices {
                 document.shapes[i].erasedPaths[eIdx].points = document.shapes[i].erasedPaths[eIdx].points.map { rotPt($0) }
@@ -4175,6 +4453,9 @@ public struct NoteEditorView: View {
             sh.rect.x += off.x; sh.rect.y += off.y
             if let ls = sh.lineStart, let le = sh.lineEnd {
                 sh.lineStart = ls + off; sh.lineEnd = le + off
+            }
+            if let cp = sh.controlPoint {
+                sh.controlPoint = cp + off
             }
             for idx in sh.erasedPaths.indices {
                 sh.erasedPaths[idx].points = sh.erasedPaths[idx].points.map { $0 + off }
@@ -4291,6 +4572,9 @@ public struct NoteEditorView: View {
             if let ls = copy.lineStart, let le = copy.lineEnd {
                 copy.lineStart = ls + offset; copy.lineEnd = le + offset
             }
+            if let cp = copy.controlPoint {
+                copy.controlPoint = cp + offset
+            }
             document.shapes.append(copy)
             newShapes.append(copy.id)
         }
@@ -4406,13 +4690,8 @@ public struct NoteEditorView: View {
                 spatialIndex.insert(lineStroke)
                 shape = nil
 
-            case .arrow(let start, let end):
-                let rect = RectD(
-                    x: min(start.x, end.x),
-                    y: min(start.y, end.y),
-                    width: max(12.0, abs(end.x - start.x)),
-                    height: max(12.0, abs(end.y - start.y))
-                )
+            case .arrow(let start, let end, let controlPoint):
+                let rect = arrowBoundingRect(start: start, end: end, control: controlPoint)
                 shape = ShapeObject(
                     kind: .arrow,
                     rect: rect,
@@ -4422,7 +4701,8 @@ public struct NoteEditorView: View {
                     dashPattern: rawStroke.dashPattern,
                     pageIndex: rawStroke.pageIndex,
                     lineStart: start,
-                    lineEnd: end
+                    lineEnd: end,
+                    controlPoint: controlPoint
                 )
 
             case .circle(let center, let radius):
@@ -4436,10 +4716,11 @@ public struct NoteEditorView: View {
                     pageIndex: rawStroke.pageIndex
                 )
 
-            case .ellipse(let rect):
+            case .ellipse(let rect, let rotation):
                 shape = ShapeObject(
                     kind: .circle,
                     rect: rect,
+                    rotation: rotation,
                     strokeColor: rawStroke.color,
                     fillColor: styleState.shapeFillColor,
                     strokeWidth: rawStroke.baseWidth,
@@ -4476,6 +4757,9 @@ public struct NoteEditorView: View {
             }
             if let shape {
                 document.shapes.append(shape)
+                if shape.kind == .arrow {
+                    selectedShapeID = shape.id
+                }
             }
             appendPageIfTouchedLastPage(pageIndex: rawStroke.pageIndex)
             document.modifiedAt = Date()

@@ -58,6 +58,7 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
     private let compositePipeline: MTLRenderPipelineState
 
     private var highlighterTexture: MTLTexture?
+    private var pencilTexture: MTLTexture?
     private var meshCache: [UUID: CachedRibbonMesh] = [:]
 
     // Thread-safe snapshot updated from main thread
@@ -180,6 +181,7 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
 
     public func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
         ensureHighlighterTexture(size: size)
+        ensurePencilTexture(size: size)
     }
 
     public func draw(in view: MTKView) {
@@ -213,6 +215,7 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
         let foregroundStrokes = visibleStrokes.filter { $0.tool != .highlighter }
 
         let activeIsHighlight = (activeStrokeSnapshot?.tool == .highlighter)
+        let hasPencilWork = foregroundStrokes.contains { $0.tool == .pencil } || activeStrokeSnapshot?.tool == .pencil
 
         // PASS 1: Render highlighters into dedicated offscreen scratch texture so overlapping highlighter passes never darken
         if let hiTex = highlighterTexture, (!highlighterStrokes.isEmpty || activeIsHighlight) {
@@ -245,7 +248,25 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
             }
         }
 
-        // PASS 2: Main Canvas Pass (Background transparent -> Highlighter behind ink -> Foreground Ink -> Active + Predicted Overlay)
+        if hasPencilWork {
+            ensurePencilTexture(size: drawableSize)
+            if let penTex = pencilTexture {
+                drawWithPencilScratch(
+                    cmdBuffer: cmdBuffer,
+                    drawableTexture: drawable.texture,
+                    pencilTexture: penTex,
+                    proj: proj,
+                    projSelected: projSelected,
+                    highlighterStrokesExist: !highlighterStrokes.isEmpty || activeIsHighlight,
+                    foregroundStrokes: foregroundStrokes
+                )
+                cmdBuffer.present(drawable)
+                cmdBuffer.commit()
+                return
+            }
+        }
+
+        // PASS 2: Fast Single Main Canvas Pass when no pencil strokes require MAX scratch compositing
         renderPass.colorAttachments[0].loadAction = .clear
         renderPass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
         guard let encoder = cmdBuffer.makeRenderCommandEncoder(descriptor: renderPass) else { return }
@@ -300,6 +321,171 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
         encoder.endEncoding()
         cmdBuffer.present(drawable)
         cmdBuffer.commit()
+    }
+
+    /// Renders `.pencil` strokes via offscreen MAX-blend batches so sharp zig-zag reversals inside one stroke
+    /// never double-darken corners, while preserving exact stroke layer ordering and cross-stroke graphite shading buildup.
+    private func drawWithPencilScratch(
+        cmdBuffer: MTLCommandBuffer,
+        drawableTexture: MTLTexture,
+        pencilTexture: MTLTexture,
+        proj: simd_float4x4,
+        projSelected: simd_float4x4,
+        highlighterStrokesExist: Bool,
+        foregroundStrokes: [InkStroke]
+    ) {
+        var hasInitializedDrawable = false
+        var mainEncoder: MTLRenderCommandEncoder?
+
+        func ensureMainEncoder() -> MTLRenderCommandEncoder? {
+            if let existing = mainEncoder { return existing }
+            let rp = MTLRenderPassDescriptor()
+            rp.colorAttachments[0].texture = drawableTexture
+            rp.colorAttachments[0].loadAction = hasInitializedDrawable ? .load : .clear
+            rp.colorAttachments[0].storeAction = .store
+            rp.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+            hasInitializedDrawable = true
+            let enc = cmdBuffer.makeRenderCommandEncoder(descriptor: rp)
+            mainEncoder = enc
+            return enc
+        }
+
+        func closeMainEncoder() {
+            mainEncoder?.endEncoding()
+            mainEncoder = nil
+        }
+
+        func flushPencilBatch(_ batch: [InkStroke]) {
+            guard !batch.isEmpty else { return }
+            closeMainEncoder()
+            let pPass = MTLRenderPassDescriptor()
+            pPass.colorAttachments[0].texture = pencilTexture
+            pPass.colorAttachments[0].loadAction = .clear
+            pPass.colorAttachments[0].storeAction = .store
+            pPass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+            if let penEnc = cmdBuffer.makeRenderCommandEncoder(descriptor: pPass) {
+                penEnc.setRenderPipelineState(highlighterOffscreenPipeline)
+                for stroke in batch {
+                    let mat = selectedStrokeIDs.contains(stroke.id) ? projSelected : proj
+                    let mult = playbackAlphaMultiplier(for: stroke)
+                    encodeCommittedStroke(stroke, encoder: penEnc, proj: mat, alphaOverride: nil, alphaMultiplier: mult)
+                }
+                penEnc.endEncoding()
+            }
+            if let enc = ensureMainEncoder() {
+                compositeHighlighterTexture(pencilTexture, encoder: enc, opacity: 1.0)
+                enc.setRenderPipelineState(inkPipeline)
+            }
+        }
+
+        if let enc = ensureMainEncoder() {
+            if isHighlighterBehindText, let hiTex = highlighterTexture, highlighterStrokesExist {
+                compositeHighlighterTexture(hiTex, encoder: enc, opacity: 0.42)
+            }
+            enc.setRenderPipelineState(inkPipeline)
+        }
+
+        var pencilBatch: [InkStroke] = []
+        var pencilRects: [RectD] = []
+        var flushCount = 0
+
+        for stroke in foregroundStrokes {
+            if stroke.tool == .pencil {
+                let pad = stroke.baseWidth * 4.5 + 8.0
+                let shift = selectedStrokeIDs.contains(stroke.id) ? selectedStrokeTranslation : .zero
+                let sRect = RectD(
+                    x: stroke.bounds.x + shift.x - pad,
+                    y: stroke.bounds.y + shift.y - pad,
+                    width: stroke.bounds.width + pad * 2.0,
+                    height: stroke.bounds.height + pad * 2.0
+                )
+                if pencilRects.contains(where: { $0.intersects(sRect) }) && flushCount < 14 {
+                    flushPencilBatch(pencilBatch)
+                    pencilBatch.removeAll(keepingCapacity: true)
+                    pencilRects.removeAll(keepingCapacity: true)
+                    flushCount += 1
+                }
+                pencilBatch.append(stroke)
+                pencilRects.append(sRect)
+            } else {
+                if !pencilBatch.isEmpty {
+                    flushPencilBatch(pencilBatch)
+                    pencilBatch.removeAll(keepingCapacity: true)
+                    pencilRects.removeAll(keepingCapacity: true)
+                }
+                if let enc = ensureMainEncoder() {
+                    let mat = selectedStrokeIDs.contains(stroke.id) ? projSelected : proj
+                    let mult = playbackAlphaMultiplier(for: stroke)
+                    encodeCommittedStroke(stroke, encoder: enc, proj: mat, alphaOverride: nil, alphaMultiplier: mult)
+                }
+            }
+        }
+        if !pencilBatch.isEmpty {
+            flushPencilBatch(pencilBatch)
+        }
+
+        if let active = activeStrokeSnapshot, active.tool != .highlighter {
+            if active.tool == .pencil {
+                let combined = active.committed + active.predicted
+                if !combined.isEmpty {
+                    closeMainEncoder()
+                    let aPass = MTLRenderPassDescriptor()
+                    aPass.colorAttachments[0].texture = pencilTexture
+                    aPass.colorAttachments[0].loadAction = .clear
+                    aPass.colorAttachments[0].storeAction = .store
+                    aPass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+                    if let penEnc = cmdBuffer.makeRenderCommandEncoder(descriptor: aPass) {
+                        penEnc.setRenderPipelineState(highlighterOffscreenPipeline)
+                        encodeSegmentGroup(
+                            segments: combined,
+                            tool: .pencil,
+                            dash: active.dash,
+                            color: active.color,
+                            baseWidth: active.baseWidth,
+                            encoder: penEnc,
+                            proj: proj,
+                            alphaOverride: nil
+                        )
+                        penEnc.endEncoding()
+                    }
+                    if let enc = ensureMainEncoder() {
+                        compositeHighlighterTexture(pencilTexture, encoder: enc, opacity: 1.0)
+                        enc.setRenderPipelineState(inkPipeline)
+                    }
+                }
+            } else if let enc = ensureMainEncoder() {
+                if !active.committed.isEmpty {
+                    encodeSegmentGroup(
+                        segments: active.committed,
+                        tool: active.tool,
+                        dash: active.dash,
+                        color: active.color,
+                        baseWidth: active.baseWidth,
+                        encoder: enc,
+                        proj: proj,
+                        alphaOverride: nil
+                    )
+                }
+                if !active.predicted.isEmpty {
+                    encodeSegmentGroup(
+                        segments: active.predicted,
+                        tool: active.tool,
+                        dash: active.dash,
+                        color: active.color,
+                        baseWidth: active.baseWidth,
+                        encoder: enc,
+                        proj: proj,
+                        alphaOverride: nil
+                    )
+                }
+            }
+        }
+
+        if !isHighlighterBehindText, let hiTex = highlighterTexture, highlighterStrokesExist, let enc = ensureMainEncoder() {
+            compositeHighlighterTexture(hiTex, encoder: enc, opacity: 0.42)
+        }
+
+        closeMainEncoder()
     }
 
     private func compositeHighlighterTexture(_ texture: MTLTexture, encoder: MTLRenderCommandEncoder, opacity: Float) {
@@ -493,6 +679,18 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
         highlighterTexture = device.makeTexture(descriptor: desc)
     }
 
+    private func ensurePencilTexture(size: CGSize) {
+        let w = max(1, Int(size.width))
+        let h = max(1, Int(size.height))
+        if let existing = pencilTexture, existing.width == w, existing.height == h {
+            return
+        }
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
+        desc.usage = [.renderTarget, .shaderRead]
+        desc.storageMode = .private
+        pencilTexture = device.makeTexture(descriptor: desc)
+    }
+
     /// Embedded Metal Shading Language source matching InkShaders.metal so CI/iPad builds never fail
     /// when external macOS MetalToolchain cryptex components are absent on CI runners.
     private static let embeddedInkShaderSource = """
@@ -605,24 +803,25 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
         float alpha = uniforms.color.a * coverage;
 
         if (uniforms.toolKind > 1.5f && uniforms.toolKind < 2.5f) {
-            // Multi-scale cotton-paper tooth + dry carbon micro-splat stipple (upright sharp core, tilted grainy shading)
+            // Multi-scale cotton-paper tooth + contrasting grain peaks (sharp upright tip -> wide airy graphite shading on tilt)
             float2 wp = in.worldPos;
             float2 wpRot = float2(wp.x * 0.866f - wp.y * 0.5f, wp.x * 0.5f + wp.y * 0.866f);
             float gCoarse = valueNoise(wp * 4.5f);
             float gTooth  = valueNoise(wp * 18.0f + float2(5.1f, 9.7f));
             float gSplat  = valueNoise(wpRot * 46.0f + float2(17.3f, 23.1f));
             float gSpark  = valueNoise(wp * 92.0f + float2(3.7f, 31.9f));
-            float paperGrain = gTooth * 0.36f + gSplat * 0.34f + gSpark * 0.20f + gCoarse * 0.10f;
+            float rawGrain = gTooth * 0.36f + gSplat * 0.34f + gSpark * 0.20f + gCoarse * 0.10f;
+            float paperGrain = clamp((rawGrain - 0.27f) / 0.46f, 0.0f, 1.0f);
 
-            float tiltFactor = clamp((1.08f - in.altitude) / (0.30f * 3.1415926f), 0.0f, 1.0f);
+            float tiltFactor = clamp((1.28f - in.altitude) / 1.02f, 0.0f, 1.0f);
             float forceDensity = clamp(in.force * 0.62f + 0.38f, 0.22f, 1.0f);
 
-            float radialEdge = smoothstep(0.18f, 0.96f, edgeDist);
-            float threshold = mix(0.22f, 0.56f, radialEdge) + tiltFactor * 0.24f - (forceDensity - 0.5f) * 0.22f;
-            float toothMask = smoothstep(threshold - 0.18f, threshold + 0.18f, paperGrain);
-            float coreVelvet = mix(0.62f, 0.98f, toothMask);
-            float edgeDisintegrate = mix(coreVelvet, toothMask * 0.85f, radialEdge);
-            float uprightVsShaded = mix(0.92f, 0.54f, tiltFactor) * mix(0.62f, 1.0f, forceDensity);
+            float radialEdge = smoothstep(mix(0.42f, 0.08f, tiltFactor), 0.96f, edgeDist);
+            float threshold = mix(0.14f, 0.48f, radialEdge) + tiltFactor * 0.26f - (forceDensity - 0.5f) * 0.22f;
+            float toothMask = smoothstep(threshold - 0.16f, threshold + 0.16f, paperGrain);
+            float coreVelvet = mix(mix(0.76f, 0.34f, tiltFactor), 0.98f, toothMask);
+            float edgeDisintegrate = mix(coreVelvet, toothMask * mix(0.86f, 0.68f, tiltFactor), radialEdge);
+            float uprightVsShaded = mix(0.95f, 0.45f, tiltFactor) * mix(0.62f, 1.0f, forceDensity);
             alpha *= edgeDisintegrate * uprightVsShaded;
         }
 

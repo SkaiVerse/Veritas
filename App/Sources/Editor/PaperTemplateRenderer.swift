@@ -14,6 +14,7 @@ public struct PaperCanvasUnderlayView: View {
     public let assetDirectory: URL?
     public let stickersDirectory: URL?
     public let liveShapeOverride: (id: UUID, rect: RectD, rotation: Double)?
+    public let liveArrowOverride: (id: UUID, start: Vec2, end: Vec2, control: Vec2?)?
     public let lassoShiftedShapeIDs: Set<UUID>
     public let lassoShiftedStickerIDs: Set<UUID>
     public let lassoDragTranslation: Vec2
@@ -27,6 +28,7 @@ public struct PaperCanvasUnderlayView: View {
         assetDirectory: URL? = nil,
         stickersDirectory: URL? = nil,
         liveShapeOverride: (id: UUID, rect: RectD, rotation: Double)? = nil,
+        liveArrowOverride: (id: UUID, start: Vec2, end: Vec2, control: Vec2?)? = nil,
         lassoShiftedShapeIDs: Set<UUID> = [],
         lassoShiftedStickerIDs: Set<UUID> = [],
         lassoDragTranslation: Vec2 = .zero
@@ -39,6 +41,7 @@ public struct PaperCanvasUnderlayView: View {
         self.assetDirectory = assetDirectory
         self.stickersDirectory = stickersDirectory
         self.liveShapeOverride = liveShapeOverride
+        self.liveArrowOverride = liveArrowOverride
         self.lassoShiftedShapeIDs = lassoShiftedShapeIDs
         self.lassoShiftedStickerIDs = lassoShiftedStickerIDs
         self.lassoDragTranslation = lassoDragTranslation
@@ -365,12 +368,19 @@ public struct PaperCanvasUnderlayView: View {
             if let ov = liveShapeOverride, ov.id == shape.id {
                 shape.rect = ov.rect
                 shape.rotation = ov.rotation
+            } else if let aov = liveArrowOverride, aov.id == shape.id {
+                shape.lineStart = aov.start
+                shape.lineEnd = aov.end
+                shape.controlPoint = aov.control
             } else if lassoShiftedShapeIDs.contains(shape.id) && !shape.isLocked {
                 shape.rect.x += lassoDragTranslation.x
                 shape.rect.y += lassoDragTranslation.y
                 if let ls = shape.lineStart, let le = shape.lineEnd {
                     shape.lineStart = ls + lassoDragTranslation
                     shape.lineEnd = le + lassoDragTranslation
+                }
+                if let cp = shape.controlPoint {
+                    shape.controlPoint = cp + lassoDragTranslation
                 }
             }
 
@@ -388,24 +398,35 @@ public struct PaperCanvasUnderlayView: View {
                 let ePt = shape.lineEnd ?? Vec2(shape.rect.x + shape.rect.width, shape.rect.y + shape.rect.height)
                 let p1 = viewport.canvasToView(sPt)
                 let p2 = viewport.canvasToView(ePt)
+                let pCtrl = shape.controlPoint.map { viewport.canvasToView($0) }
                 var conn = Path()
                 conn.move(to: p1)
-                conn.addLine(to: p2)
+                if let cp = pCtrl {
+                    conn.addQuadCurve(to: p2, control: cp)
+                } else {
+                    conn.addLine(to: p2)
+                }
 
                 let col = (palette.isDark && contentMatchesTheme) ? shape.strokeColor.invertedForDarkPaper() : shape.strokeColor
                 ctx.drawLayer { layer in
                     layer.stroke(
                         conn,
                         with: .color(Color(rgba: col)),
-                        style: StrokeStyle(lineWidth: lw, lineCap: .round, dash: dashArr)
+                        style: StrokeStyle(lineWidth: lw, lineCap: .round, lineJoin: .round, dash: dashArr)
                     )
                     if shape.kind == .arrow {
-                        let dx = p2.x - p1.x
-                        let dy = p2.y - p1.y
-                        let len = hypot(dx, dy)
-                        if len > 4.0 {
+                        let ref = pCtrl ?? p1
+                        var dx = p2.x - ref.x
+                        var dy = p2.y - ref.y
+                        if hypot(dx, dy) < 2.0 {
+                            dx = p2.x - p1.x
+                            dy = p2.y - p1.y
+                        }
+                        let chordLen = hypot(p2.x - p1.x, p2.y - p1.y)
+                        let tanLen = hypot(dx, dy)
+                        if tanLen > 2.0 && chordLen > 4.0 {
                             let ang = atan2(dy, dx)
-                            let headLen = min(max(12.0 * viewport.zoom, lw * 3.8), len * 0.45)
+                            let headLen = min(max(12.0 * viewport.zoom, lw * 3.8), chordLen * 0.45)
                             var head = Path()
                             head.move(to: CGPoint(x: p2.x - headLen * cos(ang - 0.52), y: p2.y - headLen * sin(ang - 0.52)))
                             head.addLine(to: p2)

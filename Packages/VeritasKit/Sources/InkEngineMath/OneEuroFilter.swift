@@ -79,6 +79,7 @@ public struct StrokePointFilter2D: Sendable {
     private var xFilter: OneEuroScalarFilter
     private var yFilter: OneEuroScalarFilter
     private var fFilter: OneEuroScalarFilter
+    private var aFilter: OneEuroScalarFilter
     private var recentPositions: [(pos: Vec2, timestamp: TimeInterval)] = []
 
     /// Notability DataProviderSmooth 8ms rolling average window.
@@ -88,6 +89,7 @@ public struct StrokePointFilter2D: Sendable {
         self.xFilter = OneEuroScalarFilter(minCutoff: minCutoff, beta: beta, dCutoff: dCutoff)
         self.yFilter = OneEuroScalarFilter(minCutoff: minCutoff, beta: beta, dCutoff: dCutoff)
         self.fFilter = OneEuroScalarFilter(minCutoff: 5.0, beta: 0.01, dCutoff: 1.0)
+        self.aFilter = OneEuroScalarFilter(minCutoff: 7.5, beta: 0.02, dCutoff: 1.0)
     }
 
     public mutating func updateParameters(minCutoff: Double, beta: Double, dCutoff: Double) {
@@ -100,9 +102,9 @@ public struct StrokePointFilter2D: Sendable {
     }
 
     public mutating func filter(sample: StrokeInputSample, stabilizationStrength: Double) -> StrokeInputSample {
-        // 1. Dynamic One-Euro cutoff tuned to stabilizationStrength so Low feels crisp on circles yet jitter-free
+        // 1. Dynamic One-Euro cutoff tuned to stabilizationStrength so Low stays locked under the nib on curves
         let s = min(max(stabilizationStrength, 0.0), 1.0)
-        let adaptiveCutoff = max(2.8, xFilter.minCutoff * (1.28 - s * 0.28))
+        let adaptiveCutoff = max(2.8, xFilter.minCutoff * (1.42 - s * 0.42))
         let savedMinCutoff = xFilter.minCutoff
         xFilter.minCutoff = adaptiveCutoff
         yFilter.minCutoff = adaptiveCutoff
@@ -113,14 +115,15 @@ public struct StrokePointFilter2D: Sendable {
         yFilter.minCutoff = savedMinCutoff
 
         let ff = fFilter.filter(sample.force, timestamp: sample.timestamp)
+        let fa = min(max(aFilter.filter(sample.altitude, timestamp: sample.timestamp), 0.10), Double.pi * 0.5)
         let euroPoint = Vec2(fx, fy)
 
-        // 2. Smooth 8-16ms rolling weighted average scaled smoothly from Low -> High
+        // 2. Crisp near-zero lag on Low -> gentle weighted damping at higher stabilization (curve smoothness handled cleanly by arc-length fairing)
         recentPositions.append((euroPoint, sample.timestamp))
         if recentPositions.count > 4 {
             recentPositions.removeFirst(recentPositions.count - 4)
         }
-        let blendWeight = 0.16 + s * 0.44
+        let blendWeight = 0.06 + s * 0.50
         let finalPos: Vec2
         let windowSec = smoothWindowSeconds + s * 0.008
         let windowed = recentPositions.filter { (sample.timestamp - $0.timestamp) <= windowSec }
@@ -145,7 +148,7 @@ public struct StrokePointFilter2D: Sendable {
             position: finalPos,
             timestamp: sample.timestamp,
             force: ff,
-            altitude: sample.altitude,
+            altitude: fa,
             azimuth: sample.azimuth,
             isPredicted: sample.isPredicted,
             estimationIndex: sample.estimationIndex
@@ -156,6 +159,7 @@ public struct StrokePointFilter2D: Sendable {
         xFilter.reset()
         yFilter.reset()
         fFilter.reset()
+        aFilter.reset()
         recentPositions.removeAll()
     }
 }

@@ -127,7 +127,7 @@ final class InkPhysicsTests: XCTestCase {
         }
         let ellipseStroke = InkStroke(tool: .pen, color: .black, baseWidth: 3, pageIndex: 0, segments: ellipseSegs)
         let ellipseResult = HoldToSnapRecognizer.recognize(stroke: ellipseStroke)
-        if case .ellipse(let rect) = ellipseResult {
+        if case .ellipse(let rect, _) = ellipseResult {
             XCTAssertGreaterThan(rect.width / rect.height, 1.8)
         } else {
             XCTFail("Expected .ellipse for wide oval stroke, got \(String(describing: ellipseResult))")
@@ -212,9 +212,10 @@ final class InkPhysicsTests: XCTestCase {
         }
         let stroke = InkStroke(tool: .pen, segments: segs)
         let snap = HoldToSnapRecognizer.recognize(stroke: stroke)
-        if case .arrow(let start, let end) = snap {
+        if case .arrow(let start, let end, let controlPoint) = snap {
             XCTAssertEqual(start.x, 20.0, accuracy: 1.0)
             XCTAssertEqual(end.x, 180.0, accuracy: 2.0)
+            XCTAssertNil(controlPoint)
         } else {
             XCTFail("Expected arrow recognition, got \(String(describing: snap))")
         }
@@ -247,6 +248,7 @@ final class InkPhysicsTests: XCTestCase {
                     strokeColor: .black,
                     lineStart: Vec2(10, 60),
                     lineEnd: Vec2(110, 20),
+                    controlPoint: Vec2(60, 10),
                     erasedPaths: [ErasedMaskPath(points: [Vec2(40, 40)], radius: 10)]
                 )
             ],
@@ -264,5 +266,134 @@ final class InkPhysicsTests: XCTestCase {
         XCTAssertEqual(decoded.shapes.first?.kind, .arrow)
         XCTAssertEqual(decoded.shapes.first?.erasedPaths.count, 1)
         XCTAssertEqual(decoded.shapes.first?.lineStart, Vec2(10, 60))
+        XCTAssertEqual(decoded.shapes.first?.controlPoint, Vec2(60, 10))
+    }
+
+    func testPencilTiltSignificantlyBroadensWidth() {
+        let upright = InkWidthPhysics.computeWidth(
+            tool: .pencil,
+            baseWidth: 3.2,
+            velocity: 120,
+            force: 1.0,
+            altitude: 1.45,
+            azimuth: 0,
+            tangentAngle: 0,
+            nibAngle: 0,
+            preset: .notabilityDefault
+        )
+        let tilted = InkWidthPhysics.computeWidth(
+            tool: .pencil,
+            baseWidth: 3.2,
+            velocity: 120,
+            force: 1.0,
+            altitude: 0.35,
+            azimuth: 0,
+            tangentAngle: 0,
+            nibAngle: 0,
+            preset: .notabilityDefault
+        )
+        XCTAssertGreaterThan(tilted / upright, 3.0)
+    }
+
+    func testRoundedCapsAndZigZagCornersProduceValidSmoothGeometry() {
+        let seg1 = CubicInkSegment(p0: Vec2(0, 0), cp1: Vec2(15, 0), cp2: Vec2(30, 0), p1: Vec2(45, 0), width0: 8, width1: 8)
+        let seg2 = CubicInkSegment(p0: Vec2(45, 0), cp1: Vec2(30, 10), cp2: Vec2(15, 20), p1: Vec2(0, 30), width0: 8, width1: 8)
+        let verts = StrokeTessellator.tessellateRibbon(segments: [seg1, seg2], zoomScale: 1.0)
+        // High-resolution 16-segment start & end caps + smooth outer fan
+        XCTAssertGreaterThan(verts.count, 120)
+        for v in verts {
+            XCTAssertTrue(v.x.isFinite && v.y.isFinite && v.halfWidth > 0)
+        }
+    }
+
+    func testLowStabilizationCircleFairingPreservesRadius() {
+        var preset = InkCalibrationPreset.notabilityDefault
+        preset.stabilizationStrength = 0.0
+        let builder = LiveInkStrokeBuilder(tool: .pen, color: .black, baseWidth: 3.2, preset: preset)
+        let center = Vec2(200, 200)
+        let radius = 60.0
+        var samples: [StrokeInputSample] = []
+        for i in 0...72 {
+            let th = (Double(i) / 72.0) * .pi * 2.0
+            let wobble = (i % 2 == 0) ? 0.9 : -0.9
+            samples.append(StrokeInputSample(
+                position: Vec2(center.x + cos(th) * (radius + wobble), center.y + sin(th) * (radius - wobble)),
+                timestamp: Double(i) * (1.0 / 120.0),
+                force: 1.0
+            ))
+        }
+        builder.appendCoalesced(samples)
+        let stroke = builder.finalizeStroke()
+        let radii = stroke.segments.map { $0.p0.distance(to: center) }
+        let meanR = radii.reduce(0, +) / Double(max(1, radii.count))
+        XCTAssertEqual(meanR, radius, accuracy: 2.5)
+    }
+
+    func testTiltedEllipseCurvedArrowAndMidEdgeTriangleHoldToSnap() {
+        // 1. Diagonal 35 deg tilted ellipse must stay .ellipse with preserved tilt & aspect
+        let rot = 0.61
+        let c = cos(rot), s = sin(rot)
+        var tiltSegs: [CubicInkSegment] = []
+        let n = 40
+        for i in 0..<n {
+            let a0 = (Double(i) / Double(n)) * .pi * 2.0
+            let a1 = (Double(i + 1) / Double(n)) * .pi * 2.0
+            let lx0 = cos(a0) * 110.0, ly0 = sin(a0) * 42.0
+            let lx1 = cos(a1) * 110.0, ly1 = sin(a1) * 42.0
+            let p0 = Vec2(250 + lx0 * c - ly0 * s, 250 + lx0 * s + ly0 * c)
+            let p1 = Vec2(250 + lx1 * c - ly1 * s, 250 + lx1 * s + ly1 * c)
+            tiltSegs.append(CubicInkSegment(p0: p0, cp1: p0, cp2: p1, p1: p1, width0: 3, width1: 3))
+        }
+        let tiltResult = HoldToSnapRecognizer.recognize(stroke: InkStroke(tool: .pen, segments: tiltSegs))
+        if case .ellipse(let rect, let estRot) = tiltResult {
+            XCTAssertGreaterThan(max(rect.width, rect.height) / max(min(rect.width, rect.height), 1), 1.8)
+            XCTAssertEqual(abs(estRot), rot, accuracy: 0.20)
+        } else {
+            XCTFail("Expected tilted .ellipse, got \(String(describing: tiltResult))")
+        }
+
+        // 2. Right-angle triangle starting mid-edge with tail overshoot
+        let midStart = Vec2(100, 220)
+        let vTop = Vec2(100, 120)
+        let vRight = Vec2(260, 280)
+        let vCorner = Vec2(100, 280)
+        let triPts = [
+            midStart, Vec2(100, 170), vTop,
+            Vec2(140, 160), Vec2(180, 200), Vec2(220, 240), vRight,
+            Vec2(200, 280), Vec2(150, 280), vCorner,
+            Vec2(100, 240), Vec2(100, 215)
+        ]
+        let triSegs = zip(triPts, triPts.dropFirst()).map {
+            CubicInkSegment(p0: $0.0, cp1: $0.0, cp2: $0.1, p1: $0.1, width0: 3, width1: 3)
+        }
+        let triResult = HoldToSnapRecognizer.recognize(stroke: InkStroke(tool: .pen, segments: triSegs))
+        if case .triangle(let verts) = triResult {
+            XCTAssertEqual(verts.count, 3)
+        } else {
+            XCTFail("Expected .triangle for mid-edge right-angle stroke, got \(String(describing: triResult))")
+        }
+
+        // 3. Curved single-stroke arrow must preserve quadratic bend controlPoint
+        var arrowPts: [Vec2] = []
+        let aStart = Vec2(40, 180), aEnd = Vec2(240, 180), aCtrl = Vec2(140, 80)
+        for i in 0...20 {
+            let t = Double(i) / 20.0
+            let u = 1.0 - t
+            arrowPts.append(Vec2(
+                u * u * aStart.x + 2 * u * t * aCtrl.x + t * t * aEnd.x,
+                u * u * aStart.y + 2 * u * t * aCtrl.y + t * t * aEnd.y
+            ))
+        }
+        arrowPts.append(Vec2(226, 172))
+        arrowPts.append(Vec2(215, 165))
+        let curvedSegs = zip(arrowPts, arrowPts.dropFirst()).map {
+            CubicInkSegment(p0: $0.0, cp1: $0.0, cp2: $0.1, p1: $0.1, width0: 3, width1: 3)
+        }
+        let curvedResult = HoldToSnapRecognizer.recognize(stroke: InkStroke(tool: .pen, segments: curvedSegs))
+        if case .arrow(_, _, let ctrl) = curvedResult {
+            XCTAssertNotNil(ctrl)
+        } else {
+            XCTFail("Expected curved .arrow with controlPoint, got \(String(describing: curvedResult))")
+        }
     }
 }

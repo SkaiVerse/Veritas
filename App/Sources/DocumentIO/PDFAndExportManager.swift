@@ -314,6 +314,11 @@ public enum PDFAndExportManager {
     private static func drawShape(_ shape: ShapeObject, yShift: Double, in cg: CGContext) {
         let r = CGRect(x: shape.rect.x, y: shape.rect.y + yShift, width: shape.rect.width, height: shape.rect.height)
         cg.saveGState()
+        if shape.kind != .connector && shape.kind != .arrow && abs(shape.rotation) > 1e-4 {
+            cg.translateBy(x: r.midX, y: r.midY)
+            cg.rotate(by: CGFloat(shape.rotation))
+            cg.translateBy(x: -r.midX, y: -r.midY)
+        }
 
         let path = CGMutablePath()
         if let verts = shape.customVertices, verts.count >= 3 {
@@ -325,7 +330,12 @@ public enum PDFAndExportManager {
         } else {
             switch shape.kind {
             case .rectangle:
-                path.addRect(r)
+                if shape.cornerRadius > 0.5 {
+                    let cr = min(min(r.width, r.height) * 0.45, CGFloat(shape.cornerRadius))
+                    path.addPath(CGPath(roundedRect: r, cornerWidth: cr, cornerHeight: cr, transform: nil))
+                } else {
+                    path.addRect(r)
+                }
             case .circle:
                 path.addEllipse(in: r)
             case .connector, .arrow:
@@ -333,15 +343,26 @@ public enum PDFAndExportManager {
                 let ePt = shape.lineEnd ?? Vec2(shape.rect.x + shape.rect.width, shape.rect.y + shape.rect.height)
                 let p1 = CGPoint(x: sPt.x, y: sPt.y + yShift)
                 let p2 = CGPoint(x: ePt.x, y: ePt.y + yShift)
+                let pCtrl = shape.controlPoint.map { CGPoint(x: $0.x, y: $0.y + yShift) }
                 path.move(to: p1)
-                path.addLine(to: p2)
+                if let cp = pCtrl {
+                    path.addQuadCurve(to: p2, control: cp)
+                } else {
+                    path.addLine(to: p2)
+                }
                 if shape.kind == .arrow {
-                    let dx = p2.x - p1.x
-                    let dy = p2.y - p1.y
-                    let len = hypot(dx, dy)
-                    if len > 4.0 {
+                    let ref = pCtrl ?? p1
+                    var dx = p2.x - ref.x
+                    var dy = p2.y - ref.y
+                    if hypot(dx, dy) < 2.0 {
+                        dx = p2.x - p1.x
+                        dy = p2.y - p1.y
+                    }
+                    let chordLen = hypot(p2.x - p1.x, p2.y - p1.y)
+                    let tanLen = hypot(dx, dy)
+                    if tanLen > 2.0 && chordLen > 4.0 {
                         let ang = atan2(dy, dx)
-                        let headLen = min(max(12.0, CGFloat(shape.strokeWidth) * 3.8), len * 0.45)
+                        let headLen = min(max(12.0, CGFloat(shape.strokeWidth) * 3.8), chordLen * 0.45)
                         path.move(to: CGPoint(x: p2.x - headLen * cos(ang - 0.52), y: p2.y - headLen * sin(ang - 0.52)))
                         path.addLine(to: p2)
                         path.addLine(to: CGPoint(x: p2.x - headLen * cos(ang + 0.52), y: p2.y - headLen * sin(ang + 0.52)))
