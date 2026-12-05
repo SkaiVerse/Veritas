@@ -264,6 +264,9 @@ public struct NoteEditorView: View {
                     onClose: {
                         try? store.saveDocument(secondaryBinding.wrappedValue)
                         secondaryDocument = nil
+                    },
+                    onToast: { msg in
+                        showToast(msg)
                     }
                 )
                 .id(secondaryBinding.wrappedValue.id)
@@ -3090,11 +3093,15 @@ public struct NoteEditorView: View {
                         Text("Width")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        Slider(value: $lassoStrokeWidthSlider, in: 1.0...22.0) { editing in
-                            if !editing {
-                                resizeLassoSelectionWidth(lassoStrokeWidthSlider)
+                        Slider(
+                            value: $lassoStrokeWidthSlider,
+                            in: 1.0...22.0,
+                            onEditingChanged: { editing in
+                                if !editing {
+                                    resizeLassoSelectionWidth(lassoStrokeWidthSlider)
+                                }
                             }
-                        }
+                        )
                         Text("\(Int(lassoStrokeWidthSlider.rounded()))")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
@@ -5271,6 +5278,7 @@ private struct SecondarySplitPaneView: View {
     let assetDirectory: URL
     let onSwapWithPrimary: () -> Void
     let onClose: () -> Void
+    var onToast: (String) -> Void = { _ in }
 
     @State private var viewport = CanvasViewportTransform(offset: CGPoint(x: 40, y: 70), zoom: 0.72)
     @State private var spatialIndex = SpatialStrokeIndex()
@@ -5369,7 +5377,7 @@ private struct SecondarySplitPaneView: View {
                 onUpdateLassoDrag: { _, _ in },
                 onClearLassoSelection: {},
                 onTapStrokeAudio: { offsetSeconds in
-                    showToast("Audio at \(Int(offsetSeconds))s")
+                    onToast("Audio at \(Int(offsetSeconds))s")
                 },
                 onCreateTapeStrip: { _ in },
                 onTapTapeStrip: { _ in },
