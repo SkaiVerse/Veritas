@@ -267,7 +267,12 @@ public final class AudioSyncManager: NSObject, ObservableObject, AVAudioRecorder
                     .appendingPathComponent("veritas_chunk_\(UUID().uuidString)_\(chunkIndex).m4a")
                 defer { try? FileManager.default.removeItem(at: chunkURL) }
 
-                let exported = await exportAudioClip(asset: asset, startSeconds: startSec, durationSeconds: sliceDur, destinationURL: chunkURL)
+                let exported = await Self.exportAudioClip(
+                    sourceURL: url,
+                    startSeconds: startSec,
+                    durationSeconds: sliceDur,
+                    destinationURL: chunkURL
+                )
                 let targetURL = exported ? chunkURL : url
                 let chunkOffset = exported ? startSec : 0.0
                 let chunkOutcome = await recognizeSingleAudioFile(recognizer: recognizer, fileURL: targetURL, timeOffsetSeconds: chunkOffset)
@@ -299,17 +304,103 @@ public final class AudioSyncManager: NSObject, ObservableObject, AVAudioRecorder
         return allSegments
     }
 
-    private func exportAudioClip(asset: AVURLAsset, startSeconds: Double, durationSeconds: Double, destinationURL: URL) async -> Bool {
+    private final class RecognitionPassState: @unchecked Sendable {
+        private let lock = NSLock()
+        private var didResume = false
+        private var latestSegments: [AudioTranscriptSegment] = []
+        private var task: SFSpeechRecognitionTask?
+        private let continuation: CheckedContinuation<(segments: [AudioTranscriptSegment], errorMessage: String?), Never>
+
+        init(continuation: CheckedContinuation<(segments: [AudioTranscriptSegment], errorMessage: String?), Never>) {
+            self.continuation = continuation
+        }
+
+        func setTask(_ task: SFSpeechRecognitionTask?) {
+            lock.lock()
+            let finished = didResume
+            if !finished {
+                self.task = task
+            }
+            lock.unlock()
+            if finished {
+                task?.cancel()
+            }
+        }
+
+        func recordSegments(_ segments: [AudioTranscriptSegment]) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !didResume else { return false }
+            latestSegments = segments
+            return true
+        }
+
+        func finishIfNeeded(emptyErrorMessage: String?) {
+            lock.lock()
+            guard !didResume else {
+                lock.unlock()
+                return
+            }
+            didResume = true
+            let segs = latestSegments
+            task = nil
+            lock.unlock()
+            continuation.resume(returning: (segs, segs.isEmpty ? emptyErrorMessage : nil))
+        }
+
+        func timeout() {
+            lock.lock()
+            guard !didResume else {
+                lock.unlock()
+                return
+            }
+            didResume = true
+            let segs = latestSegments
+            let activeTask = task
+            task = nil
+            lock.unlock()
+            activeTask?.cancel()
+            continuation.resume(returning: (segs, segs.isEmpty ? "Transcription timed out on audio chunk." : nil))
+        }
+    }
+
+    private final class UnsafeSendableBox<T>: @unchecked Sendable {
+        let value: T
+        init(_ value: T) { self.value = value }
+    }
+
+    nonisolated private static func exportAudioClip(
+        sourceURL: URL,
+        startSeconds: Double,
+        durationSeconds: Double,
+        destinationURL: URL
+    ) async -> Bool {
+        let asset = AVURLAsset(url: sourceURL)
         guard let exporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) else {
             return false
         }
-        exporter.outputURL = destinationURL
-        exporter.outputFileType = .m4a
         let start = CMTime(seconds: startSeconds, preferredTimescale: 600)
         let dur = CMTime(seconds: durationSeconds, preferredTimescale: 600)
         exporter.timeRange = CMTimeRange(start: start, duration: dur)
-        await exporter.export()
-        return exporter.status == .completed && FileManager.default.fileExists(atPath: destinationURL.path)
+
+        if #available(iOS 18.0, *) {
+            do {
+                try await exporter.export(to: destinationURL, as: .m4a)
+                return FileManager.default.fileExists(atPath: destinationURL.path)
+            } catch {
+                return false
+            }
+        } else {
+            exporter.outputURL = destinationURL
+            exporter.outputFileType = .m4a
+            let exporterBox = UnsafeSendableBox(exporter)
+            let completed = await withCheckedContinuation { continuation in
+                exporterBox.value.exportAsynchronously {
+                    continuation.resume(returning: exporterBox.value.status == .completed)
+                }
+            }
+            return completed && FileManager.default.fileExists(atPath: destinationURL.path)
+        }
     }
 
     private func recognizeSingleAudioFile(
@@ -348,43 +439,32 @@ public final class AudioSyncManager: NSObject, ObservableObject, AVAudioRecorder
         req.taskHint = .dictation
 
         return await withCheckedContinuation { continuation in
-            var didResume = false
-            var latestSegments: [AudioTranscriptSegment] = []
-            var task: SFSpeechRecognitionTask?
-
-            let finishOnce: ([AudioTranscriptSegment], String?) -> Void = { segs, err in
-                guard !didResume else { return }
-                didResume = true
-                continuation.resume(returning: (segs, err))
-            }
+            let state = RecognitionPassState(continuation: continuation)
 
             DispatchQueue.main.asyncAfter(deadline: .now() + 45.0) {
-                if !didResume {
-                    task?.cancel()
-                    finishOnce(latestSegments, latestSegments.isEmpty ? "Transcription timed out on audio chunk." : nil)
-                }
+                state.timeout()
             }
 
-            task = recognizer.recognitionTask(with: req) { result, error in
-                if didResume { return }
+            let createdTask = recognizer.recognitionTask(with: req) { result, error in
                 if let result {
-                    latestSegments = result.bestTranscription.segments.map { seg in
+                    let mapped = result.bestTranscription.segments.map { seg in
                         AudioTranscriptSegment(
                             startSeconds: timeOffsetSeconds + seg.timestamp,
                             endSeconds: timeOffsetSeconds + seg.timestamp + seg.duration,
                             text: seg.substring
                         )
                     }
+                    guard state.recordSegments(mapped) else { return }
                     if result.isFinal {
-                        let msg = latestSegments.isEmpty ? "No speech detected in segment." : nil
-                        finishOnce(latestSegments, msg)
+                        state.finishIfNeeded(emptyErrorMessage: "No speech detected in segment.")
                         return
                     }
                 }
                 if let error {
-                    finishOnce(latestSegments, latestSegments.isEmpty ? "Transcription failed: \(error.localizedDescription)" : nil)
+                    state.finishIfNeeded(emptyErrorMessage: "Transcription failed: \(error.localizedDescription)")
                 }
             }
+            state.setTask(createdTask)
         }
     }
 

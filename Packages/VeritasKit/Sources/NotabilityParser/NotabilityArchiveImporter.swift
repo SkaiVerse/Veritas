@@ -457,8 +457,8 @@ public final class NotabilityArchiveImporter {
             handwritingLanguage: handwritingLanguage,
             pages: pages,
             strokes: strokes,
-            textBoxes: decodedTextBoxes,
-            tapes: tapes
+            tapes: tapes,
+            textBoxes: decodedTextBoxes
         )
 
         let report = NotabilityImportReport(

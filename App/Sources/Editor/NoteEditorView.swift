@@ -6689,15 +6689,15 @@ private struct AudioRecordingsSheet: View {
                                         HStack(alignment: .top, spacing: 6) {
                                             Text(formatTime(seg.startSeconds))
                                                 .font(.caption2.monospacedDigit())
-                                                .foregroundStyle(isSpokenNow ? .white : .blue)
+                                                .foregroundStyle(isSpokenNow ? Color.white : Color.blue)
                                             Text(seg.text)
                                                 .font(.caption)
-                                                .foregroundStyle(isSpokenNow ? .white : .primary)
+                                                .foregroundStyle(isSpokenNow ? Color.white : Color.primary)
                                         }
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 3)
-                                        .background(isSpokenNow ? palette.accentBlue : .clear, in: RoundedRectangle(cornerRadius: 6))
+                                        .background(isSpokenNow ? palette.accentBlue : Color.clear, in: RoundedRectangle(cornerRadius: 6))
                                     }
                                     .buttonStyle(.plain)
                                 }
