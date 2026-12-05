@@ -61,8 +61,8 @@ public enum PDFAndExportManager {
             }
             let bundle = VeritasPortableBundle(formatVersion: 2, document: document, assets: bundledAssets)
             let raw = try enc.encode(bundle)
-            if let compressed = try? (raw as NSData).compressed(using: .zlib) as Data {
-                return compressed
+            if let compressed = try? (raw as NSData).compressed(using: .zlib) {
+                return compressed as Data
             }
             return raw
         }
@@ -75,8 +75,8 @@ public enum PDFAndExportManager {
         dec.dateDecodingStrategy = .iso8601
 
         let payloadData: Data
-        if let decompressed = try? (rawData as NSData).decompressed(using: .zlib) as Data {
-            payloadData = decompressed
+        if let decompressed = try? (rawData as NSData).decompressed(using: .zlib) {
+            payloadData = decompressed as Data
         } else {
             payloadData = rawData
         }

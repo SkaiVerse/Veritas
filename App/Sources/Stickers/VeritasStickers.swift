@@ -966,9 +966,10 @@ public struct VeritasStickerDrawerSheet: View {
             errorMsg = VeritasStickerCutout.Failure.unreadable.localizedDescription
             return
         }
+        let boxed = SendableStickerImage(image: image)
         do {
             let png = try await Task.detached(priority: .userInitiated) {
-                try VeritasStickerCutout.stickerPNG(from: image)
+                try VeritasStickerCutout.stickerPNG(from: boxed.image)
             }.value
             _ = try VeritasStickerShelf.save(png, in: stickersDirectory)
             ownStickers = VeritasStickerShelf.list(in: stickersDirectory)
@@ -978,4 +979,8 @@ public struct VeritasStickerDrawerSheet: View {
             errorMsg = error.localizedDescription
         }
     }
+}
+
+private struct SendableStickerImage: @unchecked Sendable {
+    let image: UIImage
 }

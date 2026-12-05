@@ -240,6 +240,15 @@ public struct NoteEditorView: View {
     }
 
     public var body: some View {
+        let base = splitPaneContainerView
+            .background(palette.libraryBackground.ignoresSafeArea())
+            .preferredColorScheme(palette.isDark ? .dark : .light)
+            .statusBarHidden(!settings.showStatusBarInEditor)
+        return attachSecondarySheets(to: attachMediaSheets(to: attachLifecycleHooks(to: base)))
+    }
+
+    @ViewBuilder
+    private var splitPaneContainerView: some View {
         HStack(spacing: 2) {
             primaryEditorCanvas
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -273,220 +282,228 @@ public struct NoteEditorView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .background(palette.libraryBackground.ignoresSafeArea())
-        .preferredColorScheme(palette.isDark ? .dark : .light)
-        .statusBarHidden(!settings.showStatusBarInEditor)
-        .onAppear {
-            didExplicitlyDismiss = false
-            UIApplication.shared.isIdleTimerDisabled = settings.keepScreenAwake
-            spatialIndex.rebuild(from: document.strokes)
-            syncDefaultColorsToThemeIfNeeded()
-            let pdfPageCount = document.pages.filter { $0.pdfAssetFilename != nil }.count
-            AppLogManager.shared.log(
-                .info,
-                category: "NOTE",
-                "Opened note '\(document.title)' (pages=\(document.pages.count), pdfPages=\(pdfPageCount), strokes=\(document.strokes.count), shapes=\(document.shapes.count))"
-            )
-            if pdfPageCount > 0 {
-                ocrIndexer.indexEntireDocument(document)
+    }
+
+    private func attachLifecycleHooks<V: View>(to content: V) -> some View {
+        content
+            .onAppear { handleEditorAppear() }
+            .onDisappear { handleEditorDisappear() }
+            .onChange(of: settings.keepScreenAwake) { _, awake in
+                UIApplication.shared.isIdleTimerDisabled = awake
             }
-            if let jump = initialSearchJump {
-                jumpToPage(index: jump.pageIndex)
-                highlightedHitRect = jump
+            .onChange(of: settings.theme) { _, _ in
+                syncDefaultColorsToThemeIfNeeded()
             }
-        }
-        .onDisappear {
-            if !settings.keepScreenAwake {
-                UIApplication.shared.isIdleTimerDisabled = false
+            .onChange(of: settings.contentMatchesTheme) { _, _ in
+                syncDefaultColorsToThemeIfNeeded()
             }
-            if !didExplicitlyDismiss {
-                onSaveDocument(document)
-                ocrIndexer.indexEntireDocument(document)
+            .onChange(of: systemColorScheme) { _, _ in
+                syncDefaultColorsToThemeIfNeeded()
             }
-        }
-        .onChange(of: settings.keepScreenAwake) { _, awake in
-            UIApplication.shared.isIdleTimerDisabled = awake
-        }
-        .onChange(of: settings.theme) { _, _ in
-            syncDefaultColorsToThemeIfNeeded()
-        }
-        .onChange(of: settings.contentMatchesTheme) { _, _ in
-            syncDefaultColorsToThemeIfNeeded()
-        }
-        .onChange(of: systemColorScheme) { _, _ in
-            syncDefaultColorsToThemeIfNeeded()
-        }
-        .onChange(of: document.id) { _, _ in
-            undoStack.removeAll()
-            redoStack.removeAll()
-            selectedShapeID = nil
-            editingShapeLabelID = nil
-            liveShapeTransform = nil
-            selectedTextBoxID = nil
-            editingTextBoxID = nil
-            clearLassoSelection()
-            spatialIndex.rebuild(from: document.strokes)
-            hasAppliedInitialCentering = false
-            userHasManuallyNavigated = false
-            centerDocumentInViewport(size: containerSize)
-            hasAppliedInitialCentering = true
-        }
-        .onChange(of: showRulerPersistent) { _, shown in
-            if shown {
-                rulerCenter = CGPoint(x: containerSize.width * 0.5, y: containerSize.height * 0.5)
+            .onChange(of: document.id) { _, _ in
+                handleDocumentIDChanged()
             }
-        }
-        .onChange(of: activeTool) { _, newTool in
-            if [.pen, .fountain, .pencil, .calligraphy, .highlighter].contains(newTool) {
-                previousInkTool = newTool
+            .onChange(of: showRulerPersistent) { _, shown in
+                if shown {
+                    rulerCenter = CGPoint(x: containerSize.width * 0.5, y: containerSize.height * 0.5)
+                }
             }
-            if newTool != .shapes {
-                selectedShapeID = nil
-                editingShapeLabelID = nil
-                liveShapeTransform = nil
+            .onChange(of: activeTool) { _, newTool in
+                handleActiveToolChanged(newTool)
             }
-            if newTool != .textBox {
-                editingTextBoxID = nil
-                selectedTextBoxID = nil
+    }
+
+    private func attachMediaSheets<V: View>(to content: V) -> some View {
+        content
+            .confirmationDialog("Insert into Note", isPresented: $showInsertActionDialog, titleVisibility: .visible) {
+                insertActionButtons
             }
-            if newTool != .lasso {
-                clearLassoSelection()
+            .sheet(isPresented: $showStickerDrawer) {
+                VeritasStickerDrawerSheet(
+                    stickersDirectory: store.stickersDirectory,
+                    palette: palette,
+                    onPickBuiltIn: { insertBuiltInSticker($0) },
+                    onPickCustom: { insertCustomSticker($0) }
+                )
             }
-            if newTool != .lasso && newTool != .shapes {
-                selectedImageID = nil
+            .sheet(isPresented: $showEmbedArticleAlert) {
+                EmbedWebArticleSheet(palette: palette) { urlStr, title in
+                    insertMediaEmbed(kind: .webArticle, title: title, urlString: urlStr, assetFilename: nil, thumbFilename: nil)
+                }
             }
-        }
-        .confirmationDialog("Insert into Note", isPresented: $showInsertActionDialog, titleVisibility: .visible) {
-            Button("Stickers") {
-                showStickerDrawer = true
+            .sheet(isPresented: $showEmbedVideoSheet) {
+                EmbedVideoSheet(
+                    palette: palette,
+                    onEmbedURL: { urlStr, title in
+                        insertMediaEmbed(kind: .videoURL, title: title, urlString: urlStr, assetFilename: nil, thumbFilename: nil)
+                    },
+                    onPickPhotoVideo: { tempURL, title in
+                        importLocalVideoIntoCurrentNote(url: tempURL, customTitle: title)
+                    },
+                    onBrowseFilesVideo: {
+                        showVideoFilePicker = true
+                    }
+                )
             }
-            Button("Embed Web Article") {
-                embedArticleURLInput = ""
-                embedArticleTitleInput = ""
-                showEmbedArticleAlert = true
+            .sheet(isPresented: $showVideoFilePicker) {
+                VideoFileDocumentPicker { url in
+                    importLocalVideoIntoCurrentNote(url: url, customTitle: url.deletingPathExtension().lastPathComponent)
+                }
             }
-            Button("Embed Video") {
-                showEmbedVideoSheet = true
+            .sheet(item: $activeWebArticleEmbed) { embed in
+                if let urlStr = embed.urlString, let url = URL(string: urlStr) {
+                    EmbeddedWebViewerSheet(title: embed.title, url: url)
+                } else {
+                    Text("Invalid Article URL")
+                }
             }
-            Button("Import PDF Document") {
-                showPDFImportPicker = true
+            .sheet(item: $activeVideoEmbed) { embed in
+                if embed.kind == .videoFile, let assetName = embed.assetFilename {
+                    EmbeddedAVPlayerSheet(title: embed.title, videoURL: assetDirectory.appendingPathComponent(assetName))
+                } else if let urlStr = embed.urlString, let url = URL(string: urlStr) {
+                    EmbeddedWebViewerSheet(title: embed.title, url: url)
+                } else {
+                    Text("Video unavailable")
+                }
             }
-            Button("Choose Photo from Library") {
-                showPhotoPicker = true
+    }
+
+    private func attachSecondarySheets<V: View>(to content: V) -> some View {
+        content
+            .sheet(isPresented: $showPaperTemplateSheet) {
+                PaperTemplateConfigSheet(document: $document, palette: palette)
             }
-            Button("Insert Image File") {
-                showImageFilePicker = true
+            .sheet(isPresented: $showAudioSheet) {
+                AudioRecordingsSheet(
+                    document: $document,
+                    assetDirectory: assetDirectory,
+                    audioManager: audioManager,
+                    palette: palette,
+                    onSave: {
+                        document.modifiedAt = Date()
+                        onSaveDocument(document)
+                    }
+                )
+            }
+            .sheet(isPresented: $showPDFImportPicker) {
+                PDFImportDocumentPicker { importPDFIntoCurrentNote(url: $0) }
+            }
+            .sheet(isPresented: $showPhotoPicker) {
+                PhotoLibraryPickerView { images in
+                    for img in images { insertImageIntoCurrentNote(img) }
+                }
+            }
+            .sheet(isPresented: $showImageFilePicker) {
+                ImageFileDocumentPicker { url in
+                    let accessed = url.startAccessingSecurityScopedResource()
+                    defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                    if let data = try? Data(contentsOf: url), let img = UIImage(data: data) {
+                        insertImageIntoCurrentNote(img)
+                    }
+                }
             }
             #if canImport(VisionKit) && !targetEnvironment(macCatalyst)
-            if VNDocumentCameraViewController.isSupported {
-                Button("Scan Document (Camera)") {
-                    showDocumentScanner = true
+            .sheet(isPresented: $showDocumentScanner) {
+                DocumentCameraScannerView { scannedImages in
+                    for img in scannedImages { insertImageIntoCurrentNote(img) }
                 }
             }
             #endif
-            Button("Cancel", role: .cancel) {}
-        }
-        .sheet(isPresented: $showStickerDrawer) {
-            VeritasStickerDrawerSheet(
-                stickersDirectory: store.stickersDirectory,
-                palette: palette,
-                onPickBuiltIn: { sticker in
-                    insertBuiltInSticker(sticker)
-                },
-                onPickCustom: { custom in
-                    insertCustomSticker(custom)
+            .sheet(item: Binding(
+                get: { sharePDFURL.map { ShareURLItem(url: $0) } },
+                set: { item in
+                    if item == nil { sharePDFURL = nil }
                 }
-            )
-        }
-        .sheet(isPresented: $showEmbedArticleAlert) {
-            EmbedWebArticleSheet(palette: palette) { urlStr, title in
-                insertMediaEmbed(kind: .webArticle, title: title, urlString: urlStr, assetFilename: nil, thumbFilename: nil)
+            )) { item in
+                ActivityShareSheet(activityItems: [item.url])
             }
+    }
+
+    private func handleEditorAppear() {
+        didExplicitlyDismiss = false
+        UIApplication.shared.isIdleTimerDisabled = settings.keepScreenAwake
+        spatialIndex.rebuild(from: document.strokes)
+        syncDefaultColorsToThemeIfNeeded()
+        let pdfPageCount = document.pages.filter { $0.pdfAssetFilename != nil }.count
+        AppLogManager.shared.log(
+            .info,
+            category: "NOTE",
+            "Opened note '\(document.title)' (pages=\(document.pages.count), pdfPages=\(pdfPageCount), strokes=\(document.strokes.count), shapes=\(document.shapes.count))"
+        )
+        if pdfPageCount > 0 {
+            ocrIndexer.indexEntireDocument(document)
         }
-        .sheet(isPresented: $showEmbedVideoSheet) {
-            EmbedVideoSheet(
-                palette: palette,
-                onEmbedURL: { urlStr, title in
-                    insertMediaEmbed(kind: .videoURL, title: title, urlString: urlStr, assetFilename: nil, thumbFilename: nil)
-                },
-                onPickPhotoVideo: { tempURL, title in
-                    importLocalVideoIntoCurrentNote(url: tempURL, customTitle: title)
-                },
-                onBrowseFilesVideo: {
-                    showVideoFilePicker = true
-                }
-            )
+        if let jump = initialSearchJump {
+            jumpToPage(index: jump.pageIndex)
+            highlightedHitRect = jump
         }
-        .sheet(isPresented: $showVideoFilePicker) {
-            VideoFileDocumentPicker { url in
-                importLocalVideoIntoCurrentNote(url: url, customTitle: url.deletingPathExtension().lastPathComponent)
-            }
+    }
+
+    private func handleEditorDisappear() {
+        if !settings.keepScreenAwake {
+            UIApplication.shared.isIdleTimerDisabled = false
         }
-        .sheet(item: $activeWebArticleEmbed) { embed in
-            if let urlStr = embed.urlString, let url = URL(string: urlStr) {
-                EmbeddedWebViewerSheet(title: embed.title, url: url)
-            }
+        if !didExplicitlyDismiss {
+            onSaveDocument(document)
+            ocrIndexer.indexEntireDocument(document)
         }
-        .sheet(item: $activeVideoEmbed) { embed in
-            if embed.kind == .videoFile, let assetName = embed.assetFilename {
-                EmbeddedAVPlayerSheet(title: embed.title, videoURL: assetDirectory.appendingPathComponent(assetName))
-            } else if let urlStr = embed.urlString, let url = URL(string: urlStr) {
-                EmbeddedWebViewerSheet(title: embed.title, url: url)
-            }
+    }
+
+    private func handleDocumentIDChanged() {
+        undoStack.removeAll()
+        redoStack.removeAll()
+        selectedShapeID = nil
+        editingShapeLabelID = nil
+        liveShapeTransform = nil
+        selectedTextBoxID = nil
+        editingTextBoxID = nil
+        clearLassoSelection()
+        spatialIndex.rebuild(from: document.strokes)
+        hasAppliedInitialCentering = false
+        userHasManuallyNavigated = false
+        centerDocumentInViewport(size: containerSize)
+        hasAppliedInitialCentering = true
+    }
+
+    private func handleActiveToolChanged(_ newTool: ActiveEditorTool) {
+        if [.pen, .fountain, .pencil, .calligraphy, .highlighter].contains(newTool) {
+            previousInkTool = newTool
         }
-        .sheet(isPresented: $showPaperTemplateSheet) {
-            PaperTemplateConfigSheet(document: $document, palette: palette)
+        if newTool != .shapes {
+            selectedShapeID = nil
+            editingShapeLabelID = nil
+            liveShapeTransform = nil
         }
-        .sheet(isPresented: $showAudioSheet) {
-            AudioRecordingsSheet(
-                document: $document,
-                assetDirectory: assetDirectory,
-                audioManager: audioManager,
-                palette: palette,
-                onSave: {
-                    document.modifiedAt = Date()
-                    onSaveDocument(document)
-                }
-            )
+        if newTool != .textBox {
+            editingTextBoxID = nil
+            selectedTextBoxID = nil
         }
-        .sheet(isPresented: $showPDFImportPicker) {
-            PDFImportDocumentPicker { url in
-                importPDFIntoCurrentNote(url: url)
-            }
+        if newTool != .lasso {
+            clearLassoSelection()
         }
-        .sheet(isPresented: $showPhotoPicker) {
-            PhotoLibraryPickerView { images in
-                for img in images {
-                    insertImageIntoCurrentNote(img)
-                }
-            }
+        if newTool != .lasso && newTool != .shapes {
+            selectedImageID = nil
         }
-        .sheet(isPresented: $showImageFilePicker) {
-            ImageFileDocumentPicker { url in
-                let accessed = url.startAccessingSecurityScopedResource()
-                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-                if let data = try? Data(contentsOf: url), let img = UIImage(data: data) {
-                    insertImageIntoCurrentNote(img)
-                }
-            }
+    }
+
+    @ViewBuilder
+    private var insertActionButtons: some View {
+        Button("Stickers") { showStickerDrawer = true }
+        Button("Embed Web Article") {
+            embedArticleURLInput = ""
+            embedArticleTitleInput = ""
+            showEmbedArticleAlert = true
         }
+        Button("Embed Video") { showEmbedVideoSheet = true }
+        Button("Import PDF Document") { showPDFImportPicker = true }
+        Button("Choose Photo from Library") { showPhotoPicker = true }
+        Button("Insert Image File") { showImageFilePicker = true }
         #if canImport(VisionKit) && !targetEnvironment(macCatalyst)
-        .sheet(isPresented: $showDocumentScanner) {
-            DocumentCameraScannerView { scannedImages in
-                for img in scannedImages {
-                    insertImageIntoCurrentNote(img)
-                }
-            }
+        if VNDocumentCameraViewController.isSupported {
+            Button("Scan Document (Camera)") { showDocumentScanner = true }
         }
         #endif
-        .sheet(item: Binding(
-            get: { sharePDFURL.map { ShareURLItem(url: $0) } },
-            set: { item in
-                if item == nil { sharePDFURL = nil }
-            }
-        )) { item in
-            ActivityShareSheet(activityItems: [item.url])
-        }
+        Button("Cancel", role: .cancel) {}
     }
 
     private var secondaryDocumentBinding: Binding<VeritasDocument>? {
@@ -535,234 +552,12 @@ public struct NoteEditorView: View {
                 )
 
                 // 4. 240Hz Raw UIKit Touch + Metal Vector Ink Layer (Pencil-safe direct gestures & straight-edge snap)
-                InkCanvasViewRepresentable(
-                    document: $document,
-                    spatialIndex: spatialIndex,
-                    activeTool: activeTool,
-                    eraserMode: eraserMode,
-                    eraserRadius: eraserRadius,
-                    activeColor: activeStrokeColor,
-                    activeBaseWidth: activeStrokeWidth,
-                    activeDashPattern: styleState.dashPattern,
-                    activeNibAngle: styleState.calligraphyAngleDegrees * .pi / 180.0,
-                    activeShapeKind: styleState.activeShapeKind,
-                    activeShapeHasStroke: styleState.shapeHasStroke,
-                    activeShapeFillColor: styleState.shapeFillColor,
-                    activeTapeColor: styleState.tapeColor,
-                    activeTapeThickness: styleState.tapeThickness,
-                    activePointerColor: styleState.pointerColor,
-                    activePointerHasTail: styleState.pointerHasTail,
-                    lassoBoxMode: styleState.lassoBoxMode,
-                    lassoCombineModeIsReplace: lassoCombineMode == .replace,
-                    lassoSelectionRect: shiftedLassoRect,
-                    lassoSelectionPolygon: shiftedLassoPolygon,
-                    selectedStrokeIDs: Set(lassoSelectedStrokeIDs),
-                    selectedStrokeTranslation: lassoDragTranslationCanvas,
-                    existingTapes: document.tapes,
-                    layoutMode: document.layoutMode,
-                    basePageWidth: document.pages.first?.width ?? document.paperSize.pointSize.width,
-                    activeRulerGeometry: currentRulerGeometry,
-                    calibrationPreset: calibrationPreset,
-                    settings: settings,
-                    palette: palette,
-                    audioPlaybackHighlightTime: audioManager.isPlaying ? audioManager.currentTimeSeconds : nil,
-                    activeAudioTimeProvider: { audioManager.activeSyncTimestamp },
-                    pageIndexForPoint: { pageIndex(at: $0) },
-                    pageBoundsForPoint: document.layoutMode == .whiteboard ? nil : { pageBounds(at: $0) },
-                    onViewportChange: { newViewport in
-                        pendingPasteCanvasPoint = nil
-                        userHasManuallyNavigated = true
-                        viewport = clampedViewport(newViewport, containerWidth: geo.size.width)
-                    },
-                    onCommitStroke: { stroke in
-                        pendingPasteCanvasPoint = nil
-                        pushUndoSnapshot()
-                        hideNewNoteQuickBar = true
-                        document.strokes.append(stroke)
-                        appendPageIfTouchedLastPage(pageIndex: stroke.pageIndex)
-                        document.modifiedAt = Date()
-                        spatialIndex.insert(stroke)
-                        scheduleOCRAndSave(pageIndex: stroke.pageIndex)
-                    },
-                    onHoldShapeSnap: { rawStroke in
-                        pendingPasteCanvasPoint = nil
-                        handleHoldShapeSnap(rawStroke: rawStroke)
-                    },
-                    onCreateInteractiveShape: { kind, rect, lineStart, lineEnd in
-                        pendingPasteCanvasPoint = nil
-                        pushUndoSnapshot()
-                        hideNewNoteQuickBar = true
-                        let pIdx = pageIndex(at: Vec2(rect.x, rect.y))
-                        let canonicalStroke = canonicalColorForStorage(styleState.penColor)
-                        let shape = ShapeObject(
-                            kind: kind,
-                            rect: rect,
-                            strokeColor: canonicalStroke,
-                            fillColor: styleState.shapeFillColor,
-                            strokeWidth: styleState.shapeHasStroke ? styleState.shapeStrokeWidth : 0.0,
-                            dashPattern: styleState.dashPattern,
-                            pageIndex: pIdx,
-                            polygonSides: kind == .hexagon ? 6 : nil,
-                            lineStart: lineStart,
-                            lineEnd: lineEnd
-                        )
-                        document.shapes.append(shape)
-                        appendPageIfTouchedLastPage(pageIndex: pIdx)
-                        document.modifiedAt = Date()
-                        selectedShapeID = shape.id
-                        AppLogManager.shared.log(.info, category: "SHAPE", "Created interactive shape \(kind.rawValue) on page \(shape.pageIndex + 1)")
-                        onSaveDocument(document)
-                    },
-                    onBeginEraseGesture: {
-                        pendingPasteCanvasPoint = nil
-                        hasPushedUndoInEraseGesture = false
-                        didEraseMutateDocument = false
-                        activePartialEraseMaskIndexByShape.removeAll()
-                    },
-                    onEraseWhole: { ids in
-                        if !hasPushedUndoInEraseGesture {
-                            pushUndoSnapshot()
-                            hasPushedUndoInEraseGesture = true
-                        }
-                        let idSet = Set(ids)
-                        document.strokes.removeAll { idSet.contains($0.id) }
-                        for id in ids { spatialIndex.remove(id: id) }
-                        didEraseMutateDocument = true
-                    },
-                    onPartialErase: { removedIDs, replacements in
-                        if !hasPushedUndoInEraseGesture {
-                            pushUndoSnapshot()
-                            hasPushedUndoInEraseGesture = true
-                        }
-                        let removedSet = Set(removedIDs)
-                        document.strokes.removeAll { removedSet.contains($0.id) }
-                        for id in removedIDs { spatialIndex.remove(id: id) }
-                        for rep in replacements {
-                            document.strokes.append(rep)
-                            spatialIndex.insert(rep)
-                        }
-                        didEraseMutateDocument = true
-                    },
-                    onEraseShapesAndTapes: { a, b, radius, mode in
-                        eraseShapesAndTapes(from: a, to: b, radius: radius, mode: mode)
-                    },
-                    onEndEraseGesture: {
-                        activePartialEraseMaskIndexByShape.removeAll()
-                        if didEraseMutateDocument {
-                            document.modifiedAt = Date()
-                            scheduleOCRAndSave(pageIndex: currentPageIndex)
-                            didEraseMutateDocument = false
-                        }
-                        hasPushedUndoInEraseGesture = false
-                    },
-                    onCompleteLasso: { polygon, selectedStrokeIDs in
-                        pendingPasteCanvasPoint = nil
-                        handleLassoCompleted(polygon: polygon, strokeIDs: selectedStrokeIDs)
-                    },
-                    onUpdateLassoDrag: { translation, ended in
-                        pendingPasteCanvasPoint = nil
-                        if ended {
-                            lassoDragTranslationCanvas = translation
-                            commitLassoTranslation()
-                        } else {
-                            lassoDragTranslationCanvas = translation
-                        }
-                    },
-                    onClearLassoSelection: {
-                        clearLassoSelection()
-                    },
-                    onTapStrokeAudio: { offsetSeconds in
-                        playFirstAudioTrack(seekTo: offsetSeconds)
-                    },
-                    onCreateTapeStrip: { points in
-                        pendingPasteCanvasPoint = nil
-                        guard let first = points.first, let last = points.last, points.count >= 2 else { return }
-                        pushUndoSnapshot()
-                        hideNewNoteQuickBar = true
-                        let pIdx = pageIndex(at: first)
-                        let tape = TapeStrip(
-                            start: first,
-                            end: last,
-                            points: points,
-                            thickness: styleState.tapeThickness,
-                            color: styleState.tapeColor,
-                            pattern: styleState.tapePattern,
-                            isRevealed: false,
-                            pageIndex: pIdx
-                        )
-                        document.tapes.append(tape)
-                        appendPageIfTouchedLastPage(pageIndex: pIdx)
-                        document.modifiedAt = Date()
-                        onSaveDocument(document)
-                    },
-                    onTapTapeStrip: { tapeID in
-                        if let idx = document.tapes.firstIndex(where: { $0.id == tapeID }) {
-                            document.tapes[idx].isRevealed.toggle()
-                            document.modifiedAt = Date()
-                            onSaveDocument(document)
-                        }
-                    },
-                    onTapTextCanvas: { canvasPt in
-                        pendingPasteCanvasPoint = nil
-                        handleTapTextCanvas(at: canvasPt)
-                    },
-                    onSingleFingerTapCanvas: { canvasPt in
-                        selectedStickerID = nil
-                        selectedMediaEmbedID = nil
-                        if copiedLassoPayload != nil || copiedTextBoxPayload != nil {
-                            if pendingPasteCanvasPoint != nil {
-                                pendingPasteCanvasPoint = nil
-                            } else {
-                                pendingPasteCanvasPoint = canvasPt
-                            }
-                        } else {
-                            pendingPasteCanvasPoint = nil
-                        }
-                    },
-                    onTapFillShape: { canvasPoint in
-                        fillClosedShapeOrStroke(at: canvasPoint)
-                    },
-                    onTwoFingerUndo: { performUndo() },
-                    onThreeFingerRedo: { performRedo() },
-                    onPencilDoubleTap: { togglePencilEraser() },
-                    onMultiNoteSwitcher: {
-                        withAnimation(.spring(response: 0.28)) { showNoteSwitcher = true }
-                    },
-                    viewportExternal: viewport
-                )
+                inkCanvasLayerView(containerWidth: geo.size.width)
 
                 // Floating 1-finger Tap-to-Paste menu pill at canvas tap location
                 if let pastePt = pendingPasteCanvasPoint,
                    (copiedLassoPayload != nil || copiedTextBoxPayload != nil) {
-                    let screenPt = viewport.canvasToView(pastePt)
-                    HStack(spacing: 8) {
-                        Button {
-                            pasteClipboardAtCanvasPoint(pastePt)
-                        } label: {
-                            Label("Paste", systemImage: "doc.on.clipboard")
-                                .font(.system(size: 13, weight: .semibold))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 7)
-                        }
-                        .buttonStyle(.plain)
-
-                        Button {
-                            pendingPasteCanvasPoint = nil
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.caption.bold())
-                                .padding(6)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .foregroundStyle(.white)
-                    .background(palette.accentBlue, in: Capsule())
-                    .shadow(radius: 8)
-                    .position(
-                        x: min(max(70, screenPt.x), max(70, geo.size.width - 70)),
-                        y: max(54, screenPt.y - 24)
-                    )
-                    .zIndex(45)
+                    floatingPastePillView(pastePt: pastePt, containerSize: geo.size)
                 }
 
                 // 5. Interactive Overlays (Shapes drag/resize/center-text + Lasso move box + Tape tap-to-reveal + Native UITextView Type Tool)
@@ -835,6 +630,233 @@ public struct NoteEditorView: View {
                 }
             }
         }
+    }
+
+    // MARK: - Split Canvas Subviews for Fast Swift Type-Checking
+
+    private func inkCanvasLayerView(containerWidth: CGFloat) -> some View {
+        InkCanvasViewRepresentable(
+            document: $document,
+            spatialIndex: spatialIndex,
+            activeTool: activeTool,
+            eraserMode: eraserMode,
+            eraserRadius: eraserRadius,
+            activeColor: activeStrokeColor,
+            activeBaseWidth: activeStrokeWidth,
+            activeDashPattern: styleState.dashPattern,
+            activeNibAngle: styleState.calligraphyAngleDegrees * .pi / 180.0,
+            activeShapeKind: styleState.activeShapeKind,
+            activeShapeHasStroke: styleState.shapeHasStroke,
+            activeShapeFillColor: styleState.shapeFillColor,
+            activeTapeColor: styleState.tapeColor,
+            activeTapeThickness: styleState.tapeThickness,
+            activePointerColor: styleState.pointerColor,
+            activePointerHasTail: styleState.pointerHasTail,
+            lassoBoxMode: styleState.lassoBoxMode,
+            lassoCombineModeIsReplace: lassoCombineMode == .replace,
+            lassoSelectionRect: shiftedLassoRect,
+            lassoSelectionPolygon: shiftedLassoPolygon,
+            selectedStrokeIDs: Set(lassoSelectedStrokeIDs),
+            selectedStrokeTranslation: lassoDragTranslationCanvas,
+            existingTapes: document.tapes,
+            layoutMode: document.layoutMode,
+            basePageWidth: document.pages.first?.width ?? document.paperSize.pointSize.width,
+            activeRulerGeometry: currentRulerGeometry,
+            calibrationPreset: calibrationPreset,
+            settings: settings,
+            palette: palette,
+            audioPlaybackHighlightTime: audioManager.isPlaying ? audioManager.currentTimeSeconds : nil,
+            activeAudioTimeProvider: { audioManager.activeSyncTimestamp },
+            pageIndexForPoint: { pageIndex(at: $0) },
+            pageBoundsForPoint: document.layoutMode == .whiteboard ? nil : { pageBounds(at: $0) },
+            onViewportChange: { newViewport in
+                pendingPasteCanvasPoint = nil
+                userHasManuallyNavigated = true
+                viewport = clampedViewport(newViewport, containerWidth: containerWidth)
+            },
+            onCommitStroke: { stroke in
+                pendingPasteCanvasPoint = nil
+                pushUndoSnapshot()
+                hideNewNoteQuickBar = true
+                document.strokes.append(stroke)
+                appendPageIfTouchedLastPage(pageIndex: stroke.pageIndex)
+                document.modifiedAt = Date()
+                spatialIndex.insert(stroke)
+                scheduleOCRAndSave(pageIndex: stroke.pageIndex)
+            },
+            onHoldShapeSnap: { rawStroke in
+                pendingPasteCanvasPoint = nil
+                handleHoldShapeSnap(rawStroke: rawStroke)
+            },
+            onCreateInteractiveShape: { kind, rect, lineStart, lineEnd in
+                pendingPasteCanvasPoint = nil
+                pushUndoSnapshot()
+                hideNewNoteQuickBar = true
+                let pIdx = pageIndex(at: Vec2(rect.x, rect.y))
+                let shape = ShapeObject(
+                    kind: kind,
+                    rect: rect,
+                    strokeColor: canonicalColorForStorage(styleState.penColor),
+                    fillColor: styleState.shapeFillColor,
+                    strokeWidth: styleState.shapeHasStroke ? styleState.shapeStrokeWidth : 0.0,
+                    dashPattern: styleState.dashPattern,
+                    pageIndex: pIdx,
+                    polygonSides: kind == .hexagon ? 6 : nil,
+                    lineStart: lineStart,
+                    lineEnd: lineEnd
+                )
+                document.shapes.append(shape)
+                appendPageIfTouchedLastPage(pageIndex: pIdx)
+                document.modifiedAt = Date()
+                selectedShapeID = shape.id
+                AppLogManager.shared.log(.info, category: "SHAPE", "Created interactive shape \(kind.rawValue) on page \(shape.pageIndex + 1)")
+                onSaveDocument(document)
+            },
+            onBeginEraseGesture: {
+                pendingPasteCanvasPoint = nil
+                hasPushedUndoInEraseGesture = false
+                didEraseMutateDocument = false
+                activePartialEraseMaskIndexByShape.removeAll()
+            },
+            onEraseWhole: { ids in
+                if !hasPushedUndoInEraseGesture {
+                    pushUndoSnapshot()
+                    hasPushedUndoInEraseGesture = true
+                }
+                let idSet = Set(ids)
+                document.strokes.removeAll { idSet.contains($0.id) }
+                for id in ids { spatialIndex.remove(id: id) }
+                didEraseMutateDocument = true
+            },
+            onPartialErase: { removedIDs, replacements in
+                if !hasPushedUndoInEraseGesture {
+                    pushUndoSnapshot()
+                    hasPushedUndoInEraseGesture = true
+                }
+                let removedSet = Set(removedIDs)
+                document.strokes.removeAll { removedSet.contains($0.id) }
+                for id in removedIDs { spatialIndex.remove(id: id) }
+                for rep in replacements {
+                    document.strokes.append(rep)
+                    spatialIndex.insert(rep)
+                }
+                didEraseMutateDocument = true
+            },
+            onEraseShapesAndTapes: { a, b, radius, mode in
+                eraseShapesAndTapes(from: a, to: b, radius: radius, mode: mode)
+            },
+            onEndEraseGesture: {
+                activePartialEraseMaskIndexByShape.removeAll()
+                if didEraseMutateDocument {
+                    document.modifiedAt = Date()
+                    scheduleOCRAndSave(pageIndex: currentPageIndex)
+                    didEraseMutateDocument = false
+                }
+                hasPushedUndoInEraseGesture = false
+            },
+            onCompleteLasso: { polygon, selectedStrokeIDs in
+                pendingPasteCanvasPoint = nil
+                handleLassoCompleted(polygon: polygon, strokeIDs: selectedStrokeIDs)
+            },
+            onUpdateLassoDrag: { translation, ended in
+                pendingPasteCanvasPoint = nil
+                if ended {
+                    lassoDragTranslationCanvas = translation
+                    commitLassoTranslation()
+                } else {
+                    lassoDragTranslationCanvas = translation
+                }
+            },
+            onClearLassoSelection: {
+                clearLassoSelection()
+            },
+            onTapStrokeAudio: { offsetSeconds in
+                playFirstAudioTrack(seekTo: offsetSeconds)
+            },
+            onCreateTapeStrip: { points in
+                pendingPasteCanvasPoint = nil
+                guard let first = points.first, let last = points.last, points.count >= 2 else { return }
+                pushUndoSnapshot()
+                hideNewNoteQuickBar = true
+                let pIdx = pageIndex(at: first)
+                let tape = TapeStrip(
+                    start: first,
+                    end: last,
+                    points: points,
+                    thickness: styleState.tapeThickness,
+                    color: styleState.tapeColor,
+                    pattern: styleState.tapePattern,
+                    isRevealed: false,
+                    pageIndex: pIdx
+                )
+                document.tapes.append(tape)
+                appendPageIfTouchedLastPage(pageIndex: pIdx)
+                document.modifiedAt = Date()
+                onSaveDocument(document)
+            },
+            onTapTapeStrip: { tapeID in
+                if let idx = document.tapes.firstIndex(where: { $0.id == tapeID }) {
+                    document.tapes[idx].isRevealed.toggle()
+                    document.modifiedAt = Date()
+                    onSaveDocument(document)
+                }
+            },
+            onTapTextCanvas: { canvasPt in
+                pendingPasteCanvasPoint = nil
+                handleTapTextCanvas(at: canvasPt)
+            },
+            onSingleFingerTapCanvas: { canvasPt in
+                selectedStickerID = nil
+                selectedMediaEmbedID = nil
+                if copiedLassoPayload != nil || copiedTextBoxPayload != nil {
+                    pendingPasteCanvasPoint = (pendingPasteCanvasPoint != nil) ? nil : canvasPt
+                } else {
+                    pendingPasteCanvasPoint = nil
+                }
+            },
+            onTapFillShape: { canvasPoint in
+                fillClosedShapeOrStroke(at: canvasPoint)
+            },
+            onTwoFingerUndo: { performUndo() },
+            onThreeFingerRedo: { performRedo() },
+            onPencilDoubleTap: { togglePencilEraser() },
+            onMultiNoteSwitcher: {
+                withAnimation(.spring(response: 0.28)) { showNoteSwitcher = true }
+            },
+            viewportExternal: viewport
+        )
+    }
+
+    private func floatingPastePillView(pastePt: Vec2, containerSize: CGSize) -> some View {
+        let screenPt = viewport.canvasToView(pastePt)
+        return HStack(spacing: 8) {
+            Button {
+                pasteClipboardAtCanvasPoint(pastePt)
+            } label: {
+                Label("Paste", systemImage: "doc.on.clipboard")
+                    .font(.system(size: 13, weight: .semibold))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                pendingPasteCanvasPoint = nil
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption.bold())
+                    .padding(6)
+            }
+            .buttonStyle(.plain)
+        }
+        .foregroundStyle(.white)
+        .background(palette.accentBlue, in: Capsule())
+        .shadow(radius: 8)
+        .position(
+            x: min(max(70, screenPt.x), max(70, containerSize.width - 70)),
+            y: max(54, screenPt.y - 24)
+        )
+        .zIndex(45)
     }
 
     // MARK: - Interactive Overlays: Shapes (No-Vibration), Lasso Move, Word-Style Type Tool
@@ -2762,41 +2784,7 @@ public struct NoteEditorView: View {
                 }
                 .buttonStyle(.plain)
                 .popover(isPresented: $showTextActionColorPopover) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("Text Color")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        LazyVGrid(columns: Array(repeating: GridItem(.fixed(26), spacing: 8), count: 6), spacing: 8) {
-                            ForEach(ToolbarToolStyleState.palette24Hex, id: \.self) { hex in
-                                let col = ColorRGBA(hex: hex)
-                                Button {
-                                    if let i = document.textBoxes.firstIndex(where: { $0.id == boxID }) {
-                                        document.textBoxes[i].color = col
-                                        onSaveDocument(document)
-                                    }
-                                    showTextActionColorPopover = false
-                                } label: {
-                                    Circle()
-                                        .fill(Color(rgba: col))
-                                        .frame(width: 22, height: 22)
-                                        .overlay(Circle().stroke(Color.primary.opacity(0.25), lineWidth: 1))
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        ColorPicker("Custom Color", selection: $actionCustomTextColor, supportsOpacity: false)
-                            .font(.caption)
-                            .onChange(of: actionCustomTextColor) { _, picked in
-                                guard let i = document.textBoxes.firstIndex(where: { $0.id == boxID }) else { return }
-                                let ui = UIColor(picked)
-                                var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
-                                ui.getRed(&r, green: &g, blue: &b, alpha: &a)
-                                document.textBoxes[i].color = ColorRGBA(r: Double(r), g: Double(g), b: Double(b), a: 1.0)
-                                onSaveDocument(document)
-                            }
-                    }
-                    .padding(14)
-                    .frame(width: 248)
+                    textColorPopoverEditor(boxID: boxID)
                 }
 
                 Divider().frame(height: 20)
@@ -2887,6 +2875,44 @@ public struct NoteEditorView: View {
         }
         .background(palette.pillBackground)
         .overlay(Rectangle().frame(height: 1).foregroundStyle(palette.pillBorder), alignment: .top)
+    }
+
+    private func textColorPopoverEditor(boxID: UUID) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Text Color")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(26), spacing: 8), count: 6), spacing: 8) {
+                ForEach(ToolbarToolStyleState.palette24Hex, id: \.self) { hex in
+                    let col = ColorRGBA(hex: hex)
+                    Button {
+                        if let i = document.textBoxes.firstIndex(where: { $0.id == boxID }) {
+                            document.textBoxes[i].color = col
+                            onSaveDocument(document)
+                        }
+                        showTextActionColorPopover = false
+                    } label: {
+                        Circle()
+                            .fill(Color(rgba: col))
+                            .frame(width: 22, height: 22)
+                            .overlay(Circle().stroke(Color.primary.opacity(0.25), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            ColorPicker("Custom Color", selection: $actionCustomTextColor, supportsOpacity: false)
+                .font(.caption)
+                .onChange(of: actionCustomTextColor) { _, picked in
+                    guard let i = document.textBoxes.firstIndex(where: { $0.id == boxID }) else { return }
+                    let ui = UIColor(picked)
+                    var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
+                    ui.getRed(&r, green: &g, blue: &b, alpha: &a)
+                    document.textBoxes[i].color = ColorRGBA(r: Double(r), g: Double(g), b: Double(b), a: 1.0)
+                    onSaveDocument(document)
+                }
+        }
+        .padding(14)
+        .frame(width: 248)
     }
 
     private func shapeTextFormattingBar(shapeID: UUID) -> some View {
@@ -3084,56 +3110,7 @@ public struct NoteEditorView: View {
             }
             .buttonStyle(.plain)
             .popover(isPresented: $showLassoStylePopover) {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Style Selection")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-
-                    HStack {
-                        Text("Width")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Slider(
-                            value: $lassoStrokeWidthSlider,
-                            in: 1.0...22.0,
-                            onEditingChanged: { editing in
-                                if !editing {
-                                    resizeLassoSelectionWidth(lassoStrokeWidthSlider)
-                                }
-                            }
-                        )
-                        Text("\(Int(lassoStrokeWidthSlider.rounded()))")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-
-                    LazyVGrid(columns: Array(repeating: GridItem(.fixed(26), spacing: 8), count: 6), spacing: 8) {
-                        ForEach(ToolbarToolStyleState.palette24Hex, id: \.self) { hex in
-                            let col = ColorRGBA(hex: hex)
-                            Button {
-                                recolorLassoSelection(col)
-                                showLassoStylePopover = false
-                            } label: {
-                                Circle()
-                                    .fill(Color(rgba: col))
-                                    .frame(width: 22, height: 22)
-                                    .overlay(Circle().stroke(Color.primary.opacity(0.25), lineWidth: 1))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-
-                    ColorPicker("Custom Color", selection: $lassoCustomColor, supportsOpacity: false)
-                        .font(.caption)
-                        .onChange(of: lassoCustomColor) { _, picked in
-                            let ui = UIColor(picked)
-                            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
-                            ui.getRed(&r, green: &g, blue: &b, alpha: &a)
-                            recolorLassoSelection(ColorRGBA(r: Double(r), g: Double(g), b: Double(b), a: 1.0))
-                        }
-                }
-                .padding(14)
-                .frame(width: 252)
+                lassoStylePopoverEditor
             }
 
             // 3. Duplicate
@@ -3232,6 +3209,59 @@ public struct NoteEditorView: View {
         .overlay(Capsule().stroke(palette.pillBorder, lineWidth: 1))
         .shadow(radius: 10)
         .padding(.bottom, 6)
+    }
+
+    private var lassoStylePopoverEditor: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Style Selection")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            HStack {
+                Text("Width")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Slider(
+                    value: $lassoStrokeWidthSlider,
+                    in: 1.0...22.0,
+                    onEditingChanged: { editing in
+                        if !editing {
+                            resizeLassoSelectionWidth(lassoStrokeWidthSlider)
+                        }
+                    }
+                )
+                Text("\(Int(lassoStrokeWidthSlider.rounded()))")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(26), spacing: 8), count: 6), spacing: 8) {
+                ForEach(ToolbarToolStyleState.palette24Hex, id: \.self) { hex in
+                    let col = ColorRGBA(hex: hex)
+                    Button {
+                        recolorLassoSelection(col)
+                        showLassoStylePopover = false
+                    } label: {
+                        Circle()
+                            .fill(Color(rgba: col))
+                            .frame(width: 22, height: 22)
+                            .overlay(Circle().stroke(Color.primary.opacity(0.25), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            ColorPicker("Custom Color", selection: $lassoCustomColor, supportsOpacity: false)
+                .font(.caption)
+                .onChange(of: lassoCustomColor) { _, picked in
+                    let ui = UIColor(picked)
+                    var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
+                    ui.getRed(&r, green: &g, blue: &b, alpha: &a)
+                    recolorLassoSelection(ColorRGBA(r: Double(r), g: Double(g), b: Double(b), a: 1.0))
+                }
+        }
+        .padding(14)
+        .frame(width: 252)
     }
 
     private var inNoteSearchPanel: some View {
