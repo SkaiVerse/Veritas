@@ -135,7 +135,8 @@ public enum VeritasBuiltInSticker: String, CaseIterable, Identifiable, Sendable 
 
     public func image(width: CGFloat, scale: CGFloat) -> UIImage {
         let size = CGSize(width: width, height: width / aspect)
-        let format = UIGraphicsImageRendererFormat(scale: scale)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = scale
         return UIGraphicsImageRenderer(size: size, format: format).image { context in
             draw(in: context.cgContext, rect: CGRect(origin: .zero, size: size))
         }
@@ -749,7 +750,8 @@ public enum VeritasStickerCutout {
         let upright = try flattened(photo, longSide: longSide)
         let size = CGSize(width: upright.width, height: upright.height)
         let edge = (max(size.width, size.height) * 0.03).rounded()
-        let format = UIGraphicsImageRendererFormat(scale: 1)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
         let canvas = CGSize(width: size.width + edge * 2, height: size.height + edge * 2)
         return UIGraphicsImageRenderer(size: canvas, format: format).pngData { _ in
             UIColor.white.setFill()
@@ -780,7 +782,9 @@ public enum VeritasStickerCutout {
         guard pixels.width > 0, pixels.height > 0 else { throw Failure.unreadable }
         let scale = min(1, longSide / max(pixels.width, pixels.height))
         let target = CGSize(width: (pixels.width * scale).rounded(), height: (pixels.height * scale).rounded())
-        let format = UIGraphicsImageRendererFormat(scale: 1, opaque: true)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
         let image = UIGraphicsImageRenderer(size: target, format: format).image { _ in photo.draw(in: CGRect(origin: .zero, size: target)) }
         guard let cg = image.cgImage else { throw Failure.unreadable }
         return cg
