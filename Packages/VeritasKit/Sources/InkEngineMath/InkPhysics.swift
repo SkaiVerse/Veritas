@@ -91,8 +91,8 @@ public enum InkWidthPhysics {
         let totalLen = cumulative.last ?? 0
         guard totalLen > 1.0 else { return }
 
-        let startFloor: Double = (tool == .pen) ? 0.88 : 0.84
-        let endFloor: Double = (tool == .pen) ? 0.86 : 0.76
+        let startFloor: Double = (tool == .pen) ? 0.90 : 0.84
+        let endFloor: Double = (tool == .pen) ? 0.89 : 0.76
 
         for i in 0..<segments.count {
             let dStart0 = cumulative[i]
@@ -1235,7 +1235,12 @@ public enum HoldToSnapRecognizer {
     }
 
     private static func recognizeArrow(pts: [Vec2], totalLen: Double) -> RecognizedShape? {
-        guard pts.count >= 6, let first = pts.first else { return nil }
+        guard pts.count >= 6, let first = pts.first, let last = pts.last else { return nil }
+        // Closed loops (ellipses, circles, triangles) return near start -> reject immediately before testing arrow turnaround
+        let overallBounds = RectD.bounding(points: pts)
+        let overallDiag = hypot(overallBounds.width, overallBounds.height)
+        guard first.distance(to: last) > max(22.0, overallDiag * 0.36) else { return nil }
+
         var cum = [Double](repeating: 0, count: pts.count)
         for i in 1..<pts.count {
             cum[i] = cum[i - 1] + pts[i - 1].distance(to: pts[i])
@@ -1244,14 +1249,15 @@ public enum HoldToSnapRecognizer {
         var bestScore = -1.0
         for i in 2..<(pts.count - 1) {
             let sFrac = cum[i] / max(totalLen, 1.0)
-            guard sFrac >= 0.42 && sFrac <= 0.93 else { continue }
+            guard sFrac >= 0.45 && sFrac <= 0.94 else { continue }
             let tip = pts[i]
             let shaftChord = first.distance(to: tip)
             let shaftPathLen = cum[i]
             let headPathLen = totalLen - shaftPathLen
             guard shaftChord >= 24.0, shaftPathLen > 1.0 else { continue }
             guard (shaftChord / shaftPathLen) >= 0.72 else { continue }
-            guard headPathLen >= 8.0, headPathLen <= shaftChord * 1.15 else { continue }
+            guard headPathLen >= 8.0, headPathLen <= shaftChord * 0.65 else { continue }
+            guard last.distance(to: tip) <= max(64.0, shaftChord * 0.45), last.distance(to: first) >= shaftChord * 0.42 else { continue }
 
             // Local tangent near tip (covers both straight shafts and curved arc shafts cleanly)
             let prevRefIdx = max(0, i - max(1, i / 4))
@@ -1259,8 +1265,7 @@ public enum HoldToSnapRecognizer {
                 ? (tip - pts[prevRefIdx]).normalized()
                 : (tip - first).normalized()
 
-            let tailEnd = pts.last!
-            let wingVec = tailEnd - tip
+            let wingVec = last - tip
             if wingVec.length >= 6.0 {
                 let wingDir = wingVec.normalized()
                 let dotBack = -(tipTan.x * wingDir.x + tipTan.y * wingDir.y)
@@ -1280,7 +1285,7 @@ public enum HoldToSnapRecognizer {
                 if proj < -4.0 { reverseOk = true }
                 maxHeadDist = max(maxHeadDist, dv.length)
             }
-            if reverseOk && maxHeadDist >= 8.0 && maxHeadDist <= min(72.0, max(24.0, shaftChord * 0.55)) {
+            if reverseOk && maxHeadDist >= 8.0 && maxHeadDist <= min(72.0, max(24.0, shaftChord * 0.45)) {
                 let farCheck = pts.filter { $0.distance(to: first) < shaftChord * 0.25 }
                 if farCheck.count < max(2, pts.count / 5) && bestIdx == nil {
                     bestIdx = i
