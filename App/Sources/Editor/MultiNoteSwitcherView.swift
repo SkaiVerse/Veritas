@@ -93,7 +93,7 @@ public struct MultiNoteSwitcherDrawer: View {
                                         .font(.caption2.weight(.semibold))
                                 }
                                 .buttonStyle(.bordered)
-                                .tint(secondaryNoteID == card.id ? palette.accentBlue : .secondary)
+                                .tint(secondaryNoteID == card.id ? palette.accentBlue : Color.secondary)
                                 .controlSize(.mini)
                                 .help("Open Side-by-Side Split View")
                             }

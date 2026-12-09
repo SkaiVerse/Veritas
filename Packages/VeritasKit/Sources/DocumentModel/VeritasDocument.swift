@@ -377,6 +377,10 @@ public struct ShapeObject: Identifiable, Codable, Hashable, Sendable {
     public var controlPoint: Vec2?
     /// Partial-eraser cutout strokes masking portions of this shape cleanly.
     public var erasedPaths: [ErasedMaskPath]
+    /// Original ink tool that created a Hold-to-Snap shape (`.pen`, `.pencil`, `.highlighter`, etc.).
+    public var toolKind: InkToolKind
+    /// Unified canvas stacking order (relative to `VeritasDocument.inkZOrder`).
+    public var zOrder: Double
 
     public init(
         id: UUID = UUID(),
@@ -396,7 +400,9 @@ public struct ShapeObject: Identifiable, Codable, Hashable, Sendable {
         lineStart: Vec2? = nil,
         lineEnd: Vec2? = nil,
         controlPoint: Vec2? = nil,
-        erasedPaths: [ErasedMaskPath] = []
+        erasedPaths: [ErasedMaskPath] = [],
+        toolKind: InkToolKind = .pen,
+        zOrder: Double = -10.0
     ) {
         self.id = id
         self.kind = kind
@@ -416,12 +422,14 @@ public struct ShapeObject: Identifiable, Codable, Hashable, Sendable {
         self.lineEnd = lineEnd
         self.controlPoint = controlPoint
         self.erasedPaths = erasedPaths
+        self.toolKind = toolKind
+        self.zOrder = zOrder
     }
 
     enum CodingKeys: String, CodingKey {
         case id, kind, rect, rotation, strokeColor, fillColor, strokeWidth, dashPattern
         case pageIndex, labelText, customVertices, polygonSides, cornerRadius, isLocked
-        case lineStart, lineEnd, controlPoint, erasedPaths
+        case lineStart, lineEnd, controlPoint, erasedPaths, toolKind, zOrder
     }
 
     public init(from decoder: Decoder) throws {
@@ -444,6 +452,8 @@ public struct ShapeObject: Identifiable, Codable, Hashable, Sendable {
         lineEnd = try c.decodeIfPresent(Vec2.self, forKey: .lineEnd)
         controlPoint = try c.decodeIfPresent(Vec2.self, forKey: .controlPoint)
         erasedPaths = try c.decodeIfPresent([ErasedMaskPath].self, forKey: .erasedPaths) ?? []
+        toolKind = try c.decodeIfPresent(InkToolKind.self, forKey: .toolKind) ?? .pen
+        zOrder = try c.decodeIfPresent(Double.self, forKey: .zOrder) ?? -10.0
     }
 }
 
@@ -529,6 +539,7 @@ public struct NoteTextBox: Identifiable, Codable, Hashable, Sendable {
     public var cornerRadius: Double
     public var isLocked: Bool
     public var audioOffsetSeconds: Double?
+    public var zOrder: Double
 
     public init(
         id: UUID = UUID(),
@@ -547,7 +558,8 @@ public struct NoteTextBox: Identifiable, Codable, Hashable, Sendable {
         pageIndex: Int = 0,
         cornerRadius: Double = 0,
         isLocked: Bool = false,
-        audioOffsetSeconds: Double? = nil
+        audioOffsetSeconds: Double? = nil,
+        zOrder: Double = 10.0
     ) {
         self.id = id
         self.rect = rect
@@ -566,12 +578,13 @@ public struct NoteTextBox: Identifiable, Codable, Hashable, Sendable {
         self.cornerRadius = cornerRadius
         self.isLocked = isLocked
         self.audioOffsetSeconds = audioOffsetSeconds
+        self.zOrder = zOrder
     }
 
     enum CodingKeys: String, CodingKey {
         case id, rect, text, fontFamily, fontSize, color, isBold, isItalic, isUnderline
         case textAlignmentRaw, isRTL, narrowMargins, isDocumentFlow, pageIndex
-        case cornerRadius, isLocked, audioOffsetSeconds
+        case cornerRadius, isLocked, audioOffsetSeconds, zOrder
     }
 
     public init(from decoder: Decoder) throws {
@@ -593,6 +606,7 @@ public struct NoteTextBox: Identifiable, Codable, Hashable, Sendable {
         cornerRadius = try c.decodeIfPresent(Double.self, forKey: .cornerRadius) ?? 0
         isLocked = try c.decodeIfPresent(Bool.self, forKey: .isLocked) ?? false
         audioOffsetSeconds = try c.decodeIfPresent(Double.self, forKey: .audioOffsetSeconds)
+        zOrder = try c.decodeIfPresent(Double.self, forKey: .zOrder) ?? 10.0
     }
 }
 
@@ -603,19 +617,36 @@ public struct VeritasImageObject: Identifiable, Codable, Hashable, Sendable {
     public var rect: RectD
     public var rotation: Double
     public var pageIndex: Int
+    public var zOrder: Double
 
     public init(
         id: UUID = UUID(),
         assetFilename: String,
         rect: RectD,
         rotation: Double = 0,
-        pageIndex: Int = 0
+        pageIndex: Int = 0,
+        zOrder: Double = -20.0
     ) {
         self.id = id
         self.assetFilename = assetFilename
         self.rect = rect
         self.rotation = rotation
         self.pageIndex = pageIndex
+        self.zOrder = zOrder
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, assetFilename, rect, rotation, pageIndex, zOrder
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        assetFilename = try c.decode(String.self, forKey: .assetFilename)
+        rect = try c.decode(RectD.self, forKey: .rect)
+        rotation = try c.decodeIfPresent(Double.self, forKey: .rotation) ?? 0
+        pageIndex = try c.decodeIfPresent(Int.self, forKey: .pageIndex) ?? 0
+        zOrder = try c.decodeIfPresent(Double.self, forKey: .zOrder) ?? -20.0
     }
 }
 
@@ -628,6 +659,7 @@ public struct StickerObject: Identifiable, Codable, Hashable, Sendable {
     public var rotation: Double
     public var pageIndex: Int
     public var isLocked: Bool
+    public var zOrder: Double
 
     public init(
         id: UUID = UUID(),
@@ -636,7 +668,8 @@ public struct StickerObject: Identifiable, Codable, Hashable, Sendable {
         rect: RectD,
         rotation: Double = 0,
         pageIndex: Int = 0,
-        isLocked: Bool = false
+        isLocked: Bool = false,
+        zOrder: Double = -15.0
     ) {
         self.id = id
         self.stickerKind = stickerKind
@@ -645,10 +678,11 @@ public struct StickerObject: Identifiable, Codable, Hashable, Sendable {
         self.rotation = rotation
         self.pageIndex = pageIndex
         self.isLocked = isLocked
+        self.zOrder = zOrder
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, stickerKind, customAssetFilename, rect, rotation, pageIndex, isLocked
+        case id, stickerKind, customAssetFilename, rect, rotation, pageIndex, isLocked, zOrder
     }
 
     public init(from decoder: Decoder) throws {
@@ -660,6 +694,7 @@ public struct StickerObject: Identifiable, Codable, Hashable, Sendable {
         rotation = try c.decodeIfPresent(Double.self, forKey: .rotation) ?? 0
         pageIndex = try c.decodeIfPresent(Int.self, forKey: .pageIndex) ?? 0
         isLocked = try c.decodeIfPresent(Bool.self, forKey: .isLocked) ?? false
+        zOrder = try c.decodeIfPresent(Double.self, forKey: .zOrder) ?? -15.0
     }
 }
 
@@ -680,6 +715,7 @@ public struct MediaEmbedObject: Identifiable, Codable, Hashable, Sendable {
     public var rect: RectD
     public var pageIndex: Int
     public var isLocked: Bool
+    public var zOrder: Double
 
     public init(
         id: UUID = UUID(),
@@ -690,7 +726,8 @@ public struct MediaEmbedObject: Identifiable, Codable, Hashable, Sendable {
         thumbnailFilename: String? = nil,
         rect: RectD,
         pageIndex: Int = 0,
-        isLocked: Bool = false
+        isLocked: Bool = false,
+        zOrder: Double = 5.0
     ) {
         self.id = id
         self.kind = kind
@@ -701,10 +738,11 @@ public struct MediaEmbedObject: Identifiable, Codable, Hashable, Sendable {
         self.rect = rect
         self.pageIndex = pageIndex
         self.isLocked = isLocked
+        self.zOrder = zOrder
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, kind, title, urlString, assetFilename, thumbnailFilename, rect, pageIndex, isLocked
+        case id, kind, title, urlString, assetFilename, thumbnailFilename, rect, pageIndex, isLocked, zOrder
     }
 
     public init(from decoder: Decoder) throws {
@@ -718,6 +756,7 @@ public struct MediaEmbedObject: Identifiable, Codable, Hashable, Sendable {
         rect = try c.decode(RectD.self, forKey: .rect)
         pageIndex = try c.decodeIfPresent(Int.self, forKey: .pageIndex) ?? 0
         isLocked = try c.decodeIfPresent(Bool.self, forKey: .isLocked) ?? false
+        zOrder = try c.decodeIfPresent(Double.self, forKey: .zOrder) ?? 5.0
     }
 }
 
@@ -730,9 +769,10 @@ public enum PaperSizePreset: String, Codable, CaseIterable, Sendable {
     case a5
     case a4
     case a3
+    case widescreen
     case whiteboard
 
-    /// Exact dimensions in points from Notability PaperTemplates PDF MediaBoxes.
+    /// Exact dimensions in points from Notability PaperTemplates PDF MediaBoxes + OwlLuna Widescreen.
     public var pointSize: (width: Double, height: Double) {
         switch self {
         case .letter: return (612.0, 792.0)
@@ -741,7 +781,21 @@ public enum PaperSizePreset: String, Codable, CaseIterable, Sendable {
         case .a5: return (419.528, 595.276)
         case .a4: return (595.276, 841.89)
         case .a3: return (841.89, 1190.55)
+        case .widescreen: return (960.0, 540.0)
         case .whiteboard: return (4096.0, 4096.0)
+        }
+    }
+
+    public var displayName: String {
+        switch self {
+        case .letter: return "US Letter"
+        case .legal: return "US Legal"
+        case .tabloid: return "Tabloid"
+        case .a5: return "A5"
+        case .a4: return "A4"
+        case .a3: return "A3"
+        case .widescreen: return "Widescreen (16:9)"
+        case .whiteboard: return "Whiteboard"
         }
     }
 }
@@ -757,19 +811,160 @@ public enum PaperTemplatePattern: String, Codable, CaseIterable, Sendable {
     case gridEngineering
     case cornell
     case isometric
+    // Imported non-conflicting styles from OwlLuna
+    case music
+    case checklist
+    case penmanship
+    case dayPlanner
+    case weekPlanner
+    case storyboard
+
+    public var displayName: String {
+        switch self {
+        case .blank: return "Blank"
+        case .dotsSmall: return "Small Dots"
+        case .dotsMedium: return "Medium Dots"
+        case .linesCollege: return "College Ruled"
+        case .linesNarrow: return "Narrow Ruled"
+        case .linesWide: return "Wide Ruled"
+        case .gridSmall: return "Small Grid"
+        case .gridEngineering: return "Engineering Grid"
+        case .cornell: return "Cornell"
+        case .isometric: return "Isometric"
+        case .music: return "Music Staff"
+        case .checklist: return "Checklist"
+        case .penmanship: return "Penmanship"
+        case .dayPlanner: return "Day Planner"
+        case .weekPlanner: return "Week Planner"
+        case .storyboard: return "Storyboard"
+        }
+    }
 }
 
 public enum PaperThemeColor: String, Codable, CaseIterable, Sendable {
     case white
     case cream
     case dark
+    // Imported non-conflicting paper tones from OwlLuna
+    case ivory
+    case legalPad
+    case slateGray
+    case kraft
+    case sage
+    case blush
+    case charcoal
+    case chalkboard
+
+    public var displayName: String {
+        switch self {
+        case .white: return "White"
+        case .cream: return "Cream / Sepia"
+        case .dark: return "Midnight Dark"
+        case .ivory: return "Ivory"
+        case .legalPad: return "Legal Yellow"
+        case .slateGray: return "Warm Gray"
+        case .kraft: return "Kraft"
+        case .sage: return "Sage"
+        case .blush: return "Blush"
+        case .charcoal: return "Charcoal"
+        case .chalkboard: return "Chalkboard"
+        }
+    }
+
+    public var isDarkPaper: Bool {
+        switch self {
+        case .dark, .charcoal, .chalkboard: return true
+        default: return false
+        }
+    }
 
     public var lightColor: ColorRGBA {
         switch self {
         case .white: return ColorRGBA(hex: "#FFFFFF")
         case .cream: return ColorRGBA(hex: "#F8F1BF")
         case .dark: return ColorRGBA(hex: "#000000")
+        case .ivory: return ColorRGBA(r: 0.992, g: 0.976, b: 0.925, a: 1.0)
+        case .legalPad: return ColorRGBA(r: 1.0, g: 0.973, b: 0.765, a: 1.0)
+        case .slateGray: return ColorRGBA(r: 0.925, g: 0.929, b: 0.937, a: 1.0)
+        case .kraft: return ColorRGBA(r: 0.851, g: 0.769, b: 0.627, a: 1.0)
+        case .sage: return ColorRGBA(r: 0.867, g: 0.898, b: 0.843, a: 1.0)
+        case .blush: return ColorRGBA(r: 0.965, g: 0.894, b: 0.878, a: 1.0)
+        case .charcoal: return ColorRGBA(r: 0.165, g: 0.169, b: 0.184, a: 1.0)
+        case .chalkboard: return ColorRGBA(r: 0.169, g: 0.243, b: 0.212, a: 1.0)
         }
+    }
+
+    public var patternColor: ColorRGBA {
+        if isDarkPaper {
+            return ColorRGBA(r: 1.0, g: 1.0, b: 1.0, a: 0.24)
+        }
+        return ColorRGBA(r: 0.45, g: 0.49, b: 0.56, a: 0.45)
+    }
+}
+
+// MARK: - OwlLuna Note Cover Models
+
+public enum VeritasCoverStyle: String, Codable, CaseIterable, Sendable {
+    case firstPage
+    case cloth
+    case print
+}
+
+public enum VeritasClothColor: String, Codable, CaseIterable, Sendable {
+    case oxblood, tomato, mustard, moss, jade, cobalt, navy, plum, slate, rose, oat
+
+    public var displayName: String { rawValue.capitalized }
+
+    public var hexRGB: String {
+        switch self {
+        case .oxblood: return "#6E2326"
+        case .tomato: return "#C9452F"
+        case .mustard: return "#D49B28"
+        case .moss: return "#4C6245"
+        case .jade: return "#3E6B64"
+        case .cobalt: return "#2747B8"
+        case .navy: return "#1E2D52"
+        case .plum: return "#563254"
+        case .slate: return "#4A5260"
+        case .rose: return "#B66872"
+        case .oat: return "#CEC2AC"
+        }
+    }
+}
+
+public enum VeritasRisoInk: String, Codable, CaseIterable, Sendable {
+    case pink, yellow, teal, blue, black
+
+    public var hexRGB: String {
+        switch self {
+        case .pink: return "#FF48B0"
+        case .yellow: return "#FFE800"
+        case .teal: return "#00A99D"
+        case .blue: return "#0078BF"
+        case .black: return "#1E1E24"
+        }
+    }
+}
+
+public struct VeritasCoverSpec: Codable, Hashable, Sendable {
+    public var style: VeritasCoverStyle
+    public var cloth: VeritasClothColor
+    public var primaryInk: VeritasRisoInk
+    public var secondaryInk: VeritasRisoInk
+    public var seed: UInt32
+
+    public init(
+        style: VeritasCoverStyle = .cloth,
+        cloth: VeritasClothColor = .cobalt,
+        primaryInk: VeritasRisoInk = .blue,
+        secondaryInk: VeritasRisoInk = .yellow,
+        seed: UInt32 = 1
+    ) {
+        self.style = style
+        self.cloth = cloth
+        self.primaryInk = primaryInk
+        self.secondaryInk = secondaryInk
+        self.seed = seed
     }
 }
 
@@ -788,6 +983,9 @@ public struct VeritasPage: Identifiable, Codable, Hashable, Sendable {
     public var pdfAssetFilename: String?
     public var pdfPageIndex: Int?
     public var rotationDegrees: Int
+    /// Optional explicit canvas placement (used for PDFs placed onto Infinite Whiteboard).
+    public var originX: Double?
+    public var originY: Double?
 
     public init(
         id: UUID = UUID(),
@@ -797,7 +995,9 @@ public struct VeritasPage: Identifiable, Codable, Hashable, Sendable {
         isBookmarked: Bool = false,
         pdfAssetFilename: String? = nil,
         pdfPageIndex: Int? = nil,
-        rotationDegrees: Int = 0
+        rotationDegrees: Int = 0,
+        originX: Double? = nil,
+        originY: Double? = nil
     ) {
         self.id = id
         self.index = index
@@ -807,6 +1007,26 @@ public struct VeritasPage: Identifiable, Codable, Hashable, Sendable {
         self.pdfAssetFilename = pdfAssetFilename
         self.pdfPageIndex = pdfPageIndex
         self.rotationDegrees = rotationDegrees
+        self.originX = originX
+        self.originY = originY
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, index, width, height, isBookmarked, pdfAssetFilename, pdfPageIndex, rotationDegrees, originX, originY
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        index = try c.decode(Int.self, forKey: .index)
+        width = try c.decode(Double.self, forKey: .width)
+        height = try c.decode(Double.self, forKey: .height)
+        isBookmarked = try c.decodeIfPresent(Bool.self, forKey: .isBookmarked) ?? false
+        pdfAssetFilename = try c.decodeIfPresent(String.self, forKey: .pdfAssetFilename)
+        pdfPageIndex = try c.decodeIfPresent(Int.self, forKey: .pdfPageIndex)
+        rotationDegrees = try c.decodeIfPresent(Int.self, forKey: .rotationDegrees) ?? 0
+        originX = try c.decodeIfPresent(Double.self, forKey: .originX)
+        originY = try c.decodeIfPresent(Double.self, forKey: .originY)
     }
 }
 
@@ -874,6 +1094,8 @@ public struct VeritasDocument: Identifiable, Codable, Hashable, Sendable {
     public var stickers: [StickerObject]
     public var mediaEmbeds: [MediaEmbedObject]
     public var audioTracks: [VeritasAudioTrack]
+    public var coverSpec: VeritasCoverSpec?
+    public var inkZOrder: Double
 
     public init(
         id: UUID = UUID(),
@@ -900,7 +1122,9 @@ public struct VeritasDocument: Identifiable, Codable, Hashable, Sendable {
         images: [VeritasImageObject] = [],
         stickers: [StickerObject] = [],
         mediaEmbeds: [MediaEmbedObject] = [],
-        audioTracks: [VeritasAudioTrack] = []
+        audioTracks: [VeritasAudioTrack] = [],
+        coverSpec: VeritasCoverSpec? = nil,
+        inkZOrder: Double = 0.0
     ) {
         self.id = id
         self.title = title
@@ -937,6 +1161,8 @@ public struct VeritasDocument: Identifiable, Codable, Hashable, Sendable {
         self.stickers = stickers
         self.mediaEmbeds = mediaEmbeds
         self.audioTracks = audioTracks
+        self.coverSpec = coverSpec
+        self.inkZOrder = inkZOrder
     }
 
     enum CodingKeys: String, CodingKey {
@@ -945,6 +1171,7 @@ public struct VeritasDocument: Identifiable, Codable, Hashable, Sendable {
         case defaultFontFamily, defaultFontSize, handwritingLanguage
         case isHighlighterBehindText, narrowMargins
         case pages, strokes, shapes, tapes, textBoxes, images, stickers, mediaEmbeds, audioTracks
+        case coverSpec, inkZOrder
     }
 
     public init(from decoder: Decoder) throws {
@@ -974,6 +1201,8 @@ public struct VeritasDocument: Identifiable, Codable, Hashable, Sendable {
         stickers = try c.decodeIfPresent([StickerObject].self, forKey: .stickers) ?? []
         mediaEmbeds = try c.decodeIfPresent([MediaEmbedObject].self, forKey: .mediaEmbeds) ?? []
         audioTracks = try c.decodeIfPresent([VeritasAudioTrack].self, forKey: .audioTracks) ?? []
+        coverSpec = try c.decodeIfPresent(VeritasCoverSpec.self, forKey: .coverSpec)
+        inkZOrder = try c.decodeIfPresent(Double.self, forKey: .inkZOrder) ?? 0.0
     }
 }
 
@@ -1026,6 +1255,8 @@ public struct NoteCardSummary: Identifiable, Codable, Hashable, Sendable {
     public var createdAt: Date
     public var modifiedAt: Date
     public var deletedAt: Date?
+    public var paperColor: PaperThemeColor
+    public var coverSpec: VeritasCoverSpec?
 
     public init(from doc: VeritasDocument) {
         self.id = doc.id
@@ -1038,6 +1269,28 @@ public struct NoteCardSummary: Identifiable, Codable, Hashable, Sendable {
         self.createdAt = doc.createdAt
         self.modifiedAt = doc.modifiedAt
         self.deletedAt = doc.deletedAt
+        self.paperColor = doc.paperColor
+        self.coverSpec = doc.coverSpec
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, subjectId, isFavorite, isWhiteboard, pageCount, strokeCount, createdAt, modifiedAt, deletedAt, paperColor, coverSpec
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        title = try c.decode(String.self, forKey: .title)
+        subjectId = try c.decodeIfPresent(UUID.self, forKey: .subjectId)
+        isFavorite = try c.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
+        isWhiteboard = try c.decodeIfPresent(Bool.self, forKey: .isWhiteboard) ?? false
+        pageCount = try c.decodeIfPresent(Int.self, forKey: .pageCount) ?? 1
+        strokeCount = try c.decodeIfPresent(Int.self, forKey: .strokeCount) ?? 0
+        createdAt = try c.decode(Date.self, forKey: .createdAt)
+        modifiedAt = try c.decode(Date.self, forKey: .modifiedAt)
+        deletedAt = try c.decodeIfPresent(Date.self, forKey: .deletedAt)
+        paperColor = try c.decodeIfPresent(PaperThemeColor.self, forKey: .paperColor) ?? .white
+        coverSpec = try c.decodeIfPresent(VeritasCoverSpec.self, forKey: .coverSpec)
     }
 }
 
@@ -1047,11 +1300,14 @@ public enum VeritasThemeID: String, Codable, CaseIterable, Sendable {
     case darkBlue = "Dark Blue"
     case jetBlack = "Jet Black"
     case sepia = "Sepia"
+    // Imported non-conflicting editorial UI themes from OwlLuna
+    case owlLunaLight = "OwlLuna Paper"
+    case owlLunaDark = "OwlLuna Night"
 
     public var isDark: Bool {
         switch self {
-        case .coreLight, .sepia: return false
-        case .coreDark, .darkBlue, .jetBlack: return true
+        case .coreLight, .sepia, .owlLunaLight: return false
+        case .coreDark, .darkBlue, .jetBlack, .owlLunaDark: return true
         }
     }
 }

@@ -133,6 +133,26 @@ public final class VisionOCRIndexer: @unchecked Sendable {
                                         didAddSubLine = true
                                     }
                                 }
+                                // Also index word-level bounding boxes so single-word searches highlight exact words
+                                let subStr = (subTextStringFallback(selection: selection) as NSString)
+                                let fullRange = NSRange(location: 0, length: nsText.length)
+                                _ = (subStr, fullRange)
+                                nsText.enumerateSubstrings(in: lineRange, options: .byWords) { word, wRange, _, _ in
+                                    guard let word, !word.isEmpty,
+                                          let wSel = pdfPage.selection(for: wRange) else { return }
+                                    let wb = wSel.bounds(for: pdfPage)
+                                    guard !wb.isEmpty, wb.width > 0.5, wb.height > 0.5 else { return }
+                                    let twb = wb.applying(pageTx)
+                                    let wnx = max(0.0, min(0.99, Double(twb.minX) / uprightW))
+                                    let wnw = max(0.008, min(1.0 - wnx, Double(twb.width) / uprightW))
+                                    let wnh = max(0.01, min(1.0, Double(twb.height) / uprightH))
+                                    let wny = max(0.0, min(0.99, 1.0 - (Double(twb.minY) / uprightH) - wnh))
+                                    lineSnippets.append(RecognizedPageSnippet(
+                                        text: word,
+                                        normalizedRect: RectD(x: wnx, y: wny, width: wnw, height: wnh),
+                                        sourceType: "pdf"
+                                    ))
+                                }
                                 if !didAddSubLine {
                                     lineSnippets.append(RecognizedPageSnippet(
                                         text: lineStr,
@@ -227,32 +247,47 @@ public final class VisionOCRIndexer: @unchecked Sendable {
 
         var out: [RecognizedPageSnippet] = []
         let hasValidDrawRect = (drawRect != nil && pageSize.width > 1 && pageSize.height > 1)
-        for obs in observations {
-            guard let top = obs.topCandidates(1).first else { continue }
-            let box = obs.boundingBox
+
+        @inline(__always)
+        func toNormalizedPageRect(_ box: CGRect) -> RectD {
             let topLeftY = 1.0 - box.origin.y - box.size.height
-            let nr: RectD
             if hasValidDrawRect, let dr = drawRect {
                 let absX = dr.origin.x + Double(box.origin.x) * Double(dr.width)
                 let absY = dr.origin.y + Double(topLeftY) * Double(dr.height)
                 let absW = Double(box.size.width) * Double(dr.width)
                 let absH = Double(box.size.height) * Double(dr.height)
-                let nx = max(0.0, min(0.98, absX / Double(pageSize.width)))
-                let ny = max(0.0, min(0.98, absY / Double(pageSize.height)))
-                let nw = max(0.02, min(1.0 - nx, absW / Double(pageSize.width)))
-                let nh = max(0.02, min(1.0 - ny, absH / Double(pageSize.height)))
-                nr = RectD(x: nx, y: ny, width: nw, height: nh)
-            } else {
-                nr = RectD(
-                    x: Double(box.origin.x),
-                    y: Double(topLeftY),
-                    width: Double(box.size.width),
-                    height: Double(box.size.height)
-                )
+                let nx = max(0.0, min(0.99, absX / Double(pageSize.width)))
+                let ny = max(0.0, min(0.99, absY / Double(pageSize.height)))
+                let nw = max(0.008, min(1.0 - nx, absW / Double(pageSize.width)))
+                let nh = max(0.008, min(1.0 - ny, absH / Double(pageSize.height)))
+                return RectD(x: nx, y: ny, width: nw, height: nh)
             }
-            out.append(RecognizedPageSnippet(text: top.string, normalizedRect: nr, sourceType: sourceType))
+            return RectD(
+                x: Double(box.origin.x),
+                y: Double(topLeftY),
+                width: Double(box.size.width),
+                height: Double(box.size.height)
+            )
+        }
+
+        for obs in observations {
+            guard let top = obs.topCandidates(1).first else { continue }
+            let str = top.string
+            out.append(RecognizedPageSnippet(text: str, normalizedRect: toNormalizedPageRect(obs.boundingBox), sourceType: sourceType))
+            // Also index individual words with exact sub-bounding boxes so single-word searches pinpoint cleanly
+            let ns = str as NSString
+            ns.enumerateSubstrings(in: NSRange(location: 0, length: ns.length), options: .byWords) { word, wRange, _, _ in
+                guard let word, !word.isEmpty,
+                      let swiftRange = Range(wRange, in: str),
+                      let wordObs = try? top.boundingBox(for: swiftRange) else { return }
+                out.append(RecognizedPageSnippet(text: word, normalizedRect: toNormalizedPageRect(wordObs.boundingBox), sourceType: sourceType))
+            }
         }
         return out
+    }
+
+    private func subTextStringFallback(selection: PDFSelection) -> String {
+        selection.string ?? ""
     }
 
     private func renderPDFPageForOCR(_ pdfPage: PDFPage) -> CGImage? {
@@ -263,7 +298,7 @@ public final class VisionOCRIndexer: @unchecked Sendable {
         guard uprightW > 1, uprightH > 1 else { return nil }
         let targetW = min(max(Int(uprightW * 2.5), 1100), 2600)
         let scale = CGFloat(targetW) / uprightW
-        let targetH = max(256, min(3600, Int(uprightH * scale)))
+        let targetH = max(64, min(3600, Int((uprightH * scale).rounded())))
 
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1.0
@@ -290,7 +325,13 @@ public final class VisionOCRIndexer: @unchecked Sendable {
 
         let targetW = min(max(Int(drawBounds.width * 3.0), 1024), 3200)
         let scale = CGFloat(targetW) / max(drawBounds.width, 1)
-        let targetH = max(320, min(4200, Int(drawBounds.height * scale)))
+        let targetH = max(64, min(4200, Int((drawBounds.height * scale).rounded())))
+        let mappedDrawRect = CGRect(
+            x: drawBounds.origin.x,
+            y: drawBounds.origin.y,
+            width: CGFloat(targetW) / scale,
+            height: CGFloat(targetH) / scale
+        )
 
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1.0
@@ -332,6 +373,6 @@ public final class VisionOCRIndexer: @unchecked Sendable {
             }
         }
         guard let cgImg = image.cgImage else { return nil }
-        return (cgImg, drawBounds)
+        return (cgImg, mappedDrawRect)
     }
 }

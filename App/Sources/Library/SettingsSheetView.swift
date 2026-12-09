@@ -44,6 +44,7 @@ public struct SettingsSheetView: View {
     @State private var copiedLogsBanner = false
     @State private var showConnectFolderSheet = false
     @State private var pendingBackupExport: (url: URL, count: Int)?
+    @State private var showPermanentDeleteConfirm = false
     @Environment(\.dismiss) private var dismiss
 
     public init(
@@ -477,20 +478,35 @@ public struct SettingsSheetView: View {
                     Spacer()
 
                     Button("Recover") {
-                        let targets = selectedTrashIDs.isEmpty ? deletedSummaries.map(\.id) : Array(selectedTrashIDs)
-                        onRecoverDeleted(targets)
+                        guard !selectedTrashIDs.isEmpty else { return }
+                        onRecoverDeleted(Array(selectedTrashIDs))
                         selectedTrashIDs.removeAll()
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
+                    .disabled(selectedTrashIDs.isEmpty)
 
                     Button("Delete", role: .destructive) {
-                        let targets = selectedTrashIDs.isEmpty ? deletedSummaries.map(\.id) : Array(selectedTrashIDs)
-                        onPermanentDelete(targets)
-                        selectedTrashIDs.removeAll()
+                        guard !selectedTrashIDs.isEmpty else { return }
+                        showPermanentDeleteConfirm = true
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .disabled(selectedTrashIDs.isEmpty)
+                    .alert(
+                        "Permanently Delete \(selectedTrashIDs.count) Note\(selectedTrashIDs.count == 1 ? "" : "s")?",
+                        isPresented: $showPermanentDeleteConfirm
+                    ) {
+                        Button("Cancel", role: .cancel) {}
+                        Button("Delete Permanently", role: .destructive) {
+                            let targets = Array(selectedTrashIDs)
+                            guard !targets.isEmpty else { return }
+                            onPermanentDelete(targets)
+                            selectedTrashIDs.removeAll()
+                        }
+                    } message: {
+                        Text("This action cannot be undone. You will not be able to recover the selected notes.")
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
@@ -506,7 +522,7 @@ public struct SettingsSheetView: View {
                             }
                         } label: {
                             Image(systemName: selectedTrashIDs.contains(card.id) ? "checkmark.circle.fill" : "circle")
-                                .foregroundStyle(selectedTrashIDs.contains(card.id) ? palette.accentBlue : .secondary)
+                                .foregroundStyle(selectedTrashIDs.contains(card.id) ? palette.accentBlue : Color.secondary)
                         }
                         .buttonStyle(.plain)
 

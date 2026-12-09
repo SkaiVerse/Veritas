@@ -129,8 +129,12 @@ public struct NoteEditorView: View {
     @State private var showLassoStylePopover = false
     @State private var lassoStrokeWidthSlider: Double = 3.1875
     @State private var lassoCustomColor: Color = .blue
+    @State private var hasPushedLassoStyleUndo = false
+    @State private var lassoCommittedShapeOverrides: [UUID: ShapeObject] = [:]
+    @State private var focusedSplitPaneIsSecondary = false
     @State private var showShapeActionFillPopover = false
     @State private var showShapeActionStrokePopover = false
+    @State private var hasPushedShapeStrokeUndo = false
     @State private var actionCustomFillColor: Color = .blue
     @State private var actionShapeFillOpacity: Double = 1.0
     @State private var hasPushedShapeFillUndo = false
@@ -266,17 +270,43 @@ public struct NoteEditorView: View {
         HStack(spacing: 2) {
             primaryEditorCanvas
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 2)
+                        .stroke(secondaryDocument != nil && !focusedSplitPaneIsSecondary ? palette.accentBlue.opacity(0.45) : Color.clear, lineWidth: 2)
+                        .allowsHitTesting(false)
+                )
             if let secondaryBinding = secondaryDocumentBinding {
                 Divider().overlay(palette.accentBlue)
-                let primaryPenTool: ActiveEditorTool = styleState.penStyle == .calligraphy ? .calligraphy : (styleState.penStyle == .pen ? .pen : .fountain)
                 SecondarySplitPaneView(
                     document: secondaryBinding,
                     palette: palette,
                     contentMatchesTheme: settings.contentMatchesTheme,
                     assetDirectory: store.assetDirectory(for: secondaryBinding.wrappedValue.id),
-                    primaryPenTool: primaryPenTool,
-                    primaryPenWidth: styleState.penWidth,
+                    activeTool: activeTool,
+                    eraserMode: eraserMode,
+                    eraserRadius: eraserRadius,
+                    activeColor: activeStrokeColor,
+                    activeBaseWidth: activeStrokeWidth,
+                    activeDashPattern: styleState.dashPattern,
+                    activeNibAngle: styleState.calligraphyAngleDegrees * .pi / 180.0,
+                    activeUsePressure: activeUsePressureForTool,
+                    activeShapeKind: styleState.activeShapeKind,
+                    activeShapeHasStroke: styleState.shapeHasStroke,
+                    activeShapeFillColor: styleState.shapeFillColor,
+                    activeTapeColor: styleState.tapeColor,
+                    activeTapeThickness: styleState.tapeThickness,
+                    activePointerColor: styleState.pointerColor,
+                    activePointerHasTail: styleState.pointerHasTail,
+                    lassoBoxMode: styleState.lassoBoxMode,
                     calibrationPreset: calibrationPreset,
+                    settings: settings,
+                    isFocusedPane: focusedSplitPaneIsSecondary,
+                    onFocusPane: {
+                        focusedSplitPaneIsSecondary = true
+                    },
+                    onSaveDebounced: { updated in
+                        store.scheduleSaveDocument(updated, debounce: 0.35)
+                    },
                     onSwapWithPrimary: {
                         guard let currentSec = secondaryDocument else { return }
                         let currentPri = document
@@ -284,13 +314,24 @@ public struct NoteEditorView: View {
                         try? store.saveDocument(currentSec)
                         document = currentSec
                         secondaryDocument = currentPri
+                        focusedSplitPaneIsSecondary = false
                         spatialIndex.rebuild(from: document.strokes)
                         ocrIndexer.indexEntireDocument(document)
                         showToast("Swapped split panes")
                     },
                     onClose: {
-                        try? store.saveDocument(secondaryBinding.wrappedValue)
+                        if let sec = secondaryDocument {
+                            try? store.saveDocument(sec)
+                        }
+                        focusedSplitPaneIsSecondary = false
                         secondaryDocument = nil
+                    },
+                    onTapSyncedAudio: { offsetSeconds in
+                        if audioManager.isRecording {
+                            showToast("Recording active — stop recording to play synced audio")
+                        } else {
+                            showToast("Audio at \(Int(offsetSeconds))s")
+                        }
                     },
                     onToast: { msg in
                         showToast(msg)
@@ -309,13 +350,12 @@ public struct NoteEditorView: View {
             .onChange(of: settings.keepScreenAwake) { _, awake in
                 UIApplication.shared.isIdleTimerDisabled = awake
             }
-            .onChange(of: settings.theme) { _, _ in
+            .onChange(of: document.paperColor) { _, _ in
                 syncDefaultColorsToThemeIfNeeded()
+                document.modifiedAt = Date()
+                onSaveDocument(document)
             }
             .onChange(of: settings.contentMatchesTheme) { _, _ in
-                syncDefaultColorsToThemeIfNeeded()
-            }
-            .onChange(of: systemColorScheme) { _, _ in
                 syncDefaultColorsToThemeIfNeeded()
             }
             .onChange(of: document.id) { _, _ in
@@ -390,6 +430,10 @@ public struct NoteEditorView: View {
         content
             .sheet(isPresented: $showPaperTemplateSheet) {
                 PaperTemplateConfigSheet(document: $document, palette: palette)
+                    .onDisappear {
+                        document.modifiedAt = Date()
+                        onSaveDocument(document)
+                    }
             }
             .sheet(isPresented: $showAudioSheet) {
                 AudioRecordingsSheet(
@@ -544,7 +588,7 @@ public struct NoteEditorView: View {
             get: { secondaryDocument ?? document },
             set: { updated in
                 secondaryDocument = updated
-                try? store.saveDocument(updated)
+                store.scheduleSaveDocument(updated, debounce: 0.35)
             }
         )
     }
@@ -568,7 +612,7 @@ public struct NoteEditorView: View {
                     assetDirectory: assetDirectory
                 )
 
-                // 3. Pattern dots/lines/grid + Embedded Images + Geometric Shapes (+ center labels) + Tileable Tape Strips + Search Highlights
+                // 3a. Pattern dots/lines/grid + Search Highlights
                 PaperCanvasUnderlayView(
                     document: document,
                     palette: palette,
@@ -582,8 +626,15 @@ public struct NoteEditorView: View {
                     lassoShiftedShapeIDs: Set(lassoSelectedShapeIDs),
                     lassoShiftedStickerIDs: Set(lassoSelectedStickerIDs),
                     lassoShiftedTapeIDs: Set(lassoSelectedTapeIDs),
-                    lassoDragTranslation: lassoDragTranslationCanvas
+                    lassoDragTranslation: lassoDragTranslationCanvas,
+                    committedShapeOverrides: lassoCommittedShapeOverrides,
+                    filterElementsAboveInk: false,
+                    includePattern: true,
+                    includeElements: false
                 )
+
+                // 3b. Elements ordered BELOW Ink (custom zOrder < inkZOrder + batched zOrder == inkZOrder shapes/images/stickers)
+                belowInkElementsLayer
 
                 // 4. 240Hz Raw UIKit Touch + Metal Vector Ink Layer (Pencil-safe direct gestures & straight-edge snap)
                 inkCanvasLayerView(containerWidth: geo.size.width)
@@ -594,8 +645,17 @@ public struct NoteEditorView: View {
                     floatingPastePillView(pastePt: pastePt, containerSize: geo.size)
                 }
 
-                // 5. Interactive Overlays (Shapes drag/resize/center-text + Lasso move box + Tape tap-to-reveal + Native UITextView Type Tool)
+                // 5. Above-Ink Elements (Shapes/Images/Stickers with zOrder > inkZOrder, TextBoxes/Media >= inkZOrder) + Selection Handles
                 interactiveOverlaysLayer
+
+                // 5b. Masking Tape ALWAYS stays at the very front above Text, Shapes, Images, Stickers, Ink, and Media
+                TapeCanvasOverlayView(
+                    document: document,
+                    viewport: viewport,
+                    lassoShiftedTapeIDs: Set(lassoSelectedTapeIDs),
+                    lassoDragTranslation: lassoDragTranslationCanvas
+                )
+                .allowsHitTesting(false)
 
                 // 6. Full-Viewport Compass Ruler Overlay (`Tools.mp4` 0:29–1:05)
                 if showRulerAlongsideTools {
@@ -629,6 +689,7 @@ public struct NoteEditorView: View {
                         eraserMode: $eraserMode,
                         eraserRadius: $eraserRadius,
                         palette: palette,
+                        isDarkPaper: document.paperColor.isDarkPaper,
                         contentMatchesTheme: settings.contentMatchesTheme,
                         anchorPoint: squeezeArchAnchorPoint,
                         containerSize: geo.size,
@@ -705,6 +766,17 @@ public struct NoteEditorView: View {
 
     // MARK: - Split Canvas Subviews for Fast Swift Type-Checking
 
+    private var activeUsePressureForTool: Bool? {
+        switch activeTool {
+        case .pen, .fountain, .calligraphy:
+            return styleState.penPressureSensitive
+        case .pencil:
+            return styleState.pencilPressureSensitive
+        default:
+            return nil
+        }
+    }
+
     private func inkCanvasLayerView(containerWidth: CGFloat) -> some View {
         InkCanvasViewRepresentable(
             document: $document,
@@ -716,6 +788,7 @@ public struct NoteEditorView: View {
             activeBaseWidth: activeStrokeWidth,
             activeDashPattern: styleState.dashPattern,
             activeNibAngle: styleState.calligraphyAngleDegrees * .pi / 180.0,
+            activeUsePressure: activeUsePressureForTool,
             activeShapeKind: styleState.activeShapeKind,
             activeShapeHasStroke: styleState.shapeHasStroke,
             activeShapeFillColor: styleState.shapeFillColor,
@@ -779,6 +852,7 @@ public struct NoteEditorView: View {
                 )
             },
             onStartDrawingInteraction: {
+                focusedSplitPaneIsSecondary = false
                 pendingPasteCanvasPoint = nil
                 selectedShapeID = nil
                 editingShapeLabelID = nil
@@ -804,7 +878,8 @@ public struct NoteEditorView: View {
                     pageIndex: pIdx,
                     polygonSides: kind == .hexagon ? 6 : nil,
                     lineStart: lineStart,
-                    lineEnd: lineEnd
+                    lineEnd: lineEnd,
+                    toolKind: .pen
                 )
                 document.shapes.append(shape)
                 appendPageIfTouchedLastPage(pageIndex: pIdx)
@@ -972,17 +1047,186 @@ public struct NoteEditorView: View {
 
     // MARK: - Interactive Overlays: Shapes (No-Vibration), Lasso Move, Word-Style Type Tool
 
-    private var interactiveOverlaysLayer: some View {
+    private var belowInkElementsLayer: some View {
+        let inkZ = document.inkZOrder
         let lassoShiftedShapes = Set(lassoSelectedShapeIDs)
         let lassoShiftedBoxes = Set(lassoSelectedTextBoxIDs)
+        let shiftedStickers = Set(lassoSelectedStickerIDs)
+        let shiftedTapes = Set(lassoSelectedTapeIDs)
+        return ZStack(alignment: .topLeading) {
+            ForEach(document.shapes.filter { $0.zOrder < inkZ }, id: \.id) { sh in
+                PaperCanvasUnderlayView(
+                    document: document,
+                    palette: palette,
+                    viewport: viewport,
+                    contentMatchesTheme: settings.contentMatchesTheme,
+                    highlightedHitRect: nil,
+                    assetDirectory: assetDirectory,
+                    stickersDirectory: store.stickersDirectory,
+                    liveShapeOverride: liveShapeTransform,
+                    liveArrowOverride: liveArrowTransform,
+                    lassoShiftedShapeIDs: lassoShiftedShapes,
+                    lassoShiftedStickerIDs: shiftedStickers,
+                    lassoShiftedTapeIDs: shiftedTapes,
+                    lassoDragTranslation: lassoDragTranslationCanvas,
+                    committedShapeOverrides: lassoCommittedShapeOverrides,
+                    filterElementsAboveInk: nil,
+                    includePattern: false,
+                    includeElements: true,
+                    onlyItemID: sh.id
+                )
+                .zIndex(sh.zOrder)
+            }
+
+            ForEach(document.images.filter { $0.zOrder < inkZ }, id: \.id) { img in
+                PaperCanvasUnderlayView(
+                    document: document,
+                    palette: palette,
+                    viewport: viewport,
+                    contentMatchesTheme: settings.contentMatchesTheme,
+                    highlightedHitRect: nil,
+                    assetDirectory: assetDirectory,
+                    stickersDirectory: store.stickersDirectory,
+                    lassoShiftedShapeIDs: lassoShiftedShapes,
+                    lassoShiftedStickerIDs: shiftedStickers,
+                    lassoShiftedTapeIDs: shiftedTapes,
+                    lassoDragTranslation: lassoDragTranslationCanvas,
+                    filterElementsAboveInk: nil,
+                    includePattern: false,
+                    includeElements: true,
+                    onlyItemID: img.id
+                )
+                .zIndex(img.zOrder)
+            }
+
+            ForEach(document.stickers.filter { $0.zOrder < inkZ }, id: \.id) { st in
+                PaperCanvasUnderlayView(
+                    document: document,
+                    palette: palette,
+                    viewport: viewport,
+                    contentMatchesTheme: settings.contentMatchesTheme,
+                    highlightedHitRect: nil,
+                    assetDirectory: assetDirectory,
+                    stickersDirectory: store.stickersDirectory,
+                    lassoShiftedShapeIDs: lassoShiftedShapes,
+                    lassoShiftedStickerIDs: shiftedStickers,
+                    lassoShiftedTapeIDs: shiftedTapes,
+                    lassoDragTranslation: lassoDragTranslationCanvas,
+                    filterElementsAboveInk: nil,
+                    includePattern: false,
+                    includeElements: true,
+                    onlyItemID: st.id
+                )
+                .zIndex(st.zOrder)
+            }
+
+            PaperCanvasUnderlayView(
+                document: document,
+                palette: palette,
+                viewport: viewport,
+                contentMatchesTheme: settings.contentMatchesTheme,
+                highlightedHitRect: nil,
+                assetDirectory: assetDirectory,
+                stickersDirectory: store.stickersDirectory,
+                liveShapeOverride: liveShapeTransform,
+                liveArrowOverride: liveArrowTransform,
+                lassoShiftedShapeIDs: lassoShiftedShapes,
+                lassoShiftedStickerIDs: shiftedStickers,
+                lassoShiftedTapeIDs: shiftedTapes,
+                lassoDragTranslation: lassoDragTranslationCanvas,
+                committedShapeOverrides: lassoCommittedShapeOverrides,
+                filterElementsAboveInk: false,
+                includePattern: false,
+                includeElements: true,
+                filterExactZOrder: inkZ
+            )
+            .zIndex(inkZ)
+
+            textBoxOverlaysLayer(lassoShiftedBoxes: lassoShiftedBoxes, zFilterBelowInk: true)
+            mediaEmbedOverlaysLayer(zFilterBelowInk: true)
+        }
+    }
+
+    private var interactiveOverlaysLayer: some View {
+        let inkZ = document.inkZOrder
+        let lassoShiftedShapes = Set(lassoSelectedShapeIDs)
+        let lassoShiftedBoxes = Set(lassoSelectedTextBoxIDs)
+        let shiftedStickers = Set(lassoSelectedStickerIDs)
+        let shiftedTapes = Set(lassoSelectedTapeIDs)
 
         return ZStack(alignment: .topLeading) {
-            mediaEmbedOverlaysLayer
-            stickerOverlaysLayer
-            shapeOverlaysLayer(lassoShiftedShapes: lassoShiftedShapes)
-            textBoxOverlaysLayer(lassoShiftedBoxes: lassoShiftedBoxes)
-            lassoSelectionOverlay
-            embeddedImageOverlaysLayer
+            ForEach(document.shapes.filter { $0.zOrder > inkZ }, id: \.id) { sh in
+                PaperCanvasUnderlayView(
+                    document: document,
+                    palette: palette,
+                    viewport: viewport,
+                    contentMatchesTheme: settings.contentMatchesTheme,
+                    highlightedHitRect: nil,
+                    assetDirectory: assetDirectory,
+                    stickersDirectory: store.stickersDirectory,
+                    liveShapeOverride: liveShapeTransform,
+                    liveArrowOverride: liveArrowTransform,
+                    lassoShiftedShapeIDs: lassoShiftedShapes,
+                    lassoShiftedStickerIDs: shiftedStickers,
+                    lassoShiftedTapeIDs: shiftedTapes,
+                    lassoDragTranslation: lassoDragTranslationCanvas,
+                    committedShapeOverrides: lassoCommittedShapeOverrides,
+                    filterElementsAboveInk: true,
+                    includePattern: false,
+                    includeElements: true,
+                    onlyItemID: sh.id
+                )
+                .zIndex(sh.zOrder)
+            }
+
+            ForEach(document.images.filter { $0.zOrder > inkZ }, id: \.id) { img in
+                PaperCanvasUnderlayView(
+                    document: document,
+                    palette: palette,
+                    viewport: viewport,
+                    contentMatchesTheme: settings.contentMatchesTheme,
+                    highlightedHitRect: nil,
+                    assetDirectory: assetDirectory,
+                    stickersDirectory: store.stickersDirectory,
+                    lassoShiftedShapeIDs: lassoShiftedShapes,
+                    lassoShiftedStickerIDs: shiftedStickers,
+                    lassoShiftedTapeIDs: shiftedTapes,
+                    lassoDragTranslation: lassoDragTranslationCanvas,
+                    filterElementsAboveInk: true,
+                    includePattern: false,
+                    includeElements: true,
+                    onlyItemID: img.id
+                )
+                .zIndex(img.zOrder)
+            }
+
+            ForEach(document.stickers.filter { $0.zOrder > inkZ }, id: \.id) { st in
+                PaperCanvasUnderlayView(
+                    document: document,
+                    palette: palette,
+                    viewport: viewport,
+                    contentMatchesTheme: settings.contentMatchesTheme,
+                    highlightedHitRect: nil,
+                    assetDirectory: assetDirectory,
+                    stickersDirectory: store.stickersDirectory,
+                    lassoShiftedShapeIDs: lassoShiftedShapes,
+                    lassoShiftedStickerIDs: shiftedStickers,
+                    lassoShiftedTapeIDs: shiftedTapes,
+                    lassoDragTranslation: lassoDragTranslationCanvas,
+                    filterElementsAboveInk: true,
+                    includePattern: false,
+                    includeElements: true,
+                    onlyItemID: st.id
+                )
+                .zIndex(st.zOrder)
+            }
+
+            mediaEmbedOverlaysLayer(zFilterBelowInk: false)
+            textBoxOverlaysLayer(lassoShiftedBoxes: lassoShiftedBoxes, zFilterBelowInk: false)
+            stickerOverlaysLayer.zIndex(100_000)
+            shapeOverlaysLayer(lassoShiftedShapes: lassoShiftedShapes).zIndex(100_001)
+            lassoSelectionOverlay.zIndex(100_002)
+            embeddedImageOverlaysLayer.zIndex(100_003)
         }
     }
 
@@ -1081,8 +1325,9 @@ public struct NoteEditorView: View {
     }
 
     @ViewBuilder
-    private var mediaEmbedOverlaysLayer: some View {
-        ForEach(document.mediaEmbeds, id: \.id) { embed in
+    private func mediaEmbedOverlaysLayer(zFilterBelowInk: Bool) -> some View {
+        let inkZ = document.inkZOrder
+        ForEach(document.mediaEmbeds.filter { zFilterBelowInk ? ($0.zOrder < inkZ) : ($0.zOrder >= inkZ) }, id: \.id) { embed in
             let isLassoMoving = Set(lassoSelectedMediaIDs).contains(embed.id)
             let dxCanvas = isLassoMoving ? lassoDragTranslationCanvas.x : 0
             let dyCanvas = isLassoMoving ? lassoDragTranslationCanvas.y : 0
@@ -1193,6 +1438,7 @@ public struct NoteEditorView: View {
             }
             .allowsHitTesting(isSel)
             .position(x: tl.x + w * 0.5, y: tl.y + h * 0.5)
+            .zIndex(embed.zOrder)
         }
     }
 
@@ -1318,7 +1564,7 @@ public struct NoteEditorView: View {
                                     let lum = 0.2126 * fill.r + 0.7152 * fill.g + 0.0722 * fill.b
                                     return lum > 0.52 ? .black : .white
                                 }
-                                return (palette.isDark && settings.contentMatchesTheme) ? .white : .black
+                                return (isPageBackgroundDark(atPageIndex: shape.pageIndex) && settings.contentMatchesTheme) ? .white : .black
                             }()
                             RichTextBoxHostView(
                                 text: Binding(
@@ -1405,9 +1651,10 @@ public struct NoteEditorView: View {
     }
 
     @ViewBuilder
-    private func textBoxOverlaysLayer(lassoShiftedBoxes: Set<UUID>) -> some View {
+    private func textBoxOverlaysLayer(lassoShiftedBoxes: Set<UUID>, zFilterBelowInk: Bool) -> some View {
+        let inkZ = document.inkZOrder
         // B. Word-Style Continuous Type Blocks + UUID-safe bindings (zero index-out-of-range crashes!)
-        ForEach(document.textBoxes, id: \.id) { box in
+        ForEach(document.textBoxes.filter { zFilterBelowInk ? ($0.zOrder < inkZ) : ($0.zOrder >= inkZ) }, id: \.id) { box in
             let isLassoMoving = lassoShiftedBoxes.contains(box.id) && !box.isLocked
             let dxCanvas = isLassoMoving ? lassoDragTranslationCanvas.x : 0
             let dyCanvas = isLassoMoving ? lassoDragTranslationCanvas.y : 0
@@ -1421,7 +1668,7 @@ public struct NoteEditorView: View {
             ZStack(alignment: .topLeading) {
                 if box.cornerRadius > 0.5 {
                     RoundedRectangle(cornerRadius: CGFloat(box.cornerRadius) * viewport.zoom, style: .continuous)
-                        .fill(palette.isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.035))
+                        .fill(isPageBackgroundDark(atPageIndex: box.pageIndex) ? Color.white.opacity(0.06) : Color.black.opacity(0.035))
                         .overlay(
                             RoundedRectangle(cornerRadius: CGFloat(box.cornerRadius) * viewport.zoom, style: .continuous)
                                 .stroke(palette.cardBorder, lineWidth: 1)
@@ -1559,6 +1806,7 @@ public struct NoteEditorView: View {
             }
             .allowsHitTesting(isEditing || isSelectedBox)
             .position(x: tl.x + w * 0.5, y: tl.y + h * 0.5)
+            .zIndex(box.zOrder)
         }
     }
 
@@ -2037,6 +2285,10 @@ public struct NoteEditorView: View {
                 HStack(alignment: .top, spacing: 12) {
                     HStack(spacing: 6) {
                         Button {
+                            if audioManager.isRecording, let track = audioManager.stopRecording() {
+                                document.audioTracks.append(track)
+                                document.modifiedAt = Date()
+                            }
                             didExplicitlyDismiss = true
                             onSaveDocument(document)
                             onDismissWithDocument(document)
@@ -2060,25 +2312,6 @@ public struct NoteEditorView: View {
                                 .background(palette.pillBackground, in: Circle())
                                 .overlay(Circle().stroke(palette.pillBorder, lineWidth: 1))
                         }
-
-                        Button {
-                            if secondaryDocument != nil {
-                                if let sec = secondaryDocument {
-                                    try? store.saveDocument(sec)
-                                }
-                                secondaryDocument = nil
-                            } else {
-                                withAnimation(.spring(response: 0.28)) { showNoteSwitcher = true }
-                            }
-                        } label: {
-                            Image(systemName: "rectangle.split.2x1")
-                                .font(.system(size: 14, weight: .medium))
-                                .foregroundStyle(secondaryDocument != nil ? .white : palette.pillIcon)
-                                .frame(width: 38, height: 38)
-                                .background(secondaryDocument != nil ? palette.accentBlue : palette.pillBackground, in: Circle())
-                                .overlay(Circle().stroke(palette.pillBorder, lineWidth: 1))
-                        }
-                        .help(secondaryDocument != nil ? "Close Split View" : "Open Side-by-Side Split View")
                     }
 
                     Spacer(minLength: 4)
@@ -2142,23 +2375,21 @@ public struct NoteEditorView: View {
                             }
                             Divider()
                             Menu("View Mode") {
-                                Button {
-                                    document.layoutMode = .seamless
-                                    onSaveDocument(document)
-                                } label: {
-                                    Label("Seamless Vertical Scroll", systemImage: document.layoutMode == .seamless ? "checkmark" : "arrow.up.and.down")
-                                }
-                                Button {
-                                    document.layoutMode = .singlePage
-                                    onSaveDocument(document)
-                                } label: {
-                                    Label("Single Page Swipe", systemImage: document.layoutMode == .singlePage ? "checkmark" : "arrow.left.and.right")
-                                }
-                                Button {
-                                    document.layoutMode = .whiteboard
-                                    onSaveDocument(document)
-                                } label: {
-                                    Label("Infinite Whiteboard", systemImage: document.layoutMode == .whiteboard ? "checkmark" : "scribble.variable")
+                                if document.layoutMode == .whiteboard {
+                                    Label("Infinite Whiteboard (Locked)", systemImage: "lock.fill")
+                                } else {
+                                    Button {
+                                        document.layoutMode = .seamless
+                                        onSaveDocument(document)
+                                    } label: {
+                                        Label("Seamless Vertical Scroll", systemImage: document.layoutMode == .seamless ? "checkmark" : "arrow.up.and.down")
+                                    }
+                                    Button {
+                                        document.layoutMode = .singlePage
+                                        onSaveDocument(document)
+                                    } label: {
+                                        Label("Single Page Swipe", systemImage: document.layoutMode == .singlePage ? "checkmark" : "arrow.left.and.right")
+                                    }
                                 }
                             }
                             Button {
@@ -2405,6 +2636,7 @@ public struct NoteEditorView: View {
             calibrationPreset: $calibrationPreset,
             dockEdge: $settings.toolbarDock,
             palette: palette,
+            isDarkPaper: document.paperColor.isDarkPaper,
             contentMatchesTheme: settings.contentMatchesTheme,
             containerSize: containerSize,
             isRecordingAudio: audioManager.isRecording,
@@ -2452,6 +2684,7 @@ public struct NoteEditorView: View {
 
     private var shouldShowNewNoteQuickBar: Bool {
         !hideNewNoteQuickBar &&
+        document.layoutMode != .whiteboard &&
         document.strokes.isEmpty &&
         document.shapes.isEmpty &&
         document.textBoxes.isEmpty &&
@@ -2596,7 +2829,7 @@ public struct NoteEditorView: View {
             } label: {
                 let sw = shape?.strokeWidth ?? 0
                 let sc = shape?.strokeColor ?? .black
-                let dispCol = (palette.isDark && settings.contentMatchesTheme) ? sc.invertedForDarkPaper() : sc
+                let dispCol = (isPageBackgroundDark(atPageIndex: shape?.pageIndex ?? currentPageIndex) && settings.contentMatchesTheme) ? sc.invertedForDarkPaper() : sc
                 Circle()
                     .stroke(sw > 0 ? Color(rgba: dispCol) : Color.red, lineWidth: 2.4)
                     .frame(width: 20, height: 20)
@@ -2675,7 +2908,7 @@ public struct NoteEditorView: View {
                 }
                 layerOrderingMenuContent { action in
                     pushUndoSnapshot()
-                    reorderItems(&document.shapes, selectedIDs: [shapeID], action: action)
+                    applyUnifiedLayerOrder(selectedShapeIDs: [shapeID], action: action)
                     document.modifiedAt = Date()
                     onSaveDocument(document)
                 }
@@ -2854,13 +3087,22 @@ public struct NoteEditorView: View {
                         },
                         set: { newW in
                             if let i = document.shapes.firstIndex(where: { $0.id == shapeID }) {
+                                if !hasPushedShapeStrokeUndo {
+                                    pushUndoSnapshot()
+                                    hasPushedShapeStrokeUndo = true
+                                }
                                 document.shapes[i].strokeWidth = newW
-                                document.modifiedAt = Date()
-                                onSaveDocument(document)
                             }
                         }
                     ),
-                    in: 1.0...20.0
+                    in: 1.0...20.0,
+                    onEditingChanged: { editing in
+                        if !editing {
+                            hasPushedShapeStrokeUndo = false
+                            document.modifiedAt = Date()
+                            onSaveDocument(document)
+                        }
+                    }
                 )
                 Text("\(Int((idx.map { document.shapes[$0].strokeWidth } ?? 3.1875).rounded()))")
                     .font(.caption.monospacedDigit())
@@ -3104,7 +3346,7 @@ public struct NoteEditorView: View {
                 }
                 layerOrderingMenuContent { action in
                     pushUndoSnapshot()
-                    reorderItems(&document.textBoxes, selectedIDs: [boxID], action: action)
+                    applyUnifiedLayerOrder(selectedTextBoxIDs: [boxID], action: action)
                     document.modifiedAt = Date()
                     onSaveDocument(document)
                 }
@@ -3163,7 +3405,8 @@ public struct NoteEditorView: View {
         let currentAlign = current?.textAlignmentRaw ?? 0
         let currentRTL = current?.isRTL ?? false
         let currentColor = current?.color ?? canonicalDefaultInkForCurrentTheme()
-        let displayCol = (palette.isDark && settings.contentMatchesTheme) ? currentColor.invertedForDarkPaper() : currentColor
+        let pageForBox = current?.pageIndex ?? currentPageIndex
+        let displayCol = (isPageBackgroundDark(atPageIndex: pageForBox) && settings.contentMatchesTheme) ? currentColor.invertedForDarkPaper() : currentColor
 
         return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 12) {
@@ -3413,6 +3656,14 @@ public struct NoteEditorView: View {
             }
 
             Menu {
+                if document.layoutMode == .whiteboard {
+                    Button {
+                        jumpToWhiteboardOrigin()
+                    } label: {
+                        Label("Origin (Start)", systemImage: "scope")
+                    }
+                    Divider()
+                }
                 ForEach([0.10, 0.25, 0.50, 0.75, 1.0, 2.0, 3.0, 4.0, 5.0], id: \.self) { z in
                     Button("\(Int(z * 100))%") { applyZoomPreset(z) }
                 }
@@ -3646,13 +3897,15 @@ public struct NoteEditorView: View {
                 Menu("Arrange Layer") {
                     layerOrderingMenuContent { action in
                         pushUndoSnapshot()
-                        reorderItems(&document.strokes, selectedIDs: Set(lassoSelectedStrokeIDs), action: action)
-                        reorderItems(&document.shapes, selectedIDs: Set(lassoSelectedShapeIDs), action: action)
-                        reorderItems(&document.textBoxes, selectedIDs: Set(lassoSelectedTextBoxIDs), action: action)
-                        reorderItems(&document.images, selectedIDs: Set(lassoSelectedImageIDs), action: action)
-                        reorderItems(&document.stickers, selectedIDs: Set(lassoSelectedStickerIDs), action: action)
-                        reorderItems(&document.mediaEmbeds, selectedIDs: Set(lassoSelectedMediaIDs), action: action)
-                        reorderItems(&document.tapes, selectedIDs: Set(lassoSelectedTapeIDs), action: action)
+                        applyUnifiedLayerOrder(
+                            selectedStrokeIDs: Set(lassoSelectedStrokeIDs),
+                            selectedShapeIDs: Set(lassoSelectedShapeIDs),
+                            selectedTextBoxIDs: Set(lassoSelectedTextBoxIDs),
+                            selectedImageIDs: Set(lassoSelectedImageIDs),
+                            selectedStickerIDs: Set(lassoSelectedStickerIDs),
+                            selectedMediaIDs: Set(lassoSelectedMediaIDs),
+                            action: action
+                        )
                         document.modifiedAt = Date()
                         onSaveDocument(document)
                     }
@@ -3708,11 +3961,24 @@ public struct NoteEditorView: View {
                     value: $lassoStrokeWidthSlider,
                     in: 1.0...22.0,
                     onEditingChanged: { editing in
-                        if !editing {
-                            resizeLassoSelectionWidth(lassoStrokeWidthSlider)
+                        if editing {
+                            if !hasPushedLassoStyleUndo {
+                                pushUndoSnapshot()
+                                hasPushedLassoStyleUndo = true
+                            }
+                        } else {
+                            hasPushedLassoStyleUndo = false
+                            resizeLassoSelectionWidth(lassoStrokeWidthSlider, commitSave: true)
                         }
                     }
                 )
+                .onChange(of: lassoStrokeWidthSlider) { _, newWidth in
+                    if !hasPushedLassoStyleUndo {
+                        pushUndoSnapshot()
+                        hasPushedLassoStyleUndo = true
+                    }
+                    resizeLassoSelectionWidth(newWidth, commitSave: false)
+                }
                 Text("\(Int(lassoStrokeWidthSlider.rounded()))")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
@@ -3723,7 +3989,6 @@ public struct NoteEditorView: View {
                     let col = ColorRGBA(hex: hex)
                     Button {
                         recolorLassoSelection(col)
-                        showLassoStylePopover = false
                     } label: {
                         Circle()
                             .fill(Color(rgba: col))
@@ -3868,11 +4133,27 @@ public struct NoteEditorView: View {
     private func jumpToSearchHit(_ hit: HandwritingSearchHit) {
         highlightedHitRect = (hit.pageIndex, hit.normalizedRect)
         if document.layoutMode == .whiteboard {
+            if document.pages.indices.contains(hit.pageIndex),
+               document.pages[hit.pageIndex].pdfAssetFilename != nil,
+               let ox = document.pages[hit.pageIndex].originX,
+               let oy = document.pages[hit.pageIndex].originY {
+                let p = document.pages[hit.pageIndex]
+                let rect = RectD(
+                    x: ox + hit.normalizedRect.x * p.width,
+                    y: oy + hit.normalizedRect.y * p.height,
+                    width: max(24.0, hit.normalizedRect.width * p.width),
+                    height: max(16.0, hit.normalizedRect.height * p.height)
+                )
+                jumpToCanvasRect(rect)
+                return
+            }
+            let wbW = max(1.0, document.pages.first?.width ?? 4096.0)
+            let wbH = max(1.0, document.pages.first?.height ?? 4096.0)
             let rect = RectD(
-                x: hit.normalizedRect.x * 2400.0,
-                y: hit.normalizedRect.y * 2400.0,
-                width: max(20.0, hit.normalizedRect.width * 2400.0),
-                height: max(14.0, hit.normalizedRect.height * 2400.0)
+                x: hit.normalizedRect.x * wbW,
+                y: hit.normalizedRect.y * wbH,
+                width: max(20.0, hit.normalizedRect.width * wbW),
+                height: max(14.0, hit.normalizedRect.height * wbH)
             )
             jumpToCanvasRect(rect)
             return
@@ -3958,14 +4239,38 @@ public struct NoteEditorView: View {
     }
 
     private func applyZoomPreset(_ z: CGFloat) {
-        viewport.zoom = z
-        if document.layoutMode == .singlePage {
-            jumpToPage(index: currentPageIndex)
-        } else if document.layoutMode == .whiteboard {
-            centerDocumentInViewport(size: containerSize)
-        } else {
-            viewport = clampedViewport(viewport, containerWidth: containerSize.width)
+        let clampedZ = max(0.10, min(10.0, z))
+        let screenAnchor = CGPoint(
+            x: max(120, containerSize.width) * 0.5,
+            y: max(120, containerSize.height) * 0.45
+        )
+        let canvasFocus = viewport.viewToCanvas(screenAnchor)
+        var next = CanvasViewportTransform(
+            offset: CGPoint(
+                x: screenAnchor.x - CGFloat(canvasFocus.x) * clampedZ,
+                y: screenAnchor.y - CGFloat(canvasFocus.y) * clampedZ
+            ),
+            zoom: clampedZ
+        )
+        if document.layoutMode != .whiteboard {
+            next = clampedViewport(next, containerWidth: containerSize.width)
         }
+        userHasManuallyNavigated = true
+        viewport = next
+    }
+
+    private func jumpToWhiteboardOrigin() {
+        userHasManuallyNavigated = true
+        withAnimation(.easeOut(duration: 0.25)) {
+            if let first = document.strokes.first {
+                let targetX = CGFloat(first.bounds.minX) * viewport.zoom
+                let targetY = CGFloat(first.bounds.minY) * viewport.zoom
+                viewport.offset = CGPoint(x: 60 - targetX, y: 84 - targetY)
+            } else {
+                viewport.offset = CGPoint(x: 0, y: 0)
+            }
+        }
+        showToast("Returned to Origin")
     }
 
     private func clampedViewport(_ vp: CanvasViewportTransform, containerWidth: CGFloat) -> CanvasViewportTransform {
@@ -4739,6 +5044,7 @@ public struct NoteEditorView: View {
                 updatedDoc.strokes[i].recomputeBounds()
             }
 
+            var committedOverrides: [UUID: ShapeObject] = [:]
             let shSet = Set(lassoSelectedShapeIDs)
             for i in updatedDoc.shapes.indices where shSet.contains(updatedDoc.shapes[i].id) && !updatedDoc.shapes[i].isLocked {
                 updatedDoc.shapes[i].rect.x += d.x
@@ -4753,6 +5059,7 @@ public struct NoteEditorView: View {
                 for eIdx in updatedDoc.shapes[i].erasedPaths.indices {
                     updatedDoc.shapes[i].erasedPaths[eIdx].points = updatedDoc.shapes[i].erasedPaths[eIdx].points.map { $0 + d }
                 }
+                committedOverrides[updatedDoc.shapes[i].id] = updatedDoc.shapes[i]
             }
 
             let tbSet = Set(lassoSelectedTextBoxIDs)
@@ -4786,6 +5093,7 @@ public struct NoteEditorView: View {
                 updatedDoc.tapes[i].points = updatedDoc.tapes[i].points.map { $0 + d }
             }
 
+            lassoCommittedShapeOverrides = committedOverrides
             updatedDoc.modifiedAt = Date()
             document = updatedDoc
             lassoSelectionRect.x += d.x
@@ -4794,6 +5102,9 @@ public struct NoteEditorView: View {
                 lassoSelectionPolygon = lassoSelectionPolygon.map { $0 + d }
             }
             lassoDragTranslationCanvas = .zero
+        }
+        DispatchQueue.main.async {
+            lassoCommittedShapeOverrides.removeAll()
         }
         spatialIndex.rebuild(from: document.strokes)
         onSaveDocument(document)
@@ -5096,13 +5407,13 @@ public struct NoteEditorView: View {
         onSaveDocument(document)
     }
 
-    private func resizeLassoSelectionWidth(_ newWidth: Double) {
-        pushUndoSnapshot()
+    private func resizeLassoSelectionWidth(_ newWidth: Double, commitSave: Bool = true) {
+        let clampedW = max(0.75, min(40.0, newWidth))
         let sSet = Set(lassoSelectedStrokeIDs)
         for i in document.strokes.indices where sSet.contains(document.strokes[i].id) {
             let oldBase = max(document.strokes[i].baseWidth, 0.5)
-            let ratio = newWidth / oldBase
-            document.strokes[i].baseWidth = newWidth
+            let ratio = clampedW / oldBase
+            document.strokes[i].baseWidth = clampedW
             for j in document.strokes[i].segments.indices {
                 document.strokes[i].segments[j].width0 *= ratio
                 document.strokes[i].segments[j].width1 *= ratio
@@ -5111,11 +5422,13 @@ public struct NoteEditorView: View {
         }
         let shSet = Set(lassoSelectedShapeIDs)
         for i in document.shapes.indices where shSet.contains(document.shapes[i].id) {
-            document.shapes[i].strokeWidth = newWidth
+            document.shapes[i].strokeWidth = clampedW
         }
-        spatialIndex.rebuild(from: document.strokes)
         document.modifiedAt = Date()
-        onSaveDocument(document)
+        if commitSave {
+            spatialIndex.rebuild(from: document.strokes)
+            onSaveDocument(document)
+        }
     }
 
     private func duplicateLassoSelection() {
@@ -5267,25 +5580,19 @@ public struct NoteEditorView: View {
             let shape: ShapeObject?
             switch recognized {
             case .line(let start, let end):
-                let seg = CubicInkSegment(
-                    p0: start,
-                    cp1: Vec2((start.x * 2 + end.x) / 3, (start.y * 2 + end.y) / 3),
-                    cp2: Vec2((start.x + end.x * 2) / 3, (start.y + end.y * 2) / 3),
-                    p1: end,
-                    width0: rawStroke.baseWidth,
-                    width1: rawStroke.baseWidth
-                )
-                let lineStroke = InkStroke(
-                    tool: rawStroke.tool,
+                let rect = arrowBoundingRect(start: start, end: end, control: nil)
+                shape = ShapeObject(
+                    kind: .connector,
+                    rect: rect,
+                    strokeColor: rawStroke.color,
+                    fillColor: nil,
+                    strokeWidth: rawStroke.baseWidth,
                     dashPattern: rawStroke.dashPattern,
-                    color: rawStroke.color,
-                    baseWidth: rawStroke.baseWidth,
                     pageIndex: rawStroke.pageIndex,
-                    segments: [seg]
+                    lineStart: start,
+                    lineEnd: end,
+                    toolKind: rawStroke.tool
                 )
-                document.strokes.append(lineStroke)
-                spatialIndex.insert(lineStroke)
-                shape = nil
 
             case .arrow(let start, let end, let controlPoint):
                 let rect = arrowBoundingRect(start: start, end: end, control: controlPoint)
@@ -5299,7 +5606,8 @@ public struct NoteEditorView: View {
                     pageIndex: rawStroke.pageIndex,
                     lineStart: start,
                     lineEnd: end,
-                    controlPoint: controlPoint
+                    controlPoint: controlPoint,
+                    toolKind: rawStroke.tool
                 )
 
             case .circle(let center, let radius):
@@ -5310,7 +5618,8 @@ public struct NoteEditorView: View {
                     fillColor: styleState.shapeFillColor,
                     strokeWidth: rawStroke.baseWidth,
                     dashPattern: rawStroke.dashPattern,
-                    pageIndex: rawStroke.pageIndex
+                    pageIndex: rawStroke.pageIndex,
+                    toolKind: rawStroke.tool
                 )
 
             case .ellipse(let rect, let rotation):
@@ -5322,7 +5631,8 @@ public struct NoteEditorView: View {
                     fillColor: styleState.shapeFillColor,
                     strokeWidth: rawStroke.baseWidth,
                     dashPattern: rawStroke.dashPattern,
-                    pageIndex: rawStroke.pageIndex
+                    pageIndex: rawStroke.pageIndex,
+                    toolKind: rawStroke.tool
                 )
 
             case .rectangle(let rect):
@@ -5333,7 +5643,8 @@ public struct NoteEditorView: View {
                     fillColor: styleState.shapeFillColor,
                     strokeWidth: rawStroke.baseWidth,
                     dashPattern: rawStroke.dashPattern,
-                    pageIndex: rawStroke.pageIndex
+                    pageIndex: rawStroke.pageIndex,
+                    toolKind: rawStroke.tool
                 )
 
             case .triangle(let vertices):
@@ -5349,7 +5660,8 @@ public struct NoteEditorView: View {
                     strokeWidth: rawStroke.baseWidth,
                     dashPattern: rawStroke.dashPattern,
                     pageIndex: rawStroke.pageIndex,
-                    customVertices: normVerts
+                    customVertices: normVerts,
+                    toolKind: rawStroke.tool
                 )
             }
             if let shape {
@@ -5386,6 +5698,15 @@ public struct NoteEditorView: View {
         pushUndoSnapshot()
         hideNewNoteQuickBar = true
         let rect = arrowBoundingRect(start: start, end: end, control: nil)
+        let currentToolKind: InkToolKind = {
+            switch activeTool {
+            case .pencil: return .pencil
+            case .highlighter: return .highlighter
+            case .calligraphy: return .calligraphy
+            case .pen: return .pen
+            default: return .fountain
+            }
+        }()
         let shape = ShapeObject(
             kind: .connector,
             rect: rect,
@@ -5395,7 +5716,8 @@ public struct NoteEditorView: View {
             dashPattern: dashPattern,
             pageIndex: pageIndex,
             lineStart: start,
-            lineEnd: end
+            lineEnd: end,
+            toolKind: currentToolKind
         )
         document.shapes.append(shape)
         selectedTextBoxID = nil
@@ -5534,6 +5856,11 @@ public struct NoteEditorView: View {
     }
 
     private func playFirstAudioTrack(seekTo: Double?) {
+        if audioManager.isRecording, let track = audioManager.stopRecording() {
+            document.audioTracks.append(track)
+            document.modifiedAt = Date()
+            onSaveDocument(document)
+        }
         guard let track = document.audioTracks.first else { return }
         let url = assetDirectory.appendingPathComponent(track.filename)
         audioManager.playOrPause(url: url, seekTo: seekTo)
@@ -5551,7 +5878,7 @@ public struct NoteEditorView: View {
             Menu {
                 layerOrderingMenuContent { action in
                     pushUndoSnapshot()
-                    reorderItems(&document.images, selectedIDs: [imageID], action: action)
+                    applyUnifiedLayerOrder(selectedImageIDs: [imageID], action: action)
                     document.modifiedAt = Date()
                     onSaveDocument(document)
                 }
@@ -5594,22 +5921,44 @@ public struct NoteEditorView: View {
             let dest = assetDirectory.appendingPathComponent(filename)
             try jpegData.write(to: dest, options: .atomic)
 
-            let targetPage = max(0, min(currentPageIndex, max(0, document.pages.count - 1)))
-            var cumulativeY = 0.0
-            for i in 0..<targetPage {
-                cumulativeY += document.pages[i].height + 16.0
-            }
-            let pageW = document.pages.indices.contains(targetPage) ? document.pages[targetPage].width : 612.0
-            let pageH = document.pages.indices.contains(targetPage) ? document.pages[targetPage].height : 792.0
             let aspect = max(0.2, min(4.0, Double(uiImage.size.height / max(uiImage.size.width, 1))))
-            var targetW = min(360.0, pageW * 0.65)
-            var targetH = targetW * aspect
-            if targetH > pageH * 0.72 {
-                targetH = pageH * 0.72
-                targetW = targetH / aspect
+            let visibleCenter = viewport.viewToCanvas(
+                CGPoint(x: max(120, containerSize.width) * 0.5, y: max(120, containerSize.height) * 0.45)
+            )
+            let targetPage: Int
+            let targetW: Double
+            let targetH: Double
+            let imgX: Double
+            let imgY: Double
+
+            if document.layoutMode == .whiteboard {
+                targetPage = 0
+                targetW = 360.0
+                targetH = targetW * aspect
+                imgX = visibleCenter.x - targetW * 0.5
+                imgY = visibleCenter.y - targetH * 0.5
+            } else {
+                targetPage = max(0, min(currentPageIndex, max(0, document.pages.count - 1)))
+                var cumulativeY = 0.0
+                for i in 0..<targetPage {
+                    cumulativeY += document.pages[i].height + 16.0
+                }
+                let pageW = document.pages.indices.contains(targetPage) ? document.pages[targetPage].width : 612.0
+                let pageH = document.pages.indices.contains(targetPage) ? document.pages[targetPage].height : 792.0
+                var cw = min(360.0, pageW * 0.65)
+                var ch = cw * aspect
+                if ch > pageH * 0.72 {
+                    ch = pageH * 0.72
+                    cw = ch / aspect
+                }
+                targetW = cw
+                targetH = ch
+                imgX = min(max(16.0, visibleCenter.x - targetW * 0.5), max(16.0, pageW - targetW - 16.0))
+                let rawY = visibleCenter.y - targetH * 0.5
+                let minPageY = cumulativeY + 16.0
+                let maxPageY = cumulativeY + max(16.0, pageH - targetH - 16.0)
+                imgY = min(max(minPageY, rawY), maxPageY)
             }
-            let imgX = max(24.0, (pageW - targetW) * 0.5)
-            let imgY = cumulativeY + min(96.0, max(24.0, (pageH - targetH) * 0.25))
 
             pushUndoSnapshot()
             hideNewNoteQuickBar = true
@@ -5635,11 +5984,30 @@ public struct NoteEditorView: View {
         let accessed = url.startAccessingSecurityScopedResource()
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
         pushUndoSnapshot()
+        let visibleCenter = viewport.viewToCanvas(
+            CGPoint(x: max(120, containerSize.width) * 0.5, y: max(120, containerSize.height) * 0.45)
+        )
         do {
-            try PDFAndExportManager.appendPDFPages(pdfURL: url, to: &document, assetDirectory: assetDirectory)
+            let insertedIdx = try PDFAndExportManager.appendPDFPages(
+                pdfURL: url,
+                to: &document,
+                assetDirectory: assetDirectory,
+                preferredInsertionPage: currentPageIndex,
+                whiteboardVisibleCenter: visibleCenter
+            )
             PDFAndExportManager.cleanupInboxDuplicateIfNeeded(url: url)
             hideNewNoteQuickBar = true
             document.modifiedAt = Date()
+            if document.layoutMode != .whiteboard, document.pages.indices.contains(insertedIdx) {
+                currentPageIndex = insertedIdx
+                jumpToPage(index: insertedIdx)
+            } else if document.layoutMode == .whiteboard,
+                      document.pages.indices.contains(insertedIdx) {
+                let p = document.pages[insertedIdx]
+                let ox = p.originX ?? 0
+                let oy = p.originY ?? 0
+                jumpToCanvasRect(RectD(x: ox, y: oy, width: p.width, height: p.height))
+            }
             onSaveDocument(document)
             ocrIndexer.indexEntireDocument(document)
             showToast("Imported \(url.lastPathComponent)")
@@ -5768,8 +6136,13 @@ public struct NoteEditorView: View {
     }
 
     private func defaultCenterInsertionPoint(width: Double, height: Double) -> Vec2 {
-        let visibleCenter = viewport.viewToCanvas(CGPoint(x: containerSize.width * 0.5, y: containerSize.height * 0.45))
-        return Vec2(max(24.0, visibleCenter.x - width * 0.5), max(24.0, visibleCenter.y - height * 0.5))
+        let visibleCenter = viewport.viewToCanvas(
+            CGPoint(x: max(120, containerSize.width) * 0.5, y: max(120, containerSize.height) * 0.45)
+        )
+        if document.layoutMode == .whiteboard {
+            return Vec2(visibleCenter.x - width * 0.5, visibleCenter.y - height * 0.5)
+        }
+        return Vec2(max(16.0, visibleCenter.x - width * 0.5), max(16.0, visibleCenter.y - height * 0.5))
     }
 
     private func jumpToCanvasRect(_ rect: RectD) {
@@ -5797,7 +6170,7 @@ public struct NoteEditorView: View {
                 Divider()
                 layerOrderingMenuContent { action in
                     pushUndoSnapshot()
-                    reorderItems(&document.stickers, selectedIDs: [stickerID], action: action)
+                    applyUnifiedLayerOrder(selectedStickerIDs: [stickerID], action: action)
                     document.modifiedAt = Date()
                     onSaveDocument(document)
                 }
@@ -5853,7 +6226,7 @@ public struct NoteEditorView: View {
                 Divider()
                 layerOrderingMenuContent { action in
                     pushUndoSnapshot()
-                    reorderItems(&document.mediaEmbeds, selectedIDs: [embedID], action: action)
+                    applyUnifiedLayerOrder(selectedMediaIDs: [embedID], action: action)
                     document.modifiedAt = Date()
                     onSaveDocument(document)
                 }
@@ -5912,6 +6285,153 @@ public struct NoteEditorView: View {
 
     private enum LayerOrderAction {
         case bringForward, bringToFront, sendBackward, sendToBack
+    }
+
+    private enum UnifiedLayerSlotKind {
+        case shape(Int)
+        case image(Int)
+        case sticker(Int)
+        case ink
+        case media(Int)
+        case textBox(Int)
+    }
+
+    private func applyUnifiedLayerOrder(
+        selectedStrokeIDs: Set<UUID> = [],
+        selectedShapeIDs: Set<UUID> = [],
+        selectedTextBoxIDs: Set<UUID> = [],
+        selectedImageIDs: Set<UUID> = [],
+        selectedStickerIDs: Set<UUID> = [],
+        selectedMediaIDs: Set<UUID> = [],
+        action: LayerOrderAction
+    ) {
+        if !selectedStrokeIDs.isEmpty {
+            reorderItems(&document.strokes, selectedIDs: selectedStrokeIDs, action: action)
+        }
+        if !selectedShapeIDs.isEmpty {
+            reorderItems(&document.shapes, selectedIDs: selectedShapeIDs, action: action)
+        }
+        if !selectedTextBoxIDs.isEmpty {
+            reorderItems(&document.textBoxes, selectedIDs: selectedTextBoxIDs, action: action)
+        }
+        if !selectedImageIDs.isEmpty {
+            reorderItems(&document.images, selectedIDs: selectedImageIDs, action: action)
+        }
+        if !selectedStickerIDs.isEmpty {
+            reorderItems(&document.stickers, selectedIDs: selectedStickerIDs, action: action)
+        }
+        if !selectedMediaIDs.isEmpty {
+            reorderItems(&document.mediaEmbeds, selectedIDs: selectedMediaIDs, action: action)
+        }
+
+        struct LayerNode {
+            let kind: UnifiedLayerSlotKind
+            let zOrder: Double
+            let tieGroup: Int
+            let arrayIndex: Int
+            let isSelected: Bool
+        }
+
+        var nodes: [LayerNode] = []
+        nodes.reserveCapacity(
+            document.shapes.count + document.images.count + document.stickers.count +
+            document.mediaEmbeds.count + document.textBoxes.count + 1
+        )
+        for i in document.images.indices {
+            nodes.append(LayerNode(
+                kind: .image(i),
+                zOrder: document.images[i].zOrder,
+                tieGroup: 0,
+                arrayIndex: i,
+                isSelected: selectedImageIDs.contains(document.images[i].id)
+            ))
+        }
+        for i in document.stickers.indices {
+            nodes.append(LayerNode(
+                kind: .sticker(i),
+                zOrder: document.stickers[i].zOrder,
+                tieGroup: 1,
+                arrayIndex: i,
+                isSelected: selectedStickerIDs.contains(document.stickers[i].id)
+            ))
+        }
+        for i in document.shapes.indices {
+            nodes.append(LayerNode(
+                kind: .shape(i),
+                zOrder: document.shapes[i].zOrder,
+                tieGroup: 2,
+                arrayIndex: i,
+                isSelected: selectedShapeIDs.contains(document.shapes[i].id)
+            ))
+        }
+        nodes.append(LayerNode(
+            kind: .ink,
+            zOrder: document.inkZOrder,
+            tieGroup: 3,
+            arrayIndex: 0,
+            isSelected: !selectedStrokeIDs.isEmpty
+        ))
+        for i in document.mediaEmbeds.indices {
+            nodes.append(LayerNode(
+                kind: .media(i),
+                zOrder: document.mediaEmbeds[i].zOrder,
+                tieGroup: 4,
+                arrayIndex: i,
+                isSelected: selectedMediaIDs.contains(document.mediaEmbeds[i].id)
+            ))
+        }
+        for i in document.textBoxes.indices {
+            nodes.append(LayerNode(
+                kind: .textBox(i),
+                zOrder: document.textBoxes[i].zOrder,
+                tieGroup: 5,
+                arrayIndex: i,
+                isSelected: selectedTextBoxIDs.contains(document.textBoxes[i].id)
+            ))
+        }
+
+        guard nodes.contains(where: { $0.isSelected }), nodes.count > 1 else { return }
+
+        nodes.sort { lhs, rhs in
+            if abs(lhs.zOrder - rhs.zOrder) > 0.0001 { return lhs.zOrder < rhs.zOrder }
+            if lhs.tieGroup != rhs.tieGroup { return lhs.tieGroup < rhs.tieGroup }
+            return lhs.arrayIndex < rhs.arrayIndex
+        }
+
+        switch action {
+        case .bringToFront:
+            let nonSel = nodes.filter { !$0.isSelected }
+            let sel = nodes.filter { $0.isSelected }
+            nodes = nonSel + sel
+        case .sendToBack:
+            let sel = nodes.filter { $0.isSelected }
+            let nonSel = nodes.filter { !$0.isSelected }
+            nodes = sel + nonSel
+        case .bringForward:
+            for i in stride(from: nodes.count - 2, through: 0, by: -1) {
+                if nodes[i].isSelected && !nodes[i + 1].isSelected {
+                    nodes.swapAt(i, i + 1)
+                }
+            }
+        case .sendBackward:
+            for i in 1..<nodes.count {
+                if nodes[i].isSelected && !nodes[i - 1].isSelected {
+                    nodes.swapAt(i, i - 1)
+                }
+            }
+        }
+
+        for (idx, node) in nodes.enumerated() {
+            let z = Double(idx)
+            switch node.kind {
+            case .shape(let i): document.shapes[i].zOrder = z
+            case .image(let i): document.images[i].zOrder = z
+            case .sticker(let i): document.stickers[i].zOrder = z
+            case .ink: document.inkZOrder = z
+            case .media(let i): document.mediaEmbeds[i].zOrder = z
+            case .textBox(let i): document.textBoxes[i].zOrder = z
+            }
+        }
     }
 
     private func reorderItems<T: Identifiable>(_ array: inout [T], selectedIDs: Set<UUID>, action: LayerOrderAction) where T.ID == UUID {
@@ -6001,18 +6521,16 @@ public struct NoteEditorView: View {
     private func isPageBackgroundDark(atPageIndex pageIndex: Int) -> Bool {
         let isPDFPage = document.pages.indices.contains(pageIndex) && document.pages[pageIndex].pdfAssetFilename != nil
         if isPDFPage { return false }
-        let bg = palette.isDark ? palette.defaultPaperBackground : document.paperColor.lightColor
-        let lum = 0.2126 * bg.r + 0.7152 * bg.g + 0.0722 * bg.b
-        return lum < 0.45
+        return document.paperColor.isDarkPaper
     }
 
     private func displayTextColor(for box: NoteTextBox) -> ColorRGBA {
         let isPDFPage = document.pages.indices.contains(box.pageIndex) && document.pages[box.pageIndex].pdfAssetFilename != nil
         if isPDFPage {
-            // PDF paper is always bright white even in Dark Mode
+            // PDF paper is always bright white even on dark paper notes
             return box.color
         }
-        if palette.isDark && settings.contentMatchesTheme {
+        if document.paperColor.isDarkPaper && settings.contentMatchesTheme {
             return box.color.invertedForDarkPaper()
         }
         return box.color
@@ -6020,9 +6538,9 @@ public struct NoteEditorView: View {
 
     private func contrastingTextColorForStorage(atPageIndex pageIndex: Int) -> ColorRGBA {
         let isDarkBG = isPageBackgroundDark(atPageIndex: pageIndex)
-        if palette.isDark && settings.contentMatchesTheme {
+        if isDarkBG && settings.contentMatchesTheme {
             // Inverted storage renders `.black` as bright crisp white on dark paper
-            return isDarkBG ? .black : .white
+            return .black
         }
         return isDarkBG ? .white : .black
     }
@@ -6037,11 +6555,12 @@ public struct NoteEditorView: View {
     }
 
     private func syncDefaultColorsToThemeIfNeeded() {
-        if palette.isDark && settings.contentMatchesTheme {
+        let isDarkPage = document.paperColor.isDarkPaper
+        if isDarkPage && settings.contentMatchesTheme {
             if styleState.penColor == .white {
                 styleState.penColor = .black
             }
-        } else if palette.isDark && !settings.contentMatchesTheme {
+        } else if isDarkPage && !settings.contentMatchesTheme {
             if styleState.penColor == .black {
                 styleState.penColor = .white
             }
@@ -6079,6 +6598,7 @@ private struct InkCanvasViewRepresentable: UIViewRepresentable {
     let activeBaseWidth: Double
     let activeDashPattern: InkDashPattern
     let activeNibAngle: Double
+    var activeUsePressure: Bool? = nil
     let activeShapeKind: GeometricShapeKind
     let activeShapeHasStroke: Bool
     let activeShapeFillColor: ColorRGBA?
@@ -6159,6 +6679,7 @@ private struct InkCanvasViewRepresentable: UIViewRepresentable {
         canvas.activeBaseWidth = activeBaseWidth
         canvas.activeDashPattern = activeDashPattern
         canvas.activeNibAngle = activeNibAngle
+        canvas.activeUsePressure = activeUsePressure
         canvas.activeShapeKind = activeShapeKind
         canvas.activeShapeHasStroke = activeShapeHasStroke
         canvas.activeShapeFillColor = activeShapeFillColor
@@ -6183,10 +6704,11 @@ private struct InkCanvasViewRepresentable: UIViewRepresentable {
         canvas.setPanOneFingerEnabled(activeTool == .pan || settings.fingerPansOnly)
 
         if let renderer = canvas.renderer {
+            let isPaperDark = document.paperColor.isDarkPaper
             let needsRedraw = (
                 coordinator.lastDocModifiedAt != document.modifiedAt ||
                 coordinator.lastStrokeCount != document.strokes.count ||
-                coordinator.lastDarkPaper != palette.isDark ||
+                coordinator.lastDarkPaper != isPaperDark ||
                 coordinator.lastContentMatchesTheme != settings.contentMatchesTheme ||
                 coordinator.lastHighlighterBehind != document.isHighlighterBehindText ||
                 coordinator.lastSelectedIDs != selectedStrokeIDs ||
@@ -6196,7 +6718,7 @@ private struct InkCanvasViewRepresentable: UIViewRepresentable {
             )
             coordinator.lastDocModifiedAt = document.modifiedAt
             coordinator.lastStrokeCount = document.strokes.count
-            coordinator.lastDarkPaper = palette.isDark
+            coordinator.lastDarkPaper = isPaperDark
             coordinator.lastContentMatchesTheme = settings.contentMatchesTheme
             coordinator.lastHighlighterBehind = document.isHighlighterBehindText
             coordinator.lastSelectedIDs = selectedStrokeIDs
@@ -6204,7 +6726,7 @@ private struct InkCanvasViewRepresentable: UIViewRepresentable {
             coordinator.lastViewport = viewportExternal
             coordinator.lastAudioHighlight = audioPlaybackHighlightTime
 
-            renderer.isDarkPaper = palette.isDark
+            renderer.isDarkPaper = isPaperDark
             renderer.contentMatchesTheme = settings.contentMatchesTheme
             renderer.isHighlighterBehindText = document.isHighlighterBehindText
             renderer.selectedStrokeIDs = selectedStrokeIDs
@@ -6381,11 +6903,13 @@ private struct PDFBackgroundCanvasLayer: UIViewRepresentable {
 
         override func draw(_ rect: CGRect) {
             guard let document, let assetDirectory, let cg = UIGraphicsGetCurrentContext() else { return }
-            guard document.layoutMode != .whiteboard else { return }
 
             var cumulativeY = 0.0
             for page in document.pages {
-                let origin = viewport.canvasToView(Vec2(0, cumulativeY))
+                let pageOrigin = document.layoutMode == .whiteboard
+                    ? Vec2(page.originX ?? 0.0, page.originY ?? 0.0)
+                    : Vec2(0.0, cumulativeY)
+                let origin = viewport.canvasToView(pageOrigin)
                 let w = CGFloat(page.width) * viewport.zoom
                 let h = CGFloat(page.height) * viewport.zoom
                 let pageRect = CGRect(x: origin.x, y: origin.y, width: w, height: h)
@@ -6438,41 +6962,36 @@ private struct SecondarySplitPaneView: View {
     let palette: VeritasThemePalette
     let contentMatchesTheme: Bool
     let assetDirectory: URL
-    let primaryPenTool: ActiveEditorTool
-    let primaryPenWidth: Double
+    let activeTool: ActiveEditorTool
+    let eraserMode: EraserMode
+    let eraserRadius: Double
+    let activeColor: ColorRGBA
+    let activeBaseWidth: Double
+    let activeDashPattern: InkDashPattern
+    let activeNibAngle: Double
+    let activeUsePressure: Bool?
+    let activeShapeKind: GeometricShapeKind
+    let activeShapeHasStroke: Bool
+    let activeShapeFillColor: ColorRGBA?
+    let activeTapeColor: ColorRGBA
+    let activeTapeThickness: Double
+    let activePointerColor: ColorRGBA
+    let activePointerHasTail: Bool
+    let lassoBoxMode: Bool
     let calibrationPreset: InkCalibrationPreset
+    let settings: VeritasSettings
+    let isFocusedPane: Bool
+    let onFocusPane: () -> Void
+    let onSaveDebounced: (VeritasDocument) -> Void
     let onSwapWithPrimary: () -> Void
     let onClose: () -> Void
+    var onTapSyncedAudio: (Double) -> Void = { _ in }
     var onToast: (String) -> Void = { _ in }
 
     @State private var viewport = CanvasViewportTransform(offset: CGPoint(x: 40, y: 70), zoom: 0.72)
     @State private var spatialIndex = SpatialStrokeIndex()
-    @State private var splitTool: ActiveEditorTool
-
-    init(
-        document: Binding<VeritasDocument>,
-        palette: VeritasThemePalette,
-        contentMatchesTheme: Bool,
-        assetDirectory: URL,
-        primaryPenTool: ActiveEditorTool = .fountain,
-        primaryPenWidth: Double = 3.1875,
-        calibrationPreset: InkCalibrationPreset = .notabilityDefault,
-        onSwapWithPrimary: @escaping () -> Void,
-        onClose: @escaping () -> Void,
-        onToast: @escaping (String) -> Void = { _ in }
-    ) {
-        self._document = document
-        self.palette = palette
-        self.contentMatchesTheme = contentMatchesTheme
-        self.assetDirectory = assetDirectory
-        self.primaryPenTool = primaryPenTool
-        self.primaryPenWidth = primaryPenWidth
-        self.calibrationPreset = calibrationPreset
-        self.onSwapWithPrimary = onSwapWithPrimary
-        self.onClose = onClose
-        self.onToast = onToast
-        self._splitTool = State(initialValue: primaryPenTool)
-    }
+    @State private var undoStack: [VeritasDocument] = []
+    @State private var redoStack: [VeritasDocument] = []
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
@@ -6492,27 +7011,29 @@ private struct SecondarySplitPaneView: View {
                 viewport: viewport,
                 contentMatchesTheme: contentMatchesTheme,
                 highlightedHitRect: nil,
-                assetDirectory: assetDirectory
+                assetDirectory: assetDirectory,
+                filterElementsAboveInk: false
             )
 
             InkCanvasViewRepresentable(
                 document: $document,
                 spatialIndex: spatialIndex,
-                activeTool: splitTool,
-                eraserMode: .partial,
-                eraserRadius: 14,
-                activeColor: splitTool == .highlighter ? ColorRGBA(hex: "#FFD60A").withAlpha(0.42) : palette.defaultInkColor,
-                activeBaseWidth: splitTool == .highlighter ? 18.0 : primaryPenWidth,
-                activeDashPattern: .solid,
-                activeNibAngle: .pi / 4.0,
-                activeShapeKind: .rectangle,
-                activeShapeHasStroke: true,
-                activeShapeFillColor: nil,
-                activeTapeColor: ColorRGBA(hex: "#F6C33D"),
-                activeTapeThickness: 24,
-                activePointerColor: .notabilityRed,
-                activePointerHasTail: true,
-                lassoBoxMode: false,
+                activeTool: activeTool,
+                eraserMode: eraserMode,
+                eraserRadius: eraserRadius,
+                activeColor: activeColor,
+                activeBaseWidth: activeBaseWidth,
+                activeDashPattern: activeDashPattern,
+                activeNibAngle: activeNibAngle,
+                activeUsePressure: activeUsePressure,
+                activeShapeKind: activeShapeKind,
+                activeShapeHasStroke: activeShapeHasStroke,
+                activeShapeFillColor: activeShapeFillColor,
+                activeTapeColor: activeTapeColor,
+                activeTapeThickness: activeTapeThickness,
+                activePointerColor: activePointerColor,
+                activePointerHasTail: activePointerHasTail,
+                lassoBoxMode: lassoBoxMode,
                 lassoCombineModeIsReplace: true,
                 lassoSelectionRect: nil,
                 lassoSelectionPolygon: [],
@@ -6523,7 +7044,7 @@ private struct SecondarySplitPaneView: View {
                 basePageWidth: document.pages.first?.width ?? document.paperSize.pointSize.width,
                 activeRulerGeometry: nil,
                 calibrationPreset: calibrationPreset,
-                settings: VeritasSettings(),
+                settings: settings,
                 palette: palette,
                 audioPlaybackHighlightTime: nil,
                 activeAudioTimeProvider: { nil },
@@ -6549,16 +7070,106 @@ private struct SecondarySplitPaneView: View {
                 },
                 onViewportChange: { viewport = $0 },
                 onCommitStroke: { stroke in
-                    document.strokes.append(stroke)
-                    document.modifiedAt = Date()
+                    pushSplitUndo()
+                    var updated = document
+                    updated.strokes.append(stroke)
+                    updated.modifiedAt = Date()
+                    document = updated
                     spatialIndex.insert(stroke)
+                    onSaveDebounced(updated)
                 },
-                onHoldShapeSnap: { stroke in
-                    document.strokes.append(stroke)
-                    document.modifiedAt = Date()
-                    spatialIndex.insert(stroke)
+                onHoldShapeSnap: { rawStroke in
+                    pushSplitUndo()
+                    var updated = document
+                    if let recognized = HoldToSnapRecognizer.recognize(stroke: rawStroke) {
+                        switch recognized {
+                        case .line(let s, let e):
+                            updated.shapes.append(ShapeObject(
+                                kind: .connector,
+                                rect: RectD.bounding(points: [s, e]),
+                                strokeColor: rawStroke.color,
+                                fillColor: nil,
+                                strokeWidth: rawStroke.baseWidth,
+                                dashPattern: rawStroke.dashPattern,
+                                pageIndex: rawStroke.pageIndex,
+                                lineStart: s,
+                                lineEnd: e,
+                                toolKind: rawStroke.tool
+                            ))
+                        case .arrow(let s, let e, let cp):
+                            updated.shapes.append(ShapeObject(
+                                kind: .arrow,
+                                rect: RectD.bounding(points: [s, e, cp ?? s]),
+                                strokeColor: rawStroke.color,
+                                fillColor: nil,
+                                strokeWidth: rawStroke.baseWidth,
+                                dashPattern: rawStroke.dashPattern,
+                                pageIndex: rawStroke.pageIndex,
+                                lineStart: s,
+                                lineEnd: e,
+                                controlPoint: cp,
+                                toolKind: rawStroke.tool
+                            ))
+                        case .circle(let c, let r):
+                            updated.shapes.append(ShapeObject(
+                                kind: .circle,
+                                rect: RectD(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2),
+                                strokeColor: rawStroke.color,
+                                fillColor: activeShapeFillColor,
+                                strokeWidth: rawStroke.baseWidth,
+                                dashPattern: rawStroke.dashPattern,
+                                pageIndex: rawStroke.pageIndex,
+                                toolKind: rawStroke.tool
+                            ))
+                        case .ellipse(let rect, let rot):
+                            updated.shapes.append(ShapeObject(
+                                kind: .circle,
+                                rect: rect,
+                                rotation: rot,
+                                strokeColor: rawStroke.color,
+                                fillColor: activeShapeFillColor,
+                                strokeWidth: rawStroke.baseWidth,
+                                dashPattern: rawStroke.dashPattern,
+                                pageIndex: rawStroke.pageIndex,
+                                toolKind: rawStroke.tool
+                            ))
+                        case .rectangle(let rect):
+                            updated.shapes.append(ShapeObject(
+                                kind: .rectangle,
+                                rect: rect,
+                                strokeColor: rawStroke.color,
+                                fillColor: activeShapeFillColor,
+                                strokeWidth: rawStroke.baseWidth,
+                                dashPattern: rawStroke.dashPattern,
+                                pageIndex: rawStroke.pageIndex,
+                                toolKind: rawStroke.tool
+                            ))
+                        case .triangle(let verts):
+                            let tb = RectD.bounding(points: verts)
+                            let norm = (tb.width > 1 && tb.height > 1) ? verts.map { Vec2(($0.x - tb.x) / tb.width, ($0.y - tb.y) / tb.height) } : nil
+                            updated.shapes.append(ShapeObject(
+                                kind: .triangle,
+                                rect: tb,
+                                strokeColor: rawStroke.color,
+                                fillColor: activeShapeFillColor,
+                                strokeWidth: rawStroke.baseWidth,
+                                dashPattern: rawStroke.dashPattern,
+                                pageIndex: rawStroke.pageIndex,
+                                customVertices: norm,
+                                toolKind: rawStroke.tool
+                            ))
+                        }
+                    } else {
+                        updated.strokes.append(rawStroke)
+                        spatialIndex.insert(rawStroke)
+                    }
+                    updated.modifiedAt = Date()
+                    document = updated
+                    onSaveDebounced(updated)
                 },
                 onCommitHoldSnappedLine: { start, end, color, width, dashPattern, pIdx in
+                    pushSplitUndo()
+                    var updated = document
                     let shape = ShapeObject(
                         kind: .connector,
                         rect: RectD.bounding(points: [start, end]),
@@ -6568,32 +7179,60 @@ private struct SecondarySplitPaneView: View {
                         dashPattern: dashPattern,
                         pageIndex: pIdx,
                         lineStart: start,
-                        lineEnd: end
+                        lineEnd: end,
+                        toolKind: activeTool == .pencil ? .pencil : (activeTool == .highlighter ? .highlighter : .pen)
                     )
-                    document.shapes.append(shape)
-                    document.modifiedAt = Date()
+                    updated.shapes.append(shape)
+                    updated.modifiedAt = Date()
+                    document = updated
+                    onSaveDebounced(updated)
                 },
-                onStartDrawingInteraction: {},
+                onStartDrawingInteraction: {
+                    onFocusPane()
+                },
                 onCreateInteractiveShape: { kind, rect, ls, le in
-                    document.shapes.append(ShapeObject(kind: kind, rect: rect, strokeColor: palette.defaultInkColor, lineStart: ls, lineEnd: le))
-                    document.modifiedAt = Date()
+                    pushSplitUndo()
+                    var updated = document
+                    updated.shapes.append(ShapeObject(
+                        kind: kind,
+                        rect: rect,
+                        strokeColor: activeColor,
+                        fillColor: activeShapeFillColor,
+                        strokeWidth: activeShapeHasStroke ? activeBaseWidth : 0,
+                        dashPattern: activeDashPattern,
+                        lineStart: ls,
+                        lineEnd: le,
+                        toolKind: .pen
+                    ))
+                    updated.modifiedAt = Date()
+                    document = updated
+                    onSaveDebounced(updated)
                 },
-                onBeginEraseGesture: {},
+                onBeginEraseGesture: {
+                    onFocusPane()
+                    pushSplitUndo()
+                },
                 onEraseWhole: { ids in
                     let s = Set(ids)
-                    document.strokes.removeAll { s.contains($0.id) }
+                    var updated = document
+                    updated.strokes.removeAll { s.contains($0.id) }
                     for id in ids { spatialIndex.remove(id: id) }
-                    document.modifiedAt = Date()
+                    updated.modifiedAt = Date()
+                    document = updated
+                    onSaveDebounced(updated)
                 },
                 onPartialErase: { removed, reps in
                     let s = Set(removed)
-                    document.strokes.removeAll { s.contains($0.id) }
+                    var updated = document
+                    updated.strokes.removeAll { s.contains($0.id) }
                     for id in removed { spatialIndex.remove(id: id) }
                     for r in reps {
-                        document.strokes.append(r)
+                        updated.strokes.append(r)
                         spatialIndex.insert(r)
                     }
-                    document.modifiedAt = Date()
+                    updated.modifiedAt = Date()
+                    document = updated
+                    onSaveDebounced(updated)
                 },
                 onEraseShapesAndTapes: { _, _, _, _ in },
                 onEndEraseGesture: {},
@@ -6601,39 +7240,79 @@ private struct SecondarySplitPaneView: View {
                 onUpdateLassoDrag: { _, _ in },
                 onClearLassoSelection: {},
                 onTapStrokeAudio: { offsetSeconds in
-                    onToast("Audio at \(Int(offsetSeconds))s")
+                    onTapSyncedAudio(offsetSeconds)
                 },
-                onCreateTapeStrip: { _ in },
-                onTapTapeStrip: { _ in },
+                onCreateTapeStrip: { pts in
+                    guard pts.count >= 2 else { return }
+                    pushSplitUndo()
+                    var updated = document
+                    updated.tapes.append(TapeStrip(
+                        start: pts[0],
+                        end: pts[pts.count - 1],
+                        points: pts,
+                        thickness: activeTapeThickness,
+                        color: activeTapeColor
+                    ))
+                    updated.modifiedAt = Date()
+                    document = updated
+                    onSaveDebounced(updated)
+                },
+                onTapTapeStrip: { tapeID in
+                    if let idx = document.tapes.firstIndex(where: { $0.id == tapeID }) {
+                        var updated = document
+                        updated.tapes[idx].isRevealed.toggle()
+                        updated.modifiedAt = Date()
+                        document = updated
+                        onSaveDebounced(updated)
+                    }
+                },
                 onTapTextCanvas: { _ in },
-                onSingleFingerTapCanvas: { _ in },
+                onSingleFingerTapCanvas: { _ in onFocusPane() },
                 onTapFillShape: { _ in },
-                onTwoFingerUndo: {},
-                onThreeFingerRedo: {},
+                onTwoFingerUndo: {
+                    guard let prev = undoStack.popLast() else { return }
+                    redoStack.append(document)
+                    document = prev
+                    spatialIndex.rebuild(from: document.strokes)
+                    onSaveDebounced(prev)
+                    onToast("Undo")
+                },
+                onThreeFingerRedo: {
+                    guard let next = redoStack.popLast() else { return }
+                    undoStack.append(document)
+                    document = next
+                    spatialIndex.rebuild(from: document.strokes)
+                    onSaveDebounced(next)
+                    onToast("Redo")
+                },
                 onPencilDoubleTap: {},
                 onPencilSqueezePalette: { _ in },
                 onMultiNoteSwitcher: {},
                 viewportExternal: viewport
             )
 
+            PaperCanvasUnderlayView(
+                document: document,
+                palette: palette,
+                viewport: viewport,
+                contentMatchesTheme: contentMatchesTheme,
+                highlightedHitRect: nil,
+                assetDirectory: assetDirectory,
+                filterElementsAboveInk: true,
+                includePattern: false
+            )
+            .allowsHitTesting(false)
+
+            TapeCanvasOverlayView(
+                document: document,
+                viewport: viewport
+            )
+            .allowsHitTesting(false)
+
             HStack(spacing: 8) {
-                let isSplitPen = splitTool == primaryPenTool || splitTool == .pen || splitTool == .fountain || splitTool == .calligraphy
-                Button { splitTool = primaryPenTool } label: {
-                    Image(systemName: "pencil.tip")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(isSplitPen ? palette.accentBlue : palette.secondaryText)
-                }
-                Button { splitTool = .highlighter } label: {
-                    Image(systemName: "highlighter")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(splitTool == .highlighter ? palette.accentBlue : palette.secondaryText)
-                }
-                Button { splitTool = .eraser } label: {
-                    Image(systemName: "eraser")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(splitTool == .eraser ? palette.accentBlue : palette.secondaryText)
-                }
-                Divider().frame(height: 14)
+                Circle()
+                    .fill(isFocusedPane ? palette.accentBlue : palette.secondaryText.opacity(0.4))
+                    .frame(width: 7, height: 7)
                 Text(document.title)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(palette.primaryText)
@@ -6652,15 +7331,28 @@ private struct SecondarySplitPaneView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
             .background(palette.pillBackground, in: Capsule())
-            .overlay(Capsule().stroke(palette.pillBorder, lineWidth: 1))
+            .overlay(Capsule().stroke(isFocusedPane ? palette.accentBlue : palette.pillBorder, lineWidth: isFocusedPane ? 1.5 : 1))
             .padding(12)
         }
+        .overlay(
+            RoundedRectangle(cornerRadius: 2)
+                .stroke(isFocusedPane ? palette.accentBlue.opacity(0.45) : Color.clear, lineWidth: 2)
+                .allowsHitTesting(false)
+        )
         .onAppear {
             spatialIndex.rebuild(from: document.strokes)
         }
         .onChange(of: document.id) { _, _ in
+            undoStack.removeAll()
+            redoStack.removeAll()
             spatialIndex.rebuild(from: document.strokes)
         }
+    }
+
+    private func pushSplitUndo() {
+        undoStack.append(document)
+        if undoStack.count > 25 { undoStack.removeFirst() }
+        redoStack.removeAll()
     }
 }
 
@@ -6671,9 +7363,70 @@ private struct PaperTemplateConfigSheet: View {
     let palette: VeritasThemePalette
     @Environment(\.dismiss) private var dismiss
 
+    private let colorCols = Array(repeating: GridItem(.adaptive(minimum: 56), spacing: 10), count: 4)
+
     var body: some View {
         NavigationStack {
             Form {
+                Section("Live Preview") {
+                    HStack {
+                        Spacer()
+                        GeometryReader { geo in
+                            Canvas { ctx, size in
+                                let r = CGRect(origin: .zero, size: size)
+                                let bg = document.paperColor.lightColor
+                                ctx.fill(Path(r), with: .color(Color(rgba: bg)))
+                                PaperCanvasUnderlayView.drawThumbnailPattern(
+                                    in: &ctx,
+                                    rect: r,
+                                    pattern: document.paperPattern,
+                                    isDark: document.paperColor.isDarkPaper
+                                )
+                            }
+                            .frame(width: geo.size.width, height: geo.size.height)
+                        }
+                        .frame(width: 170, height: 210)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .stroke(palette.cardBorder, lineWidth: 1)
+                        )
+                        .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+                        Spacer()
+                    }
+                    .listRowBackground(Color.clear)
+                }
+
+                Section("Paper Theme") {
+                    LazyVGrid(columns: colorCols, spacing: 10) {
+                        ForEach(PaperThemeColor.allCases, id: \.self) { tone in
+                            let selected = document.paperColor == tone
+                            Button {
+                                document.paperColor = tone
+                                document.modifiedAt = Date()
+                            } label: {
+                                VStack(spacing: 4) {
+                                    Circle()
+                                        .fill(Color(rgba: tone.lightColor))
+                                        .frame(width: 32, height: 32)
+                                        .overlay(
+                                            Circle().stroke(
+                                                selected ? palette.accentBlue : Color.gray.opacity(0.35),
+                                                lineWidth: selected ? 3 : 1
+                                            )
+                                        )
+                                    Text(tone.displayName)
+                                        .font(.caption2.weight(selected ? .bold : .regular))
+                                        .foregroundStyle(palette.primaryText)
+                                        .lineLimit(1)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+
                 Section("Paper Pattern") {
                     Picker("Pattern", selection: $document.paperPattern) {
                         Text("Blank").tag(PaperTemplatePattern.blank)
@@ -6686,23 +7439,32 @@ private struct PaperTemplateConfigSheet: View {
                         Text("Engineering Grid").tag(PaperTemplatePattern.gridEngineering)
                         Text("Cornell").tag(PaperTemplatePattern.cornell)
                         Text("Isometric").tag(PaperTemplatePattern.isometric)
+                        Text("Music Staff").tag(PaperTemplatePattern.music)
+                        Text("Checklist").tag(PaperTemplatePattern.checklist)
+                        Text("Penmanship").tag(PaperTemplatePattern.penmanship)
+                        Text("Day Planner").tag(PaperTemplatePattern.dayPlanner)
+                        Text("Week Planner").tag(PaperTemplatePattern.weekPlanner)
+                        Text("Storyboard").tag(PaperTemplatePattern.storyboard)
                     }
                 }
 
-                Section("Paper Color & Size") {
-                    Picker("Color", selection: $document.paperColor) {
-                        Text("White").tag(PaperThemeColor.white)
-                        Text("Cream / Sepia").tag(PaperThemeColor.cream)
-                        Text("Dark").tag(PaperThemeColor.dark)
-                    }
-                    Picker("Paper Size", selection: $document.paperSize) {
-                        Text("US Letter").tag(PaperSizePreset.letter)
-                        Text("US Legal").tag(PaperSizePreset.legal)
-                        Text("Tabloid").tag(PaperSizePreset.tabloid)
-                        Text("A4").tag(PaperSizePreset.a4)
-                        Text("A5").tag(PaperSizePreset.a5)
-                        Text("A3").tag(PaperSizePreset.a3)
-                        Text("Whiteboard").tag(PaperSizePreset.whiteboard)
+                Section("Paper Size") {
+                    if document.layoutMode == .whiteboard {
+                        LabeledContent("Paper Size") {
+                            Label("Infinite Whiteboard (Locked)", systemImage: "lock.fill")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Picker("Paper Size", selection: $document.paperSize) {
+                            Text("US Letter").tag(PaperSizePreset.letter)
+                            Text("US Legal").tag(PaperSizePreset.legal)
+                            Text("Tabloid").tag(PaperSizePreset.tabloid)
+                            Text("A4").tag(PaperSizePreset.a4)
+                            Text("A5").tag(PaperSizePreset.a5)
+                            Text("A3").tag(PaperSizePreset.a3)
+                            Text("Widescreen 16:9").tag(PaperSizePreset.widescreen)
+                        }
                     }
                 }
 
@@ -6803,7 +7565,7 @@ private struct AudioRecordingsSheet: View {
                                     }
                                     .font(.caption2.weight(.semibold))
                                     .buttonStyle(.bordered)
-                                    .tint(abs(audioManager.playbackRate - rate) < 0.05 ? palette.accentBlue : .secondary)
+                                    .tint(abs(audioManager.playbackRate - rate) < 0.05 ? palette.accentBlue : Color.secondary)
                                     .controlSize(.mini)
                                 }
                             }
