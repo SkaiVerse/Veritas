@@ -27,9 +27,9 @@ public struct InkCalibrationPreset: Codable, Hashable, Sendable {
     public var oneEuroDerivativeCutoff: Double
     /// Temporal smoothing slider (0.0 = raw coalesced points, 1.0 = maximum stabilization).
     public var stabilizationStrength: Double
-    /// Entry taper distance in points for crisp stroke starts.
+    /// Entry taper distance in points (ballpoint) or multiples of stroke width (fountain/calligraphy, ~0.5x width).
     public var taperStartLength: Double
-    /// Exit lift-off taper distance in points for flicks (crossing 't', dotting 'i').
+    /// Exit lift-off taper distance in points (ballpoint) or multiples of stroke width (fountain/calligraphy, ~1.0x width).
     public var taperEndLength: Double
     /// Render UIKit/Apple Pencil predictedTouches on a transient Metal pass to eliminate latency.
     public var enablePredictedTouches: Bool
@@ -49,8 +49,8 @@ public struct InkCalibrationPreset: Codable, Hashable, Sendable {
         oneEuroBeta: Double = 0.032,
         oneEuroDerivativeCutoff: Double = 1.4,
         stabilizationStrength: Double = 0.12,
-        taperStartLength: Double = 1.8,
-        taperEndLength: Double = 4.2,
+        taperStartLength: Double = 0.5,
+        taperEndLength: Double = 1.0,
         enablePredictedTouches: Bool = true,
         pageWidthScaleFactor: Double = 612.0 / 768.0
     ) {
@@ -141,8 +141,8 @@ public struct InkCalibrationPreset: Codable, Hashable, Sendable {
         - oneEuroMinCutoff: \(f(oneEuroMinCutoff, 3))
         - oneEuroBeta: \(f(oneEuroBeta, 4))
         - stabilizationStrength: \(f(stabilizationStrength, 2))
-        - taperStartLength: \(f(taperStartLength, 1))
-        - taperEndLength: \(f(taperEndLength, 1))
+        - taperStartLength: \(f(taperStartLength, 2))x width
+        - taperEndLength: \(f(taperEndLength, 2))x width
         - enablePredictedTouches: \(enablePredictedTouches)
         """
     }

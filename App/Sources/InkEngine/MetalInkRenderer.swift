@@ -285,22 +285,11 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
         }
 
         if let active = activeStrokeSnapshot, active.tool != .highlighter {
-            if !active.committed.isEmpty {
+            // Render committed + predicted touches as a single seamless ribbon so there is no start cap or overlap seam at the live join
+            let combined = active.committed + active.predicted
+            if !combined.isEmpty {
                 encodeSegmentGroup(
-                    segments: active.committed,
-                    tool: active.tool,
-                    dash: active.dash,
-                    color: active.color,
-                    baseWidth: active.baseWidth,
-                    encoder: encoder,
-                    proj: proj,
-                    alphaOverride: nil
-                )
-            }
-            if !active.predicted.isEmpty {
-                // Transient Apple Pencil predictedTouches overlay replaced next frame
-                encodeSegmentGroup(
-                    segments: active.predicted,
+                    segments: combined,
                     tool: active.tool,
                     dash: active.dash,
                     color: active.color,
@@ -454,21 +443,10 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
                     }
                 }
             } else if let enc = ensureMainEncoder() {
-                if !active.committed.isEmpty {
+                let combined = active.committed + active.predicted
+                if !combined.isEmpty {
                     encodeSegmentGroup(
-                        segments: active.committed,
-                        tool: active.tool,
-                        dash: active.dash,
-                        color: active.color,
-                        baseWidth: active.baseWidth,
-                        encoder: enc,
-                        proj: proj,
-                        alphaOverride: nil
-                    )
-                }
-                if !active.predicted.isEmpty {
-                    encodeSegmentGroup(
-                        segments: active.predicted,
+                        segments: combined,
                         tool: active.tool,
                         dash: active.dash,
                         color: active.color,

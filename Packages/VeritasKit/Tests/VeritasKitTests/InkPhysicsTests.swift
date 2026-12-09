@@ -436,4 +436,29 @@ final class InkPhysicsTests: XCTestCase {
             XCTAssertFalse(verts.contains { $0.x.isNaN || $0.y.isNaN })
         }
     }
+
+    func testCapJunctionContinuousTangentUnder3DegreesAndPredictedJoinNoStartCap() {
+        var curvedSegs: [CubicInkSegment] = []
+        let R = 45.0
+        let w = InkCalibrationPreset.notabilityPenWidths[11]
+        for i in 0..<12 {
+            let a0 = Double(i) * 0.12
+            let a1 = Double(i + 1) * 0.12
+            let p0 = Vec2(R * cos(a0), R * sin(a0))
+            let p1 = Vec2(R * cos(a1), R * sin(a1))
+            let t0 = Vec2(-sin(a0), cos(a0)) * (R * (a1 - a0) / 3.0)
+            let t1 = Vec2(-sin(a1), cos(a1)) * (R * (a1 - a0) / 3.0)
+            curvedSegs.append(CubicInkSegment(
+                p0: p0, cp1: p0 + t0, cp2: p1 - t1, p1: p1, width0: w, width1: w
+            ))
+        }
+        let angles = StrokeTessellator.capJunctionAngleDegrees(segments: curvedSegs, zoomScale: 1.0)
+        XCTAssertLessThan(angles.startDeg, 3.0)
+        XCTAssertLessThan(angles.endDeg, 3.0)
+
+        let withCaps = StrokeTessellator.tessellateRibbon(segments: curvedSegs, zoomScale: 1.0, includeStartCap: true)
+        let withoutStartCap = StrokeTessellator.tessellateRibbon(segments: curvedSegs, zoomScale: 1.0, includeStartCap: false)
+        XCTAssertGreaterThan(withCaps.count, withoutStartCap.count + 30)
+        XCTAssertEqual(abs(withoutStartCap[0].edgeSign), 1.0, accuracy: 0.001)
+    }
 }
