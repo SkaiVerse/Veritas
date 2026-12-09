@@ -66,6 +66,8 @@ public struct LibraryRootView: View {
     @State private var showUniversalImportPicker = false
     @State private var importErrorAlertMessage: String?
     @State private var selectedTemplatePaperColor: PaperThemeColor = .white
+    @State private var coverPickerCard: NoteCardSummary?
+    @State private var libraryShareURLs: [URL]?
 
     @Environment(\.colorScheme) private var systemColorScheme
 
@@ -201,6 +203,24 @@ public struct LibraryRootView: View {
         .sheet(isPresented: $showUniversalImportPicker) {
             UniversalFileImportPicker { urls in
                 importExternalURLs(urls)
+            }
+        }
+        .sheet(item: $coverPickerCard) { card in
+            NoteCoverPickerSheet(
+                noteTitle: card.title,
+                notebookID: card.id,
+                currentCover: card.coverSpec,
+                palette: palette
+            ) { newSpec in
+                applyNoteCover(noteID: card.id, spec: newSpec)
+            }
+        }
+        .sheet(isPresented: Binding(
+            get: { libraryShareURLs != nil },
+            set: { if !$0 { libraryShareURLs = nil } }
+        )) {
+            if let urls = libraryShareURLs {
+                LibraryActivityShareSheet(activityItems: urls)
             }
         }
         .alert("New Subject", isPresented: $showNewSubjectAlert) {
@@ -548,62 +568,123 @@ public struct LibraryRootView: View {
 
             Spacer()
 
-            if isSelectingNotes && !selectedNoteIDs.isEmpty {
-                HStack(spacing: 8) {
-                    Menu("Move to Subject") {
-                        Button("Unfiled") { batchAssignSubject(nil) }
-                        ForEach(manifest.subjects) { subj in
-                            Button(subj.name) { batchAssignSubject(subj.id) }
-                        }
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-
-                    Button("Trash (\(selectedNoteIDs.count))", role: .destructive) {
-                        batchMoveToTrash()
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                }
-            }
-
-            Button {
-                isGridView.toggle()
-            } label: {
-                Image(systemName: isGridView ? "list.bullet" : "square.grid.2x2")
-                    .foregroundStyle(palette.secondaryText)
-                    .frame(width: 32, height: 32)
-            }
-
-            Button {
-                isSelectingNotes.toggle()
-                if !isSelectingNotes { selectedNoteIDs.removeAll() }
-            } label: {
-                Text(isSelectingNotes ? "Done" : "Select Notes")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(palette.secondaryText)
-            }
-
-            Menu {
-                ForEach(NotesSortOption.allCases, id: \.self) { opt in
+            if isSelectingNotes {
+                HStack(spacing: 10) {
+                    let visibleIDs = Set(filteredNotes.map(\.id))
+                    let allSelected = !visibleIDs.isEmpty && visibleIDs.isSubset(of: selectedNoteIDs)
                     Button {
-                        sortOption = opt
-                    } label: {
-                        if sortOption == opt {
-                            Label(opt.rawValue, systemImage: "checkmark")
+                        if allSelected {
+                            selectedNoteIDs.subtract(visibleIDs)
                         } else {
-                            Text(opt.rawValue)
+                            selectedNoteIDs.formUnion(visibleIDs)
+                        }
+                    } label: {
+                        Text(allSelected ? "Deselect All" : "Select All")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(palette.accentBlue)
+                    }
+                    .buttonStyle(.plain)
+
+                    Text("\(selectedNoteIDs.count) Selected")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(palette.primaryText)
+                        .padding(.horizontal, 8)
+
+                    if !selectedNoteIDs.isEmpty {
+                        Menu {
+                            Button("Unfiled") { batchAssignSubject(nil) }
+                            ForEach(manifest.subjects) { subj in
+                                Button(subj.name) { batchAssignSubject(subj.id) }
+                            }
+                        } label: {
+                            Label("Move", systemImage: "folder")
+                                .font(.system(size: 13, weight: .medium))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        Button {
+                            for id in selectedNoteIDs { duplicateNote(id: id) }
+                            selectedNoteIDs.removeAll()
+                            isSelectingNotes = false
+                        } label: {
+                            Label("Duplicate", systemImage: "doc.on.doc")
+                                .font(.system(size: 13, weight: .medium))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        Button("Trash (\(selectedNoteIDs.count))", role: .destructive) {
+                            batchMoveToTrash()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+
+                    Button {
+                        isSelectingNotes = false
+                        selectedNoteIDs.removeAll()
+                    } label: {
+                        Text("Done")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(palette.accentBlue, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            } else {
+                Button {
+                    isGridView.toggle()
+                } label: {
+                    Image(systemName: isGridView ? "list.bullet" : "square.grid.2x2")
+                        .foregroundStyle(palette.secondaryText)
+                        .frame(width: 32, height: 32)
+                }
+
+                Menu {
+                    ForEach(NotesSortOption.allCases, id: \.self) { opt in
+                        Button {
+                            sortOption = opt
+                        } label: {
+                            if sortOption == opt {
+                                Label(opt.rawValue, systemImage: "checkmark")
+                            } else {
+                                Text(opt.rawValue)
+                            }
                         }
                     }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("Sort By")
+                            .font(.system(size: 13, weight: .medium))
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 10, weight: .semibold))
+                    }
+                    .foregroundStyle(palette.secondaryText)
                 }
-            } label: {
-                HStack(spacing: 4) {
-                    Text("Sort By")
-                        .font(.system(size: 13, weight: .medium))
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
+
+                Button {
+                    selectedNoteIDs.removeAll()
+                    isSelectingNotes = true
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "checkmark.circle")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text("Select Notes")
+                            .font(.system(size: 13, weight: .semibold))
+                    }
+                    .foregroundStyle(palette.accentBlue)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(palette.accentBlue.opacity(0.11), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(palette.accentBlue.opacity(0.45), lineWidth: 1)
+                    )
                 }
-                .foregroundStyle(palette.secondaryText)
+                .buttonStyle(.plain)
             }
 
             // Blue "+ New" menu matching IMG_0239 / IMG_0242
@@ -741,37 +822,46 @@ public struct LibraryRootView: View {
             ("Engineering Grid", .gridEngineering, .letter, .seamless),
             ("Small Grid (A4)", .gridSmall, .a4, .seamless),
             ("Cornell Study Notes", .cornell, .letter, .seamless),
+            ("Isometric", .isometric, .letter, .seamless),
+            ("Music Staff", .music, .letter, .seamless),
+            ("Checklist", .checklist, .letter, .seamless),
+            ("Penmanship", .penmanship, .letter, .seamless),
+            ("Day Planner", .dayPlanner, .letter, .seamless),
+            ("Week Planner", .weekPlanner, .letter, .seamless),
+            ("Storyboard (16:9)", .storyboard, .widescreen, .seamless),
             ("Blank Clean Paper", .blank, .letter, .seamless)
         ]
 
-        let paperIsDark = (selectedTemplatePaperColor == .dark)
+        let paperIsDark = selectedTemplatePaperColor.isDarkPaper
         let paperBg = Color(rgba: selectedTemplatePaperColor.lightColor)
 
         return VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 12) {
-                Text("Paper Tone")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(palette.primaryText)
-                ForEach(PaperThemeColor.allCases, id: \.self) { tone in
-                    let isSelected = (selectedTemplatePaperColor == tone)
-                    Button {
-                        selectedTemplatePaperColor = tone
-                    } label: {
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(Color(rgba: tone.lightColor))
-                                .frame(width: 18, height: 18)
-                                .overlay(Circle().stroke(palette.cardBorder, lineWidth: 1))
-                            Text(tone == .white ? "White" : (tone == .cream ? "Cream" : "Dark"))
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(palette.primaryText)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    Text("Paper Tone")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.primaryText)
+                    ForEach(PaperThemeColor.allCases, id: \.self) { tone in
+                        let isSelected = (selectedTemplatePaperColor == tone)
+                        Button {
+                            selectedTemplatePaperColor = tone
+                        } label: {
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(Color(rgba: tone.lightColor))
+                                    .frame(width: 18, height: 18)
+                                    .overlay(Circle().stroke(palette.cardBorder, lineWidth: 1))
+                                Text(tone.displayName)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(palette.primaryText)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Capsule().fill(isSelected ? palette.accentBlue.opacity(0.22) : palette.cardBackground))
+                            .overlay(Capsule().stroke(isSelected ? palette.accentBlue : palette.cardBorder, lineWidth: isSelected ? 1.5 : 1))
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Capsule().fill(isSelected ? palette.accentBlue.opacity(0.22) : palette.cardBackground))
-                        .overlay(Capsule().stroke(isSelected ? palette.accentBlue : palette.cardBorder, lineWidth: 1))
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             }
 
@@ -857,23 +947,24 @@ public struct LibraryRootView: View {
     private func notesList(notes: [NoteCardSummary]) -> some View {
         LazyVStack(spacing: 8) {
             ForEach(notes) { card in
+                let isSelected = selectedNoteIDs.contains(card.id)
                 HStack(spacing: 14) {
                     if isSelectingNotes {
                         selectionIndicator(for: card.id)
                     }
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(palette.isDark ? Color(rgba: palette.defaultPaperBackground) : .white)
+                    Color(rgba: card.paperColor.lightColor)
                         .frame(width: 44, height: 56)
                         .overlay(
                             CachedNoteThumbnailView(
                                 card: card,
                                 store: store,
-                                isDark: palette.isDark,
                                 contentMatchesTheme: manifest.settings.contentMatchesTheme
                             )
-                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .frame(width: 44, height: 56)
+                            .clipped()
                         )
-                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(palette.cardBorder, lineWidth: 1))
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(palette.cardBorder, lineWidth: 1))
 
                     VStack(alignment: .leading, spacing: 3) {
                         Text(card.title)
@@ -902,8 +993,14 @@ public struct LibraryRootView: View {
                     }
                 }
                 .padding(10)
-                .background(palette.cardBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(palette.cardBorder, lineWidth: 1))
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(isSelected ? palette.accentBlue.opacity(0.08) : palette.cardBackground)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(isSelected ? palette.accentBlue : palette.cardBorder, lineWidth: isSelected ? 2 : 1)
+                )
                 .contentShape(Rectangle())
                 .onTapGesture { handleCardTap(card) }
                 .contextMenu { noteContextMenu(card) }
@@ -914,33 +1011,39 @@ public struct LibraryRootView: View {
     private func noteCardView(_ card: NoteCardSummary) -> some View {
         let isSelected = selectedNoteIDs.contains(card.id)
         let cardContent = VStack(alignment: .leading, spacing: 8) {
-            ZStack(alignment: .topTrailing) {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(palette.isDark ? Color(rgba: palette.defaultPaperBackground) : Color.white)
+            ZStack {
+                Color(rgba: card.paperColor.lightColor)
                     .frame(height: 145)
                     .overlay(
-                        CachedNoteThumbnailView(
-                            card: card,
-                            store: store,
-                            isDark: palette.isDark,
-                            contentMatchesTheme: manifest.settings.contentMatchesTheme
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        GeometryReader { geo in
+                            CachedNoteThumbnailView(
+                                card: card,
+                                store: store,
+                                contentMatchesTheme: manifest.settings.contentMatchesTheme
+                            )
+                            .frame(width: geo.size.width, height: geo.size.height)
+                            .clipped()
+                        }
                     )
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .stroke(isSelected ? palette.accentBlue : palette.cardBorder, lineWidth: isSelected ? 2.5 : 1)
+                            .stroke(palette.cardBorder, lineWidth: 1)
                     )
-
-                if isSelectingNotes {
-                    selectionIndicator(for: card.id)
-                        .padding(8)
-                } else if card.isFavorite {
-                    Image(systemName: "star.fill")
-                        .font(.caption)
-                        .foregroundStyle(.yellow)
-                        .padding(8)
-                }
+                    .overlay(alignment: .topLeading) {
+                        if isSelectingNotes {
+                            selectionIndicator(for: card.id)
+                                .padding(8)
+                        }
+                    }
+                    .overlay(alignment: .topTrailing) {
+                        if !isSelectingNotes && card.isFavorite {
+                            Image(systemName: "star.fill")
+                                .font(.caption)
+                                .foregroundStyle(.yellow)
+                                .padding(8)
+                        }
+                    }
             }
 
             VStack(alignment: .leading, spacing: 2) {
@@ -973,8 +1076,14 @@ public struct LibraryRootView: View {
             }
         }
         .padding(10)
-        .background(palette.cardBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(isSelected ? palette.accentBlue : palette.cardBorder, lineWidth: isSelected ? 2 : 1))
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(isSelected ? palette.accentBlue.opacity(0.08) : palette.cardBackground)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(isSelected ? palette.accentBlue : palette.cardBorder, lineWidth: isSelected ? 2.2 : 1)
+        )
         .contentShape(Rectangle())
         .onTapGesture { handleCardTap(card) }
         .contextMenu { noteContextMenu(card) }
@@ -989,18 +1098,25 @@ public struct LibraryRootView: View {
     }
 
     private func selectionIndicator(for id: UUID) -> some View {
-        Image(systemName: selectedNoteIDs.contains(id) ? "checkmark.circle.fill" : "circle")
-            .foregroundStyle(selectedNoteIDs.contains(id) ? palette.accentBlue : palette.secondaryText)
+        let selected = selectedNoteIDs.contains(id)
+        return ZStack {
+            Circle()
+                .fill(selected ? palette.accentBlue : Color.white.opacity(0.85))
+                .frame(width: 24, height: 24)
+                .overlay(
+                    Circle().stroke(selected ? palette.accentBlue : Color.gray.opacity(0.5), lineWidth: 1.5)
+                )
+            if selected {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.white)
+            }
+        }
+        .shadow(color: .black.opacity(0.14), radius: 3, y: 1)
     }
 
     @ViewBuilder
     private func noteContextMenu(_ card: NoteCardSummary) -> some View {
-        Button {
-            toggleFavorite(id: card.id)
-        } label: {
-            Label(card.isFavorite ? "Unfavorite" : "Favorite", systemImage: card.isFavorite ? "star.slash" : "star")
-        }
-
         Button {
             renameTargetID = card.id
             renameTitleDraft = card.title
@@ -1008,18 +1124,62 @@ public struct LibraryRootView: View {
             Label("Rename", systemImage: "pencil")
         }
 
-        Menu("Move to Subject") {
-            Button("Unfiled") { assignNote(noteID: card.id, toSubject: nil) }
-            ForEach(manifest.subjects) { subj in
-                Button(subj.name) { assignNote(noteID: card.id, toSubject: subj.id) }
-            }
-        }
-
         Button {
             duplicateNote(id: card.id)
         } label: {
             Label("Duplicate", systemImage: "doc.on.doc")
         }
+
+        Button {
+            toggleFavorite(id: card.id)
+        } label: {
+            Label(card.isFavorite ? "Unfavorite" : "Favorite", systemImage: card.isFavorite ? "star.slash" : "star")
+        }
+
+        Button {
+            coverPickerCard = card
+        } label: {
+            Label(card.coverSpec == nil ? "Add Note Cover" : "Edit Note Cover", systemImage: "book.closed")
+        }
+
+        Divider()
+
+        Button {
+            exportNoteFromLibrary(card: card, format: .pdf)
+        } label: {
+            Label("Export", systemImage: "square.and.arrow.up")
+        }
+
+        Menu {
+            Button {
+                exportNoteFromLibrary(card: card, format: .pdf)
+            } label: {
+                Label("PDF (.pdf)", systemImage: "doc.richtext")
+            }
+            Button {
+                exportNoteFromLibrary(card: card, format: .veritas)
+            } label: {
+                Label("Veritas Note (.veritas)", systemImage: "doc.zipper")
+            }
+            Button {
+                exportNoteFromLibrary(card: card, format: .png)
+            } label: {
+                Label("Images (.png)", systemImage: "photo.on.rectangle")
+            }
+        } label: {
+            Label("Export as...", systemImage: "arrow.up.doc")
+        }
+
+        Menu {
+            Button("Unfiled") { assignNote(noteID: card.id, toSubject: nil) }
+            ForEach(manifest.subjects) { subj in
+                Button(subj.name) { assignNote(noteID: card.id, toSubject: subj.id) }
+            }
+        } label: {
+            Label("Move to Subject", systemImage: "folder")
+        }
+
+        Divider()
 
         Button(role: .destructive) {
             moveNoteToTrash(id: card.id)
@@ -1325,17 +1485,77 @@ public struct LibraryRootView: View {
         }
     }
 
+    private func applyNoteCover(noteID: UUID, spec: VeritasCoverSpec?) {
+        guard var doc = try? store.loadDocument(id: noteID) else { return }
+        doc.coverSpec = spec
+        doc.modifiedAt = Date()
+        try? store.saveDocument(doc)
+        if let idx = manifest.summaries.firstIndex(where: { $0.id == noteID }) {
+            manifest.summaries[idx] = NoteCardSummary(from: doc)
+        }
+        ThumbnailMemoryCache.shared.invalidate(noteID: noteID)
+        store.removeThumbnails(for: noteID)
+        persistManifest()
+    }
+
+    private enum LibraryExportFormat {
+        case pdf, veritas, png
+    }
+
+    private func exportNoteFromLibrary(card: NoteCardSummary, format: LibraryExportFormat) {
+        guard let doc = try? store.loadDocument(id: card.id) else {
+            importErrorAlertMessage = "Could not load note for export."
+            return
+        }
+        let assetDir = store.assetDirectory(for: doc.id)
+        let safeTitle = doc.title.replacingOccurrences(of: "/", with: "-")
+        do {
+            switch format {
+            case .pdf:
+                let data = PDFAndExportManager.exportVectorPDF(document: doc, assetDirectory: assetDir)
+                let outURL = FileManager.default.temporaryDirectory.appendingPathComponent("\(safeTitle).pdf")
+                try data.write(to: outURL, options: .atomic)
+                libraryShareURLs = [outURL]
+            case .veritas:
+                let data = try PDFAndExportManager.exportVeritasArchive(document: doc, assetDirectory: assetDir)
+                let outURL = FileManager.default.temporaryDirectory.appendingPathComponent("\(safeTitle).veritas")
+                try data.write(to: outURL, options: .atomic)
+                libraryShareURLs = [outURL]
+            case .png:
+                let imgs = PDFAndExportManager.exportPageImages(document: doc, assetDirectory: assetDir)
+                var urls: [URL] = []
+                for (idx, data) in imgs.enumerated() {
+                    let suffix = imgs.count > 1 ? "_Page\(idx + 1)" : ""
+                    let u = FileManager.default.temporaryDirectory.appendingPathComponent("\(safeTitle)\(suffix).png")
+                    try data.write(to: u, options: .atomic)
+                    urls.append(u)
+                }
+                if urls.isEmpty {
+                    importErrorAlertMessage = "This note has no non-empty pages to export as images."
+                } else {
+                    libraryShareURLs = urls
+                }
+            }
+        } catch {
+            importErrorAlertMessage = "Export failed: \(error.localizedDescription)"
+        }
+    }
+
     private func applyRename() {
         guard let targetID = renameTargetID else { return }
         let clean = renameTitleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { renameTargetID = nil; return }
+        let now = Date()
         if let idx = manifest.summaries.firstIndex(where: { $0.id == targetID }) {
             manifest.summaries[idx].title = clean
+            manifest.summaries[idx].modifiedAt = now
         }
         if var doc = try? store.loadDocument(id: targetID) {
             doc.title = clean
-            doc.modifiedAt = Date()
+            doc.modifiedAt = now
             try? store.saveDocument(doc)
+            ThumbnailMemoryCache.shared.invalidate(noteID: targetID)
+            store.removeThumbnails(for: targetID)
             ocrIndexer.indexEntireDocument(doc)
         }
         renameTargetID = nil
@@ -1372,33 +1592,54 @@ public struct LibraryRootView: View {
 
 // MARK: - Asynchronous Cached Note Thumbnail Loader (Zero Main-Thread Lag)
 
-private final class ThumbnailMemoryCache: @unchecked Sendable {
+final class ThumbnailMemoryCache: @unchecked Sendable {
     static let shared = ThumbnailMemoryCache()
     private let cache = NSCache<NSString, UIImage>()
+    private let lock = NSLock()
+    private var keysByNote: [UUID: Set<String>] = [:]
 
     func image(for key: String) -> UIImage? {
         cache.object(forKey: key as NSString)
     }
 
-    func store(_ img: UIImage, for key: String) {
+    func store(_ img: UIImage, for key: String, noteID: UUID) {
+        lock.lock()
+        var set = keysByNote[noteID] ?? []
+        set.insert(key)
+        keysByNote[noteID] = set
+        lock.unlock()
         cache.setObject(img, forKey: key as NSString)
+    }
+
+    func invalidate(noteID: UUID) {
+        lock.lock()
+        let keys = keysByNote.removeValue(forKey: noteID) ?? []
+        lock.unlock()
+        for k in keys {
+            cache.removeObject(forKey: k as NSString)
+        }
     }
 }
 
 private struct CachedNoteThumbnailView: View {
     let card: NoteCardSummary
     let store: VeritasLibraryStore
-    let isDark: Bool
     let contentMatchesTheme: Bool
 
     @State private var renderedImage: UIImage?
 
+    private var coverSignature: String {
+        guard let c = card.coverSpec else { return "none" }
+        return "\(c.style.rawValue)_\(c.clothColor.rawValue)_\(c.risoInk.rawValue)_\(c.risoPattern.rawValue)"
+    }
+
     private var themeVariantTag: String {
-        "\(isDark ? "dark" : "light")_\(contentMatchesTheme ? "a" : "r")"
+        "\(card.paperColor.rawValue)_\(coverSignature)_\(contentMatchesTheme ? "a" : "r")"
     }
 
     private var cacheKey: String {
-        "\(card.id.uuidString)_\(Int(card.modifiedAt.timeIntervalSince1970))_\(themeVariantTag)"
+        let modMs = Int64((card.modifiedAt.timeIntervalSince1970 * 1000.0).rounded())
+        return "\(card.id.uuidString)_\(modMs)_\(themeVariantTag)"
     }
 
     var body: some View {
@@ -1426,7 +1667,7 @@ private struct CachedNoteThumbnailView: View {
 
         let thumbURL = store.thumbnailURL(for: card.id, variant: themeVariantTag)
         let img: UIImage? = await Task.detached(priority: .utility) {
-            // Fast path: check theme-specific disk PNG if newer than card.modifiedAt
+            // Fast path: check paper-theme-specific disk PNG if newer than card.modifiedAt
             if let attrs = try? FileManager.default.attributesOfItem(atPath: thumbURL.path),
                let modDate = attrs[.modificationDate] as? Date,
                modDate >= card.modifiedAt,
@@ -1434,7 +1675,7 @@ private struct CachedNoteThumbnailView: View {
                 return diskImg
             }
             guard let doc = try? store.loadDocument(id: card.id) else { return nil }
-            let rendered = Self.renderThumbnailImage(doc: doc, store: store, isDark: isDark, contentMatchesTheme: contentMatchesTheme)
+            let rendered = Self.renderThumbnailImage(doc: doc, store: store, contentMatchesTheme: contentMatchesTheme)
             if let png = rendered.pngData() {
                 try? png.write(to: thumbURL, options: .atomic)
             }
@@ -1442,7 +1683,7 @@ private struct CachedNoteThumbnailView: View {
         }.value
 
         if let img {
-            ThumbnailMemoryCache.shared.store(img, for: key)
+            ThumbnailMemoryCache.shared.store(img, for: key, noteID: card.id)
             renderedImage = img
         }
     }
@@ -1450,17 +1691,27 @@ private struct CachedNoteThumbnailView: View {
     nonisolated private static func renderThumbnailImage(
         doc: VeritasDocument,
         store: VeritasLibraryStore,
-        isDark: Bool,
         contentMatchesTheme: Bool
     ) -> UIImage {
         let size = CGSize(width: 280, height: 200)
+        if let cover = doc.coverSpec, cover.style == .cloth || cover.style == .print {
+            return VeritasCoverRenderer.render(
+                spec: cover,
+                title: doc.title,
+                notebookID: doc.id,
+                size: size,
+                scale: 2.0
+            )
+        }
+
         let format = UIGraphicsImageRendererFormat()
         format.scale = 2.0
         let renderer = UIGraphicsImageRenderer(size: size, format: format)
 
         return renderer.image { ctx in
             let cg = ctx.cgContext
-            let bgColor: UIColor = isDark ? UIColor(red: 0.06, green: 0.06, blue: 0.08, alpha: 1.0) : UIColor(rgba: doc.paperColor.lightColor)
+            let isPaperDark = doc.paperColor.isDarkPaper
+            let bgColor = UIColor(rgba: doc.paperColor.lightColor)
             bgColor.setFill()
             ctx.fill(CGRect(origin: .zero, size: size))
 
@@ -1480,6 +1731,41 @@ private struct CachedNoteThumbnailView: View {
                 cg.translateBy(x: 0, y: size.height)
                 cg.scaleBy(x: size.width / uprightW, y: -(size.height / uprightH))
                 pdfPage.draw(with: .cropBox, to: cg)
+                cg.restoreGState()
+            } else if doc.paperPattern != .blank {
+                // Draw subtle template lines/dots matching the note's own paper theme
+                let patCol = UIColor(rgba: doc.paperColor.patternColor)
+                cg.saveGState()
+                cg.setStrokeColor(patCol.cgColor)
+                cg.setFillColor(patCol.cgColor)
+                cg.setLineWidth(0.5)
+                switch doc.paperPattern {
+                case .dotsSmall, .dotsMedium:
+                    let step: CGFloat = doc.paperPattern == .dotsSmall ? 14 : 20
+                    for y in stride(from: step, to: size.height, by: step) {
+                        for x in stride(from: step, to: size.width, by: step) {
+                            cg.fillEllipse(in: CGRect(x: x - 0.8, y: y - 0.8, width: 1.6, height: 1.6))
+                        }
+                    }
+                case .gridSmall, .gridEngineering, .isometric:
+                    let step: CGFloat = 18
+                    for x in stride(from: step, to: size.width, by: step) {
+                        cg.move(to: CGPoint(x: x, y: 0))
+                        cg.addLine(to: CGPoint(x: x, y: size.height))
+                    }
+                    for y in stride(from: step, to: size.height, by: step) {
+                        cg.move(to: CGPoint(x: 0, y: y))
+                        cg.addLine(to: CGPoint(x: size.width, y: y))
+                    }
+                    cg.strokePath()
+                default:
+                    let step: CGFloat = 18
+                    for y in stride(from: step, to: size.height, by: step) {
+                        cg.move(to: CGPoint(x: 0, y: y))
+                        cg.addLine(to: CGPoint(x: size.width, y: y))
+                    }
+                    cg.strokePath()
+                }
                 cg.restoreGState()
             }
 
@@ -1506,10 +1792,12 @@ private struct CachedNoteThumbnailView: View {
                 scale = min(Double(size.width) / pageW, Double(size.height) / pageH)
             }
 
+            let hasPDF0 = doc.pages.first?.pdfAssetFilename != nil
             cg.setLineCap(.round)
             cg.setLineJoin(.round)
             for s in pageStrokes {
-                let col = (isDark && contentMatchesTheme && s.tool != .highlighter) ? s.color.invertedForDarkPaper() : s.color
+                let shouldInvert = !hasPDF0 && isPaperDark && contentMatchesTheme && s.tool != .highlighter
+                let col = shouldInvert ? s.color.invertedForDarkPaper() : s.color
                 cg.setStrokeColor(UIColor(rgba: col).cgColor)
                 cg.setLineWidth(max(0.8, CGFloat(s.baseWidth * scale)))
                 for seg in s.segments {
@@ -1524,6 +1812,16 @@ private struct CachedNoteThumbnailView: View {
             }
         }
     }
+}
+
+private struct LibraryActivityShareSheet: UIViewControllerRepresentable {
+    let activityItems: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
 // MARK: - External File Picker (.ntb / .note / .pdf)

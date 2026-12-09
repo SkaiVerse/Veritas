@@ -126,6 +126,7 @@ public struct VeritasApp: App {
 
     private func saveUpdatedDocument(_ doc: VeritasDocument, immediate: Bool = false) {
         syncSummary(for: doc)
+        ThumbnailMemoryCache.shared.invalidate(noteID: doc.id)
         if immediate {
             try? store.saveDocument(doc)
             store.removeThumbnails(for: doc.id)
