@@ -611,4 +611,55 @@ final class InkPhysicsTests: XCTestCase {
             XCTAssertEqual(minX, -(5.0 + expectedFeather), accuracy: 0.02)
         }
     }
+
+    func testStartBackfillMonotonicClampAndLiveMatch() {
+        var preset = InkCalibrationPreset.notabilityDefault
+        preset.stabilizationStrength = 1.0
+        let size12 = InkCalibrationPreset.notabilityPenWidths[11]
+        let builder = LiveInkStrokeBuilder(tool: .fountain, color: .black, baseWidth: size12, preset: preset)
+
+        // Simulate fast horizontal stroke (720 pt/s, 3pt per 1/240s) streamed frame by frame
+        var samples: [StrokeInputSample] = []
+        for i in 0..<40 {
+            samples.append(StrokeInputSample(
+                position: Vec2(Double(i) * 3.0, 100.0),
+                timestamp: Double(i) * (1.0 / 240.0),
+                force: 1.0
+            ))
+        }
+        for start in stride(from: 0, to: samples.count, by: 3) {
+            builder.appendCoalesced(Array(samples[start..<min(start + 3, samples.count)]))
+        }
+
+        let live = builder.currentCommittedSegments()
+        let finalStroke = builder.finalizeStroke()
+        XCTAssertGreaterThan(live.count, 10)
+
+        // No velocity=0 full-width bubble at start (must start thinner than full baseWidth * 0.72)
+        let startTip = live.first!.width0
+        let midW = live[live.count / 2].width0
+        XCTAssertLessThan(startTip, size12 * 0.72)
+        XCTAssertEqual(startTip / midW, preset.fountainStartTaperFloor, accuracy: 0.05)
+
+        // Monotonic non-decreasing widths over first ~0.5x width (12pt)
+        var arc = 0.0
+        var prevW = live[0].width0
+        for seg in live {
+            if arc > size12 * 0.5 { break }
+            XCTAssertLessThanOrEqual(prevW, seg.width0 + 0.02)
+            XCTAssertLessThanOrEqual(seg.width0, seg.width1 + 0.02)
+            prevW = seg.width1
+            arc += seg.p0.distance(to: seg.p1)
+        }
+
+        // Live start width matches final stroke start width identically
+        XCTAssertEqual(live.first!.width0, finalStroke.segments.first!.width0, accuracy: 0.001)
+
+        // Single-tap dot retains full baseWidth
+        let dotBuilder = LiveInkStrokeBuilder(tool: .fountain, color: .black, baseWidth: size12, preset: preset)
+        dotBuilder.appendCoalesced([StrokeInputSample(position: Vec2(50, 50), timestamp: 0.0, force: 1.0)])
+        let dotStroke = dotBuilder.finalizeStroke()
+        XCTAssertEqual(dotStroke.segments.count, 1)
+        XCTAssertEqual(dotStroke.segments[0].width0, size12, accuracy: 0.01)
+    }
 }

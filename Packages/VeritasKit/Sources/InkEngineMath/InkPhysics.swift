@@ -68,6 +68,43 @@ public enum InkWidthPhysics {
         }
     }
 
+    /// Clamps widths over the first ~0.5x stroke width monotonically non-decreasing so slow initial samples never create a wide start bubble.
+    public static func applyStartMonotonicClamp(
+        to segments: inout [CubicInkSegment],
+        tool: InkToolKind,
+        baseWidth: Double
+    ) {
+        guard tool == .fountain || tool == .calligraphy else { return }
+        guard !segments.isEmpty else { return }
+
+        var cumulative = [Double](repeating: 0, count: segments.count + 1)
+        for i in 0..<segments.count {
+            cumulative[i + 1] = cumulative[i] + max(segments[i].p0.distance(to: segments[i].p1), 0.001)
+        }
+        let totalLen = cumulative.last ?? 0
+        guard totalLen > 1.0 else { return }
+
+        let span = max(0.5 * baseWidth, 4.0)
+        let targetArc = min(span, totalLen * 0.90)
+        var boundaryVertex = segments.count
+        for v in 1...segments.count {
+            if cumulative[v] >= targetArc {
+                boundaryVertex = v
+                break
+            }
+        }
+        guard boundaryVertex >= 1 else { return }
+
+        var runningMin = segments[boundaryVertex - 1].width1
+        for k in stride(from: boundaryVertex - 1, through: 0, by: -1) {
+            runningMin = min(runningMin, segments[k].width0)
+            segments[k].width0 = runningMin
+            if k < boundaryVertex - 1 {
+                segments[k].width1 = segments[k + 1].width0
+            }
+        }
+    }
+
     /// Computes clean lift-off / entry taper profile so start and end flow smoothly into circular caps at every stabilization level.
     public static func applyTaper(
         to segments: inout [CubicInkSegment],
@@ -75,7 +112,9 @@ public enum InkWidthPhysics {
         startTaperLength: Double,
         endTaperLength: Double,
         applyStart: Bool = true,
-        applyEnd: Bool = true
+        applyEnd: Bool = true,
+        startFloorOverride: Double? = nil,
+        endFloorOverride: Double? = nil
     ) {
         guard tool == .fountain || tool == .calligraphy || tool == .pen else { return }
         guard !segments.isEmpty else { return }
@@ -99,9 +138,9 @@ public enum InkWidthPhysics {
             effStartLen = max(0.0, startTaperLength)
             effEndLen = max(0.0, endTaperLength)
         } else {
-            // Width-relative smooth cosine taper for fountain / calligraphy (start ~0.5x width -> 0.85, end ~1.0x width -> 0.70)
-            startFloor = 0.85
-            endFloor = 0.70
+            // Width-relative smooth cosine taper for fountain / calligraphy (start ~0.5x width -> 0.82, end ~1.0x width -> 0.70)
+            startFloor = startFloorOverride ?? InkCalibrationPreset.notabilityDefault.fountainStartTaperFloor
+            endFloor = endFloorOverride ?? 0.70
             let refW0 = max(segments.first?.width0 ?? 1.0, 1.0)
             let refW1 = max(segments.last?.width1 ?? 1.0, 1.0)
             let rawStart = max(0.0, startTaperLength) * refW0
@@ -226,6 +265,7 @@ public final class LiveInkStrokeBuilder {
     private var speculativeSegments: [CubicInkSegment] = []
     private var predictedSegments: [CubicInkSegment] = []
     private var pendingTip: (sample: StrokeInputSample, width: Double)?
+    private var startSpeedResolved: Bool = false
 
     public init(
         strokeID: UUID = UUID(),
@@ -296,6 +336,87 @@ public final class LiveInkStrokeBuilder {
         }
     }
 
+    private func backfillEarlyWidths() {
+        let count = committedSamples.count
+        guard count >= 2 || (count == 1 && pendingTip != nil) else { return }
+
+        var totalDist = 0.0
+        for i in 1..<count {
+            totalDist += committedSamples[i - 1].position.distance(to: committedSamples[i].position)
+        }
+        if let tip = pendingTip, let last = committedSamples.last {
+            totalDist += last.position.distance(to: tip.sample.position)
+        }
+        let endTime = pendingTip?.sample.timestamp ?? committedSamples.last!.timestamp
+        let elapsed = max(endTime - committedSamples[0].timestamp, 0.004)
+        let earlySpeed = min(totalDist / elapsed, 1200.0)
+
+        velocitySmoother.reset()
+        for i in 0..<count {
+            let s = committedSamples[i]
+            let angle: Double
+            if i + 1 < count {
+                let d = committedSamples[i + 1].position - s.position
+                angle = d.lengthSquared > 1e-8 ? atan2(d.y, d.x) : nibAngle
+            } else if i > 0 {
+                let d = s.position - committedSamples[i - 1].position
+                angle = d.lengthSquared > 1e-8 ? atan2(d.y, d.x) : nibAngle
+            } else if let tip = pendingTip {
+                let d = tip.sample.position - s.position
+                angle = d.lengthSquared > 1e-8 ? atan2(d.y, d.x) : nibAngle
+            } else {
+                angle = nibAngle
+            }
+
+            let speed: Double
+            if i == 0 {
+                speed = earlySpeed
+            } else {
+                let segDist = committedSamples[i].position.distance(to: committedSamples[i - 1].position)
+                let segDt = max(committedSamples[i].timestamp - committedSamples[i - 1].timestamp, 1.0 / 240.0)
+                let vLocal = min(segDist / segDt, 1200.0)
+                speed = 0.45 * earlySpeed + 0.55 * vLocal
+            }
+
+            let rawW = InkWidthPhysics.computeWidth(
+                tool: tool,
+                baseWidth: baseWidth,
+                velocity: speed,
+                force: s.force,
+                altitude: s.altitude,
+                azimuth: s.azimuth,
+                tangentAngle: angle,
+                nibAngle: nibAngle,
+                preset: preset
+            )
+            committedWidths[i] = tool == .fountain ? velocitySmoother.smooth(multiplier: rawW) : rawW
+        }
+
+        if let tip = pendingTip, let lastSample = committedSamples.last {
+            let tipDist = tip.sample.position.distance(to: lastSample.position)
+            let tipDt = max(tip.sample.timestamp - lastSample.timestamp, 1.0 / 240.0)
+            let tipSpeed = min(tipDist / tipDt, 1200.0)
+            let d = tip.sample.position - lastSample.position
+            let angle = d.lengthSquared > 1e-8 ? atan2(d.y, d.x) : nibAngle
+            let rawTipW = InkWidthPhysics.computeWidth(
+                tool: tool,
+                baseWidth: baseWidth,
+                velocity: 0.45 * earlySpeed + 0.55 * tipSpeed,
+                force: tip.sample.force,
+                altitude: tip.sample.altitude,
+                azimuth: tip.sample.azimuth,
+                tangentAngle: angle,
+                nibAngle: nibAngle,
+                preset: preset
+            )
+            let smoothedTipW = tool == .fountain ? velocitySmoother.smooth(multiplier: rawTipW) : rawTipW
+            pendingTip = (tip.sample, smoothedTipW)
+            lastFilteredSample = (tip.sample, smoothedTipW)
+        } else if let lastSample = committedSamples.last, let lastW = committedWidths.last {
+            lastFilteredSample = (lastSample, lastW)
+        }
+    }
+
     public func appendCoalesced(_ samples: [StrokeInputSample]) {
         pointFilter.updateParameters(
             minCutoff: preset.oneEuroMinCutoff,
@@ -307,7 +428,8 @@ public final class LiveInkStrokeBuilder {
             let filtered = pointFilter.filter(sample: raw, stabilizationStrength: preset.stabilizationStrength)
 
             guard let prevFiltered = lastFilteredSample else {
-                let initialW = InkWidthPhysics.computeWidth(
+                // Keep provisional touch-down width outside velocitySmoother; early knots backfill once motion arrives (a 1-tap dot retains baseWidth).
+                let provisionalW = InkWidthPhysics.computeWidth(
                     tool: tool,
                     baseWidth: baseWidth,
                     velocity: 0,
@@ -318,10 +440,10 @@ public final class LiveInkStrokeBuilder {
                     nibAngle: nibAngle,
                     preset: preset
                 )
-                let w = tool == .fountain ? velocitySmoother.smooth(multiplier: initialW) : initialW
-                lastFilteredSample = (filtered, w)
-                appendResampledKnot(sample: filtered, width: w, forceAnchor: true)
+                lastFilteredSample = (filtered, provisionalW)
+                appendResampledKnot(sample: filtered, width: provisionalW, forceAnchor: true)
                 pendingTip = nil
+                startSpeedResolved = false
                 continue
             }
 
@@ -346,7 +468,7 @@ public final class LiveInkStrokeBuilder {
                 nibAngle: nibAngle,
                 preset: preset
             )
-            let w = tool == .fountain ? velocitySmoother.smooth(multiplier: rawWidth) : rawWidth
+            let w = (!startSpeedResolved || tool != .fountain) ? rawWidth : velocitySmoother.smooth(multiplier: rawWidth)
 
             // Detect sharp corner at staged tip before inserting smoothed tail so M/N/W/7/Z vertices lock cleanly
             var isSharpCorner = false
@@ -376,6 +498,15 @@ public final class LiveInkStrokeBuilder {
             } else {
                 pendingTip = (filtered, w)
             }
+
+            if !startSpeedResolved {
+                backfillEarlyWidths()
+                let endT = pendingTip?.sample.timestamp ?? committedSamples.last?.timestamp ?? filtered.timestamp
+                let elapsed = endT - committedSamples[0].timestamp
+                if (committedSamples.count >= 4 && elapsed >= 0.012) || (committedSamples.count >= 2 && elapsed >= 0.025) {
+                    startSpeedResolved = true
+                }
+            }
         }
         rebuildTrailingCurves()
     }
@@ -396,6 +527,7 @@ public final class LiveInkStrokeBuilder {
             result.append(tail)
         }
         if !result.isEmpty {
+            InkWidthPhysics.applyStartMonotonicClamp(to: &result, tool: tool, baseWidth: baseWidth)
             // Mirror start taper live so stroke starts never shift width on lift-off
             InkWidthPhysics.applyTaper(
                 to: &result,
@@ -403,7 +535,8 @@ public final class LiveInkStrokeBuilder {
                 startTaperLength: preset.taperStartLength,
                 endTaperLength: preset.taperEndLength,
                 applyStart: true,
-                applyEnd: false
+                applyEnd: false,
+                startFloorOverride: tool == .pen ? nil : preset.fountainStartTaperFloor
             )
         }
         return result
@@ -444,6 +577,10 @@ public final class LiveInkStrokeBuilder {
             )
             all = [dot]
         } else {
+            if committedSamples.count >= 2 && !startSpeedResolved {
+                backfillEarlyWidths()
+                startSpeedResolved = true
+            }
             rebuildTrailingCurves(finalizing: true)
             let anchors = detectAnchorsOnUnsmoothed().anchors
             all = finalizedSegments
@@ -453,11 +590,13 @@ public final class LiveInkStrokeBuilder {
                     all.append(fitCatmullRomSegment(samples: fairedSamples, widths: committedWidths, anchors: anchors, index: i))
                 }
             }
+            InkWidthPhysics.applyStartMonotonicClamp(to: &all, tool: tool, baseWidth: baseWidth)
             InkWidthPhysics.applyTaper(
                 to: &all,
                 tool: tool,
                 startTaperLength: preset.taperStartLength,
-                endTaperLength: preset.taperEndLength
+                endTaperLength: preset.taperEndLength,
+                startFloorOverride: tool == .pen ? nil : preset.fountainStartTaperFloor
             )
         }
 
@@ -694,7 +833,7 @@ public final class LiveInkStrokeBuilder {
 
         if !finalizing {
             let frozenEndIndex = finalizedSegments.count
-            let desiredFreezeIndex = max(0, n - 1 - dynamicLookahead)
+            let desiredFreezeIndex = startSpeedResolved ? max(0, n - 1 - dynamicLookahead) : 0
             if desiredFreezeIndex > frozenEndIndex {
                 for i in frozenEndIndex..<desiredFreezeIndex {
                     finalizedSegments.append(fitCatmullRomSegment(samples: fairedSamples, widths: committedWidths, anchors: detected.anchors, index: i))
