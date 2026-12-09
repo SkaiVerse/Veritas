@@ -293,7 +293,7 @@ public struct NoteCoverPickerSheet: View {
                                     Circle()
                                         .fill(Color(hex: ink.hexRGB))
                                         .frame(width: 28, height: 28)
-                                        .overlay(Circle().stroke(draftSpec.primaryInk == ink ? palette.accentBlue : .clear, lineWidth: 2.5))
+                                        .overlay(Circle().stroke(draftSpec.primaryInk == ink ? palette.accentBlue : Color.clear, lineWidth: 2.5))
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -307,7 +307,7 @@ public struct NoteCoverPickerSheet: View {
                                     Circle()
                                         .fill(Color(hex: ink.hexRGB))
                                         .frame(width: 28, height: 28)
-                                        .overlay(Circle().stroke(draftSpec.secondaryInk == ink ? palette.accentBlue : .clear, lineWidth: 2.5))
+                                        .overlay(Circle().stroke(draftSpec.secondaryInk == ink ? palette.accentBlue : Color.clear, lineWidth: 2.5))
                                 }
                                 .buttonStyle(.plain)
                             }

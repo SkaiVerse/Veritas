@@ -272,7 +272,7 @@ public struct NoteEditorView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay(
                     RoundedRectangle(cornerRadius: 2)
-                        .stroke(secondaryDocument != nil && !focusedSplitPaneIsSecondary ? palette.accentBlue.opacity(0.45) : .clear, lineWidth: 2)
+                        .stroke(secondaryDocument != nil && !focusedSplitPaneIsSecondary ? palette.accentBlue.opacity(0.45) : Color.clear, lineWidth: 2)
                         .allowsHitTesting(false)
                 )
             if let secondaryBinding = secondaryDocumentBinding {
@@ -1654,7 +1654,7 @@ public struct NoteEditorView: View {
     private func textBoxOverlaysLayer(lassoShiftedBoxes: Set<UUID>, zFilterBelowInk: Bool) -> some View {
         let inkZ = document.inkZOrder
         // B. Word-Style Continuous Type Blocks + UUID-safe bindings (zero index-out-of-range crashes!)
-        return ForEach(document.textBoxes.filter { zFilterBelowInk ? ($0.zOrder < inkZ) : ($0.zOrder >= inkZ) }, id: \.id) { box in
+        ForEach(document.textBoxes.filter { zFilterBelowInk ? ($0.zOrder < inkZ) : ($0.zOrder >= inkZ) }, id: \.id) { box in
             let isLassoMoving = lassoShiftedBoxes.contains(box.id) && !box.isLocked
             let dxCanvas = isLassoMoving ? lassoDragTranslationCanvas.x : 0
             let dyCanvas = isLassoMoving ? lassoDragTranslationCanvas.y : 0
@@ -7250,8 +7250,8 @@ private struct SecondarySplitPaneView: View {
                         start: pts[0],
                         end: pts[pts.count - 1],
                         points: pts,
-                        color: activeTapeColor,
-                        thickness: activeTapeThickness
+                        thickness: activeTapeThickness,
+                        color: activeTapeColor
                     ))
                     updated.modifiedAt = Date()
                     document = updated
@@ -7336,7 +7336,7 @@ private struct SecondarySplitPaneView: View {
         }
         .overlay(
             RoundedRectangle(cornerRadius: 2)
-                .stroke(isFocusedPane ? palette.accentBlue.opacity(0.45) : .clear, lineWidth: 2)
+                .stroke(isFocusedPane ? palette.accentBlue.opacity(0.45) : Color.clear, lineWidth: 2)
                 .allowsHitTesting(false)
         )
         .onAppear {

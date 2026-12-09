@@ -203,4 +203,8 @@ extension UIColor {
     public convenience init(rgba: ColorRGBA) {
         self.init(red: CGFloat(rgba.r), green: CGFloat(rgba.g), blue: CGFloat(rgba.b), alpha: CGFloat(rgba.a))
     }
+
+    public convenience init(hex: String, alpha: Double = 1.0) {
+        self.init(rgba: ColorRGBA(hex: hex, alpha: alpha))
+    }
 }
