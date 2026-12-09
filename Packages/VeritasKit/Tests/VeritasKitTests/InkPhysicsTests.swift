@@ -781,4 +781,53 @@ final class InkPhysicsTests: XCTestCase {
             }
         }
     }
+
+    func testPressureSensitivityProducesStrongWidthVariationAcrossToolsWhenEnabled() {
+        let preset = InkCalibrationPreset.notabilityDefault
+        let baseW = 6.0
+
+        for tool in [InkToolKind.pen, InkToolKind.fountain, InkToolKind.calligraphy] {
+            let lightBuilder = LiveInkStrokeBuilder(
+                tool: tool,
+                color: .black,
+                baseWidth: baseW,
+                preset: preset,
+                usePressure: true
+            )
+            let heavyBuilder = LiveInkStrokeBuilder(
+                tool: tool,
+                color: .black,
+                baseWidth: baseW,
+                preset: preset,
+                usePressure: true
+            )
+            var lightSamples: [StrokeInputSample] = []
+            var heavySamples: [StrokeInputSample] = []
+            for i in 0..<24 {
+                let x = Double(i) * 4.0
+                let y = 40.0 + sin(Double(i) * 0.2) * 8.0
+                let t = Double(i) * (1.0 / 120.0)
+                lightSamples.append(StrokeInputSample(position: Vec2(x, y), timestamp: t, force: 0.25))
+                heavySamples.append(StrokeInputSample(position: Vec2(x, y), timestamp: t, force: 2.20))
+            }
+            lightBuilder.appendCoalesced(lightSamples)
+            heavyBuilder.appendCoalesced(heavySamples)
+            let lightMid = lightBuilder.finalizeStroke().segments[12].width0
+            let heavyMid = heavyBuilder.finalizeStroke().segments[12].width0
+            XCTAssertGreaterThan(heavyMid / max(lightMid, 0.01), 1.8, "Expected strong pressure ratio for \(tool)")
+
+            // When disabled (false), heavy and light strokes remain uniform in force response
+            let offLight = InkWidthPhysics.computeWidth(
+                tool: tool, baseWidth: baseW, velocity: 350.0, force: 0.25,
+                altitude: .pi * 0.5, azimuth: 0, tangentAngle: .pi * 0.25, nibAngle: 0,
+                preset: preset, usePressure: false
+            )
+            let offHeavy = InkWidthPhysics.computeWidth(
+                tool: tool, baseWidth: baseW, velocity: 350.0, force: 2.20,
+                altitude: .pi * 0.5, azimuth: 0, tangentAngle: .pi * 0.25, nibAngle: 0,
+                preset: preset, usePressure: false
+            )
+            XCTAssertEqual(offLight, offHeavy, accuracy: 0.001)
+        }
+    }
 }

@@ -32,6 +32,7 @@ public struct PencilSqueezeArchMenu: View {
 
     @State private var archMode: ArchMode = .tools
     @State private var customColor: Color = .blue
+    @State private var showFullColorSwatchPopover = false
 
     // Exact arc geometry fitted to reference screenshot:
     // Centerline radius R = 192pt, tube half-width = 27pt (54pt capsule), start = -168 deg, end = -53.5 deg
@@ -90,7 +91,7 @@ public struct PencilSqueezeArchMenu: View {
         let effectiveEnd = (archMode == .sizes || archMode == .colors) ? -42.0 : endAngleDeg
         let radius = baseRadius * scale
         let halfBand = baseHalfBand * scale
-        let arcCenter = clampedArcCenter(radius: radius, halfBand: halfBand)
+        let arcCenter = clampedArcCenter(radius: radius, halfBand: halfBand, endAngleDeg: effectiveEnd)
 
         let archShape = ArchCapsuleBandShape(
             center: arcCenter,
@@ -495,37 +496,85 @@ public struct PencilSqueezeArchMenu: View {
             .position(x: pt.x, y: pt.y)
         }
 
-        // Native Rainbow ColorPicker anchored directly at the rightmost slot ON the curved arch
+        // Rainbow Swatch Button anchored at the rightmost slot ON the curved arch -> opens full 24-color + wheel popover
         let rainbowPt = slotPosition(angleDeg: endDeg, center: center, radius: radius)
-        ZStack {
-            Circle()
-                .strokeBorder(
-                    AngularGradient(
-                        gradient: Gradient(colors: [.red, .orange, .yellow, .green, .cyan, .blue, .purple, .pink, .red]),
-                        center: .center
-                    ),
-                    lineWidth: 2.6
-                )
-                .frame(width: 25 * scale, height: 25 * scale)
-            ColorPicker("", selection: $customColor, supportsOpacity: false)
-                .labelsHidden()
-                .opacity(0.015)
-                .frame(width: 32 * scale, height: 32 * scale)
-                .onChange(of: customColor) { _, picked in
-                    let ui = UIColor(picked)
-                    var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
-                    ui.getRed(&r, green: &g, blue: &b, alpha: &a)
-                    colorBinding.wrappedValue = ColorRGBA(
-                        r: Double(r),
-                        g: Double(g),
-                        b: Double(b),
-                        a: activeTool == .highlighter ? 0.42 : 1.0
+        let currentSwatch = colorBinding.wrappedValue
+        Button {
+            customColor = Color(rgba: displaySwatchColor(currentSwatch))
+            showFullColorSwatchPopover.toggle()
+        } label: {
+            ZStack {
+                Circle()
+                    .strokeBorder(
+                        AngularGradient(
+                            gradient: Gradient(colors: [.red, .orange, .yellow, .green, .cyan, .blue, .purple, .pink, .red]),
+                            center: .center
+                        ),
+                        lineWidth: 2.8
                     )
-                    onColorPickCustom(picked)
-                }
+                    .frame(width: 25 * scale, height: 25 * scale)
+                Circle()
+                    .fill(Color(rgba: displaySwatchColor(currentSwatch)))
+                    .frame(width: 15 * scale, height: 15 * scale)
+            }
+            .frame(width: 34 * scale, height: 34 * scale)
+            .contentShape(Circle())
         }
-        .frame(width: 32 * scale, height: 32 * scale)
+        .buttonStyle(.plain)
         .position(x: rainbowPt.x, y: rainbowPt.y)
+        .popover(isPresented: $showFullColorSwatchPopover) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("Colors")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Done") {
+                        showFullColorSwatchPopover = false
+                    }
+                    .font(.caption.weight(.semibold))
+                }
+
+                LazyVGrid(columns: Array(repeating: GridItem(.fixed(26), spacing: 8), count: 6), spacing: 8) {
+                    ForEach(ToolbarToolStyleState.palette24Hex, id: \.self) { hex in
+                        let raw = ColorRGBA(hex: hex, alpha: activeTool == .highlighter ? 0.42 : 1.0)
+                        let disp = displaySwatchColor(raw)
+                        let isSel = colorsMatch(raw, colorBinding.wrappedValue)
+                        Button {
+                            colorBinding.wrappedValue = raw
+                            customColor = Color(rgba: disp)
+                        } label: {
+                            Circle()
+                                .fill(Color(rgba: disp))
+                                .frame(width: 22, height: 22)
+                                .overlay(
+                                    Circle().stroke(isSel ? palette.accentBlue : Color.primary.opacity(0.25), lineWidth: isSel ? 2.2 : 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                Divider()
+
+                ColorPicker("Custom Color", selection: $customColor, supportsOpacity: false)
+                    .font(.caption)
+                    .onChange(of: customColor) { _, picked in
+                        let ui = UIColor(picked)
+                        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
+                        ui.getRed(&r, green: &g, blue: &b, alpha: &a)
+                        colorBinding.wrappedValue = ColorRGBA(
+                            r: Double(r),
+                            g: Double(g),
+                            b: Double(b),
+                            a: activeTool == .highlighter ? 0.42 : 1.0
+                        )
+                        onColorPickCustom(picked)
+                    }
+            }
+            .padding(14)
+            .frame(width: 248)
+        }
     }
 
     @ViewBuilder
@@ -627,13 +676,13 @@ public struct PencilSqueezeArchMenu: View {
         return CGFloat(6.5 + norm * 11.5) * scale
     }
 
-    private func clampedArcCenter(radius: CGFloat, halfBand: CGFloat) -> CGPoint {
+    private func clampedArcCenter(radius: CGFloat, halfBand: CGFloat, endAngleDeg: Double) -> CGPoint {
         // Position arc center so the hovering Pencil nib lands symmetrically under the crest between left Undo and right Size
         let desiredCx = anchorPoint.x + 37.0 * (radius / baseRadius)
         let desiredCy = anchorPoint.y + radius * 0.66
 
         let minCx = radius + halfBand + 14.0
-        let maxCx = max(minCx, containerSize.width - (radius * cos(CGFloat(53.5 * .pi / 180.0)) + halfBand + 14.0))
+        let maxCx = max(minCx, containerSize.width - (radius * cos(CGFloat(abs(endAngleDeg) * .pi / 180.0)) + halfBand + 14.0))
         let minCy = radius + halfBand + 16.0
         let maxCy = max(minCy, containerSize.height - 20.0)
 
