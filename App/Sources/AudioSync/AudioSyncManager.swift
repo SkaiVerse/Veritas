@@ -312,7 +312,7 @@ public final class AudioSyncManager: NSObject, ObservableObject, AVAudioRecorder
                     } else if let err = chunkOutcome.errorMessage {
                         lastChunkError = err
                     }
-                    AppLogManager.shared.log(.debug, category: "AUDIO", "Chunk \(chunkIndex) [\(Int(startSec))s..\(Int(startSec + sliceDur))s] -> \(chunkOutcome.segments.count) words")
+                    AppLogManager.shared.log(.info, category: "AUDIO", "Chunk \(chunkIndex) [\(Int(startSec))s..\(Int(startSec + sliceDur))s] -> \(chunkOutcome.segments.count) words")
                 } else {
                     AppLogManager.shared.log(.warning, category: "AUDIO", "Failed exporting audio slice \(chunkIndex) [\(Int(startSec))s..\(Int(startSec + sliceDur))s]")
                 }
@@ -553,7 +553,7 @@ public final class AudioSyncManager: NSObject, ObservableObject, AVAudioRecorder
             }
             return FileManager.default.fileExists(atPath: destinationURL.path)
         } catch {
-            AppLogManager.shared.log(.debug, category: "AUDIO", "PCM slice export skipped: \(error.localizedDescription)")
+            AppLogManager.shared.log(.info, category: "AUDIO", "PCM slice export skipped: \(error.localizedDescription)")
             return false
         }
     }
