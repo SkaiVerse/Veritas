@@ -55,14 +55,18 @@ final class InkPhysicsTests: XCTestCase {
         XCTAssertGreaterThan(slowW, fastW)
         XCTAssertGreaterThan(fastW, 0.5)
 
-        // Size 12 (legacy 30pt -> 23.90625pt) must stay strictly within 0.60..1.00 and reach 0.60 by 700..900 pt/s
+        // Size 12 (legacy 30pt -> 23.90625pt) calibrated to Notability: 0.75..1.00 across 0..1000 view pt/s (~0.92 median)
         let size12 = InkCalibrationPreset.notabilityPenWidths[11]
         let s12Slow = InkWidthPhysics.computeWidth(
             tool: .fountain, baseWidth: size12, velocity: 0.0, force: 1.0,
             altitude: .pi / 2, azimuth: 0, tangentAngle: 0, nibAngle: .pi / 4, preset: preset
         )
+        let s12Normal = InkWidthPhysics.computeWidth(
+            tool: .fountain, baseWidth: size12, velocity: 320.0, force: 1.0,
+            altitude: .pi / 2, azimuth: 0, tangentAngle: 0, nibAngle: .pi / 4, preset: preset
+        )
         let s12Fast = InkWidthPhysics.computeWidth(
-            tool: .fountain, baseWidth: size12, velocity: 780.0, force: 1.0,
+            tool: .fountain, baseWidth: size12, velocity: 1000.0, force: 1.0,
             altitude: .pi / 2, azimuth: 0, tangentAngle: 0, nibAngle: .pi / 4, preset: preset
         )
         let s12HardPress = InkWidthPhysics.computeWidth(
@@ -70,7 +74,8 @@ final class InkPhysicsTests: XCTestCase {
             altitude: .pi / 2, azimuth: 0, tangentAngle: 0, nibAngle: .pi / 4, preset: preset
         )
         XCTAssertEqual(s12Slow / size12, 1.00, accuracy: 0.005)
-        XCTAssertEqual(s12Fast / size12, 0.60, accuracy: 0.005)
+        XCTAssertEqual(s12Normal / size12, 0.92, accuracy: 0.02)
+        XCTAssertEqual(s12Fast / size12, 0.75, accuracy: 0.005)
         XCTAssertEqual(s12Slow, s12HardPress, accuracy: 0.001)
     }
 
@@ -609,6 +614,171 @@ final class InkPhysicsTests: XCTestCase {
             // Start cap back tip extends to -(halfWidth + feather) = -5.5
             let minX = outerVerts.map { Double($0.x) }.min() ?? 0
             XCTAssertEqual(minX, -(5.0 + expectedFeather), accuracy: 0.02)
+        }
+    }
+
+    func testCommitAZoomScreenSpeedStartEndAntiBubbleAndShortDots() {
+        let size12 = InkCalibrationPreset.notabilityPenWidths[11]
+        let preset = InkCalibrationPreset.notabilityDefault
+
+        // 1. Same physical hand speed (~400 view pt/s) at 100% and 488% zoom gives matching body multiplier & knot spacing
+        func buildAtZoom(_ z: Double) -> InkStroke {
+            let b = LiveInkStrokeBuilder(tool: .fountain, color: .black, baseWidth: size12, preset: preset, zoomScale: z, screenScale: 2.0)
+            var samples: [StrokeInputSample] = []
+            let dt = 1.0 / 240.0
+            let viewStep = 400.0 * dt
+            let count = Int(90.0 * z)
+            for i in 0..<count {
+                let vx = Double(i) * viewStep
+                samples.append(StrokeInputSample(position: Vec2(vx / z, 40.0 / z), timestamp: Double(i) * dt, force: 1.0))
+            }
+            b.appendCoalesced(samples)
+            return b.finalizeStroke()
+        }
+        let s100 = buildAtZoom(1.0)
+        let s488 = buildAtZoom(4.88)
+        let mid100 = s100.segments[s100.segments.count / 2].width0 / size12
+        let mid488 = s488.segments[s488.segments.count / 2].width0 / size12
+        XCTAssertEqual(mid100, mid488, accuracy: 0.03)
+        XCTAssertEqual(mid100, 0.90, accuracy: 0.04)
+        XCTAssertGreaterThan(s488.segments.count, 50) // Zoom-scaled resampleStep preserves resolution at 488% zoom
+
+        // 2. Deceleration end freeze + start backfill prevent start & end bubbles, and live matches final
+        let bDecel = LiveInkStrokeBuilder(tool: .fountain, color: .black, baseWidth: size12, preset: preset, zoomScale: 1.0, screenScale: 2.0)
+        var decelSamples: [StrokeInputSample] = []
+        var t = 0.0
+        var x = 0.0
+        for i in 0..<45 {
+            let spd = (i < 30) ? 450.0 : max(24.0, 450.0 * (1.0 - Double(i - 29) / 16.0))
+            decelSamples.append(StrokeInputSample(position: Vec2(x, 100.0), timestamp: t, force: 1.0))
+            x += spd / 240.0
+            t += 1.0 / 240.0
+        }
+        for i in stride(from: 0, to: decelSamples.count, by: 3) {
+            bDecel.appendCoalesced(Array(decelSamples[i..<min(i + 3, decelSamples.count)]))
+        }
+        let liveSegs = bDecel.currentCommittedSegments()
+        let finStroke = bDecel.finalizeStroke()
+        let bodyW = finStroke.segments[finStroke.segments.count / 2].width0
+        XCTAssertLessThan(finStroke.segments.first!.width0 / bodyW, 0.92)
+        XCTAssertLessThan(finStroke.segments.last!.width1 / bodyW, 0.85)
+        for seg in finStroke.segments.suffix(8) {
+            XCTAssertLessThanOrEqual(seg.width1, seg.width0 + 0.03)
+        }
+        XCTAssertEqual(liveSegs.first!.width0, finStroke.segments.first!.width0, accuracy: 0.03)
+        XCTAssertEqual(liveSegs.last!.width1, finStroke.segments.last!.width1, accuracy: 0.03)
+
+        let endZones = InkWidthPhysics.endZoneWidthMultipliers(for: finStroke, zoomScale: 1.0, screenScale: 2.0)
+        XCTAssertLessThan(endZones.firstPx, 0.90)
+        XCTAssertLessThan(endZones.lastPx, 0.80)
+
+        // 3. Short dots (< 1.5x width) collapse to a single consistent disc/ellipse with clean tessellation
+        let dotBuilder = LiveInkStrokeBuilder(tool: .fountain, color: .black, baseWidth: size12, preset: preset)
+        dotBuilder.appendCoalesced([
+            StrokeInputSample(position: Vec2(50, 50), timestamp: 0.0, force: 1.0),
+            StrokeInputSample(position: Vec2(51.5, 50.8), timestamp: 0.008, force: 1.0),
+            StrokeInputSample(position: Vec2(52.0, 51.0), timestamp: 0.016, force: 1.0),
+        ])
+        let dotStroke = dotBuilder.finalizeStroke()
+        XCTAssertEqual(dotStroke.segments.count, 1)
+        XCTAssertEqual(dotStroke.segments[0].width0, dotStroke.segments[0].width1, accuracy: 0.001)
+        let discVerts = StrokeTessellator.tessellateRibbon(segments: dotStroke.segments, zoomScale: 1.0, screenScale: 2.0)
+        XCTAssertGreaterThanOrEqual(discVerts.count, 60)
+        XCTAssertFalse(discVerts.contains { $0.x.isNaN || $0.y.isNaN })
+    }
+
+    func testCommitBPredictedRibbonCutoffOnSharpTurnAndJoinWidth() {
+        let size12 = InkCalibrationPreset.notabilityPenWidths[11]
+        var preset = InkCalibrationPreset.notabilityDefault
+        preset.enablePredictedTouches = true
+        let b = LiveInkStrokeBuilder(tool: .fountain, color: .black, baseWidth: size12, preset: preset, zoomScale: 1.0, screenScale: 2.0)
+
+        var real: [StrokeInputSample] = []
+        for i in 0..<25 {
+            real.append(StrokeInputSample(position: Vec2(Double(i) * 4.0, 100.0), timestamp: Double(i) * (1.0 / 240.0), force: 1.0))
+        }
+        b.appendCoalesced(real)
+        let lastT = real.last!.timestamp
+        let lastX = real.last!.position.x
+
+        // 1. Straight ahead prediction joins seamlessly at committed end width and omits start cap when tessellated
+        b.setPredicted([
+            StrokeInputSample(position: Vec2(lastX + 6.0, 100.0), timestamp: lastT + 0.008, force: 1.0),
+            StrokeInputSample(position: Vec2(lastX + 12.0, 100.0), timestamp: lastT + 0.016, force: 1.0),
+        ])
+        let committedEndW = b.currentCommittedSegments().last!.width1
+        let pred = b.currentPredictedSegments()
+        XCTAssertFalse(pred.isEmpty)
+        XCTAssertEqual(pred.first!.width0, committedEndW, accuracy: 0.001)
+        let predNoStartVerts = StrokeTessellator.tessellateRibbon(segments: pred, zoomScale: 1.0, includeStartCap: false, includeEndCap: true)
+        let predWithStartVerts = StrokeTessellator.tessellateRibbon(segments: pred, zoomScale: 1.0, includeStartCap: true, includeEndCap: true)
+        XCTAssertGreaterThan(predWithStartVerts.count, predNoStartVerts.count + 20)
+
+        // 2. Sharp > 90-degree reversal prediction must be cut off with zero overhang spike
+        b.setPredicted([
+            StrokeInputSample(position: Vec2(lastX, 112.0), timestamp: lastT + 0.008, force: 1.0),
+            StrokeInputSample(position: Vec2(lastX - 10.0, 124.0), timestamp: lastT + 0.016, force: 1.0),
+        ])
+        XCTAssertTrue(b.currentPredictedSegments().isEmpty)
+    }
+
+    func testCommitCWobbleSmootherToggleDefaultOffAndSpeedThresholds() {
+        let defaultPreset = InkCalibrationPreset.notabilityDefault
+        XCTAssertFalse(defaultPreset.enableWobbleSmoother)
+
+        // 1. Slow trembling stroke (~15 view pt/s < speed_floor 25): wobble smoother dampens jitter significantly
+        //    at both 100% and 488% zoom, across both 120Hz and 240Hz rates.
+        func maxLateralDeviation(enableWobble: Bool, zoom: Double, hz: Double) -> Double {
+            var smoother = TimeWindowWobbleSmoother()
+            var maxDev = 0.0
+            let steps = Int(hz * 0.4)
+            let dt = 1.0 / hz
+            let viewSpeed = 15.0
+            for i in 0...steps {
+                let t = Double(i) * dt
+                let vx = Double(i) * (viewSpeed * dt)
+                let jitterView = (i % 2 == 0 ? 1.4 : -1.4)
+                let raw = Vec2(vx / zoom, (50.0 + jitterView) / zoom)
+                let out = enableWobble ? smoother.update(
+                    position: raw,
+                    timestamp: t,
+                    zoomScale: zoom,
+                    timeout: defaultPreset.wobbleTimeoutSeconds,
+                    speedFloor: defaultPreset.wobbleSpeedFloor,
+                    speedCeiling: defaultPreset.wobbleSpeedCeiling
+                ) : raw
+                if i >= Int(hz * 0.08) {
+                    maxDev = max(maxDev, abs(out.y * zoom - 50.0))
+                }
+            }
+            return maxDev
+        }
+
+        let off100 = maxLateralDeviation(enableWobble: false, zoom: 1.0, hz: 240.0)
+        let on100 = maxLateralDeviation(enableWobble: true, zoom: 1.0, hz: 240.0)
+        let on488 = maxLateralDeviation(enableWobble: true, zoom: 4.88, hz: 240.0)
+        let on120Hz = maxLateralDeviation(enableWobble: true, zoom: 1.0, hz: 120.0)
+        XCTAssertGreaterThan(off100, 1.3)
+        XCTAssertLessThan(on100, 0.10)
+        XCTAssertEqual(on100, on488, accuracy: 0.05)
+        XCTAssertLessThan(on120Hz, 0.10)
+
+        // 2. Fast writing speed (~300 view pt/s >> speed_ceiling 145): zero lag, passes raw positions cleanly
+        var fastSmoother = TimeWindowWobbleSmoother()
+        for i in 0..<25 {
+            let t = Double(i) * (1.0 / 240.0)
+            let raw = Vec2(Double(i) * (300.0 / 240.0), 80.0 + sin(Double(i) * 0.3) * 4.0)
+            let out = fastSmoother.update(
+                position: raw,
+                timestamp: t,
+                zoomScale: 1.0,
+                timeout: defaultPreset.wobbleTimeoutSeconds,
+                speedFloor: defaultPreset.wobbleSpeedFloor,
+                speedCeiling: defaultPreset.wobbleSpeedCeiling
+            )
+            if i >= 14 {
+                XCTAssertEqual(out.distance(to: raw), 0.0, accuracy: 0.01)
+            }
         }
     }
 }

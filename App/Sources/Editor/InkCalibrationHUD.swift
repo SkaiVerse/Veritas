@@ -63,6 +63,22 @@ public struct InkCalibrationHUD: View {
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(.secondary)
 
+                    Toggle(isOn: $preset.enableWobbleSmoother) {
+                        Text("Time-Window Wobble Smoother")
+                            .font(.system(size: 12, weight: .medium))
+                    }
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+
+                    if preset.enableWobbleSmoother {
+                        sliderRow("Wobble Window (ms)", value: Binding(
+                            get: { preset.wobbleTimeoutSeconds * 1000.0 },
+                            set: { preset.wobbleTimeoutSeconds = $0 / 1000.0 }
+                        ), range: 10.0...100.0, format: "%.0f")
+                        sliderRow("Wobble Speed Floor (pt/s)", value: $preset.wobbleSpeedFloor, range: 10.0...150.0, format: "%.0f")
+                        sliderRow("Wobble Speed Ceiling (pt/s)", value: $preset.wobbleSpeedCeiling, range: 30.0...350.0, format: "%.0f")
+                    }
+
                     Toggle(isOn: $preset.enablePredictedTouches) {
                         Text("Predicted Touches Overlay")
                             .font(.system(size: 12, weight: .medium))

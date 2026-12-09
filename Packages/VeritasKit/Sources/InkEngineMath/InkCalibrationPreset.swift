@@ -31,6 +31,14 @@ public struct InkCalibrationPreset: Codable, Hashable, Sendable {
     public var taperStartLength: Double
     /// Exit lift-off taper distance in points (ballpoint) or multiples of stroke width (fountain/calligraphy, ~1.0x width).
     public var taperEndLength: Double
+    /// Enables time-windowed WobbleSmoother (speed_floor..speed_ceiling in view pt/s) before One-Euro filtering (default OFF).
+    public var enableWobbleSmoother: Bool
+    /// Time window duration in seconds for WobbleSmoother (default 55 ms).
+    public var wobbleTimeoutSeconds: Double
+    /// View-space speed floor (pt/s) at or below which full wobble smoothing applies.
+    public var wobbleSpeedFloor: Double
+    /// View-space speed ceiling (pt/s) at or above which wobble smoothing drops to 0 (raw responsiveness).
+    public var wobbleSpeedCeiling: Double
     /// Render UIKit/Apple Pencil predictedTouches on a transient Metal pass to eliminate latency.
     public var enablePredictedTouches: Bool
     /// Scale factor mapping Notability legacy 768pt coordinates to 612pt paper (612 / 768 = 0.796875).
@@ -41,16 +49,20 @@ public struct InkCalibrationPreset: Codable, Hashable, Sendable {
         forceWidthInfluence: Double = 0.0,
         minWidthRatio: Double = 0.46,
         maxWidthRatio: Double = 1.24,
-        largeNibMinWidthRatio: Double = 0.60,
+        largeNibMinWidthRatio: Double = 0.75,
         largeNibMaxWidthRatio: Double = 1.00,
         velocityInfluenceWeight: Double = 0.62,
-        velocityReferenceCeiling: Double = 700.0,
+        velocityReferenceCeiling: Double = 1000.0,
         oneEuroMinCutoff: Double = 5.2,
         oneEuroBeta: Double = 0.032,
         oneEuroDerivativeCutoff: Double = 1.4,
         stabilizationStrength: Double = 0.12,
         taperStartLength: Double = 0.5,
-        taperEndLength: Double = 1.0,
+        taperEndLength: Double = 1.2,
+        enableWobbleSmoother: Bool = false,
+        wobbleTimeoutSeconds: Double = 0.055,
+        wobbleSpeedFloor: Double = 55.0,
+        wobbleSpeedCeiling: Double = 145.0,
         enablePredictedTouches: Bool = true,
         pageWidthScaleFactor: Double = 612.0 / 768.0
     ) {
@@ -68,6 +80,10 @@ public struct InkCalibrationPreset: Codable, Hashable, Sendable {
         self.stabilizationStrength = stabilizationStrength
         self.taperStartLength = taperStartLength
         self.taperEndLength = taperEndLength
+        self.enableWobbleSmoother = enableWobbleSmoother
+        self.wobbleTimeoutSeconds = wobbleTimeoutSeconds
+        self.wobbleSpeedFloor = wobbleSpeedFloor
+        self.wobbleSpeedCeiling = wobbleSpeedCeiling
         self.enablePredictedTouches = enablePredictedTouches
         self.pageWidthScaleFactor = pageWidthScaleFactor
     }
@@ -89,6 +105,10 @@ public struct InkCalibrationPreset: Codable, Hashable, Sendable {
         self.stabilizationStrength = try c.decodeIfPresent(Double.self, forKey: .stabilizationStrength) ?? d.stabilizationStrength
         self.taperStartLength = try c.decodeIfPresent(Double.self, forKey: .taperStartLength) ?? d.taperStartLength
         self.taperEndLength = try c.decodeIfPresent(Double.self, forKey: .taperEndLength) ?? d.taperEndLength
+        self.enableWobbleSmoother = try c.decodeIfPresent(Bool.self, forKey: .enableWobbleSmoother) ?? d.enableWobbleSmoother
+        self.wobbleTimeoutSeconds = try c.decodeIfPresent(Double.self, forKey: .wobbleTimeoutSeconds) ?? d.wobbleTimeoutSeconds
+        self.wobbleSpeedFloor = try c.decodeIfPresent(Double.self, forKey: .wobbleSpeedFloor) ?? d.wobbleSpeedFloor
+        self.wobbleSpeedCeiling = try c.decodeIfPresent(Double.self, forKey: .wobbleSpeedCeiling) ?? d.wobbleSpeedCeiling
         self.enablePredictedTouches = try c.decodeIfPresent(Bool.self, forKey: .enablePredictedTouches) ?? d.enablePredictedTouches
         self.pageWidthScaleFactor = try c.decodeIfPresent(Double.self, forKey: .pageWidthScaleFactor) ?? d.pageWidthScaleFactor
     }
@@ -143,6 +163,10 @@ public struct InkCalibrationPreset: Codable, Hashable, Sendable {
         - stabilizationStrength: \(f(stabilizationStrength, 2))
         - taperStartLength: \(f(taperStartLength, 2))x width
         - taperEndLength: \(f(taperEndLength, 2))x width
+        - enableWobbleSmoother: \(enableWobbleSmoother)
+        - wobbleTimeoutSeconds: \(f(wobbleTimeoutSeconds, 3))
+        - wobbleSpeedFloor: \(f(wobbleSpeedFloor, 1))
+        - wobbleSpeedCeiling: \(f(wobbleSpeedCeiling, 1))
         - enablePredictedTouches: \(enablePredictedTouches)
         """
     }

@@ -459,6 +459,8 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
 
             let toolKind = currentInkToolKind()
             let pageIdx = pageHeightProvider?(boundedFirst.position) ?? 0
+            let currentZoom = Double(renderer.viewport.zoom)
+            let currentScale = Double(max(mtkView.contentScaleFactor, 1.0))
             let builder = LiveInkStrokeBuilder(
                 tool: toolKind,
                 dashPattern: activeDashPattern,
@@ -467,7 +469,9 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
                 nibAngle: activeNibAngle,
                 pageIndex: pageIdx,
                 audioOffsetSeconds: activeAudioOffsetProvider?(),
-                preset: calibrationPreset
+                preset: calibrationPreset,
+                zoomScale: currentZoom,
+                screenScale: currentScale
             )
             builder.appendCoalesced(samples)
             self.liveBuilder = builder
@@ -710,13 +714,41 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
                 interactionDelegate?.canvasDidTapStrokeWithAudio(offsetSeconds: audioTime)
                 return
             }
+            let zoom = Double(renderer.viewport.zoom)
+            let screenScale = Double(max(mtkView.contentScaleFactor, 1.0))
             let stats = InkWidthPhysics.widthMultiplierStats(for: finished)
-            let capDeg = StrokeTessellator.capJunctionAngleDegrees(segments: finished.segments, zoomScale: Double(renderer.viewport.zoom))
+            let endZones = InkWidthPhysics.endZoneWidthMultipliers(
+                for: finished,
+                zoomScale: zoom,
+                screenScale: screenScale,
+                screenPixels: 12.0
+            )
+            let capDeg = StrokeTessellator.capJunctionAngleDegrees(segments: finished.segments, zoomScale: zoom)
+            let appVer = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
+            let appBuild = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
             AppLogManager.shared.log(
                 .info,
                 category: "INK",
-                String(format: "Stroke tool=%@ base=%.2fpt mult(min=%.3fx mean=%.3fx max=%.3fx) capStep=(%.2fdeg,%.2fdeg) segs=%d",
-                       finished.tool.rawValue, finished.baseWidth, stats.min, stats.mean, stats.max, capDeg.startDeg, capDeg.endDeg, finished.segments.count)
+                String(
+                    format: "Stroke tool=%@ base=%.2fpt mult(min=%.3fx mean=%.3fx max=%.3fx) first12px=%.3fx last12px=%.3fx capStep=(%.2fdeg,%.2fdeg) zoom=%.2f scale=%.1f stab=%.2f wobble=%d build=%@ (%@) commit=%@ segs=%d",
+                    finished.tool.rawValue,
+                    finished.baseWidth,
+                    stats.min,
+                    stats.mean,
+                    stats.max,
+                    endZones.firstPx,
+                    endZones.lastPx,
+                    capDeg.startDeg,
+                    capDeg.endDeg,
+                    zoom,
+                    screenScale,
+                    calibrationPreset.stabilizationStrength,
+                    calibrationPreset.enableWobbleSmoother ? 1 : 0,
+                    appVer,
+                    appBuild,
+                    AppLogManager.buildCommitTag,
+                    finished.segments.count
+                )
             )
             interactionDelegate?.canvasDidCommitStroke(finished)
 
