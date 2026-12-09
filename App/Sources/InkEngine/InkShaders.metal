@@ -21,7 +21,7 @@ struct StrokeUniforms {
     float grainStrength;
     float dashMode;      // 0=solid, 1=dashed, 2=dotted
     float dashWidth;     // base stroke width in canvas points
-    float pad0;
+    float screenScale;   // display contentScaleFactor (e.g. 2.0 on Retina iPad)
     float pad1;
 };
 
@@ -75,12 +75,13 @@ fragment float4 inkFragmentShader(
     VertexOut in [[stage_in]],
     constant StrokeUniforms& uniforms [[buffer(1)]]
 ) {
-    // Screen-pixel analytic antialiasing across ribbon width & dash/dot SDF shapes
-    float screenHalfPx = max(in.halfWidth * uniforms.zoomScale, 0.55f);
-    float featherCanvas = max(0.75f / max(uniforms.zoomScale, 0.1f), 0.12f);
+    // 1-pixel physical screen outer feather AA across ribbon, caps, corners, and dash/dot SDF shapes
+    float pxScale = max(uniforms.zoomScale * max(uniforms.screenScale, 1.0f), 0.25f);
+    float pixelHalfWidth = max(in.halfWidth * pxScale, 0.55f);
+    float featherCanvas = 1.0f / pxScale;
     float edgeDist = abs(in.edgeSign);
-    float pixelInsideDist = (1.0f - edgeDist) * screenHalfPx;
-    float coverage = clamp(pixelInsideDist + 0.5f, 0.0f, 1.0f);
+    float signedOutPx = (edgeDist - 1.0f) * pixelHalfWidth;
+    float coverage = 1.0f - smoothstep(0.0f, 1.0f, signedOutPx);
 
     if (uniforms.dashMode > 0.5f) {
         float r = max(in.halfWidth, 0.45f);
@@ -94,7 +95,7 @@ fragment float4 inkFragmentShader(
             float dx = max(abs(phase - period * 0.5f) - halfBody, 0.0f);
             float dy = edgeDist * r;
             float dist = length(float2(dx, dy));
-            coverage = 1.0f - smoothstep(r - featherCanvas, r + featherCanvas * 0.5f, dist);
+            coverage = 1.0f - smoothstep(r, r + featherCanvas, dist);
         } else {
             // Dotted perfect anti-aliased circles at ANY zoom
             float period = max(uniforms.dashWidth * 2.6f, 5.5f);
@@ -103,7 +104,7 @@ fragment float4 inkFragmentShader(
             float dx = abs(phase - period * 0.5f);
             float dy = edgeDist * r;
             float dist = length(float2(dx, dy));
-            coverage = 1.0f - smoothstep(r - featherCanvas, r + featherCanvas * 0.5f, dist);
+            coverage = 1.0f - smoothstep(r, r + featherCanvas, dist);
         }
     }
 

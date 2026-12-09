@@ -459,7 +459,8 @@ final class InkPhysicsTests: XCTestCase {
         let withCaps = StrokeTessellator.tessellateRibbon(segments: curvedSegs, zoomScale: 1.0, includeStartCap: true)
         let withoutStartCap = StrokeTessellator.tessellateRibbon(segments: curvedSegs, zoomScale: 1.0, includeStartCap: false)
         XCTAssertGreaterThan(withCaps.count, withoutStartCap.count + 30)
-        XCTAssertEqual(abs(withoutStartCap[0].edgeSign), 1.0, accuracy: 0.001)
+        let expectedEdgeScale = Float(((w * 0.5) + 0.5) / (w * 0.5))
+        XCTAssertEqual(abs(withoutStartCap[0].edgeSign), expectedEdgeScale, accuracy: 0.001)
     }
 
     func testFinalizeStrokeReusesFrozenSegmentsWithinTolerance() {
@@ -571,5 +572,43 @@ final class InkPhysicsTests: XCTestCase {
         let stroke7 = b7.finalizeStroke()
         let minTipDist = stroke7.segments.map { $0.p0.distance(to: Vec2(20.0, 0.0)) }.min() ?? 99.0
         XCTAssertLessThan(minTipDist, 2.5)
+    }
+
+    func testOuterFeatherExpandsRibbonCapsAndCornersByOnePixel() {
+        let seg1 = CubicInkSegment(
+            p0: Vec2(0, 0), cp1: Vec2(10, 0), cp2: Vec2(20, 0), p1: Vec2(30, 0),
+            width0: 10.0, width1: 10.0
+        )
+        let seg2 = CubicInkSegment(
+            p0: Vec2(30, 0), cp1: Vec2(30, 10), cp2: Vec2(30, 20), p1: Vec2(30, 30),
+            width0: 10.0, width1: 10.0
+        )
+        let zoom = 1.0
+        let screenScale = 2.0
+        let expectedFeather = 1.0 / (zoom * screenScale) // 0.5 pt
+        let expectedHw: Float = 5.0
+        let expectedEdgeScale = Float((5.0 + expectedFeather) / 5.0) // 1.1
+
+        for dash in [InkDashPattern.solid, InkDashPattern.dashed, InkDashPattern.dotted] {
+            let verts = StrokeTessellator.tessellateRibbon(
+                segments: [seg1, seg2],
+                zoomScale: zoom,
+                screenScale: screenScale,
+                dashPattern: dash,
+                baseWidth: 10.0
+            )
+            XCTAssertGreaterThan(verts.count, 50)
+            XCTAssertFalse(verts.contains { $0.x.isNaN || $0.y.isNaN })
+            // True halfWidth preserved while outer edgeSign scaled > 1.0
+            let outerVerts = verts.filter { abs($0.edgeSign) > 0.5 }
+            XCTAssertFalse(outerVerts.isEmpty)
+            for v in outerVerts {
+                XCTAssertEqual(v.halfWidth, expectedHw, accuracy: 0.001)
+                XCTAssertEqual(abs(v.edgeSign), expectedEdgeScale, accuracy: 0.001)
+            }
+            // Start cap back tip extends to -(halfWidth + feather) = -5.5
+            let minX = outerVerts.map { Double($0.x) }.min() ?? 0
+            XCTAssertEqual(minX, -(5.0 + expectedFeather), accuracy: 0.02)
+        }
     }
 }

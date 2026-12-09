@@ -853,10 +853,11 @@ public struct InkVertexData: Sendable {
 }
 
 public enum StrokeTessellator {
-    /// Flattens cubic Bezier segments adaptively using zoom scale with continuous spline end tangents and optional end caps.
+    /// Flattens cubic Bezier segments adaptively using zoom scale with continuous spline end tangents and 1-pixel outer AA feather.
     public static func tessellateRibbon(
         segments: [CubicInkSegment],
         zoomScale: Double,
+        screenScale: Double = 2.0,
         dashPattern: InkDashPattern = .solid,
         baseWidth: Double = 3.1875,
         includeStartCap: Bool = true,
@@ -865,6 +866,8 @@ public enum StrokeTessellator {
         guard !segments.isEmpty else { return [] }
 
         let targetStep = max(0.24, min(0.90, 0.85 / max(zoomScale, 0.25)))
+        let pxScale = max(zoomScale * max(screenScale, 1.0), 0.25)
+        let feather = 1.0 / pxScale
         let samples = flattenedSamples(from: segments, targetStep: targetStep)
         let count = samples.count
         guard count >= 2 else { return [] }
@@ -876,25 +879,29 @@ public enum StrokeTessellator {
         var vertices: [InkVertexData] = []
         vertices.reserveCapacity(count * 3 + 72)
 
-        // Start semi-circle rounded endcap bridged with exact shared normal & halfWidth into spine strip
+        // Start semi-circle rounded endcap expanded outward by 1 screen pixel feather and bridged cleanly into spine strip
         let first = samples[0]
         let firstN = Vec2(-firstDir.y, firstDir.x)
-        let hw0 = Float(max(first.width * 0.5, 0.45))
+        let hw0D = max(first.width * 0.5, 0.45)
+        let hw0 = Float(hw0D)
+        let outer0 = hw0D + feather
+        let edgeScale0 = Float(outer0 / hw0D)
         if includeStartCap {
             appendCap(
                 center: first.pos,
                 forward: Vec2(-firstDir.x, -firstDir.y),
                 normal: firstN,
-                radius: Double(hw0),
+                radius: hw0D,
+                feather: feather,
                 arc: 0,
                 force: first.force,
                 alt: first.alt,
                 az: first.az,
                 into: &vertices
             )
-            let bridgeLeftPos = Vec2(first.pos.x + firstN.x * Double(hw0), first.pos.y + firstN.y * Double(hw0))
+            let bridgeLeftPos = Vec2(first.pos.x + firstN.x * outer0, first.pos.y + firstN.y * outer0)
             let bridgeLeft = InkVertexData(
-                x: Float(bridgeLeftPos.x), y: Float(bridgeLeftPos.y), edgeSign: 1,
+                x: Float(bridgeLeftPos.x), y: Float(bridgeLeftPos.y), edgeSign: edgeScale0,
                 arcLength: 0, halfWidth: hw0,
                 force: Float(first.force), altitude: Float(first.alt), azimuth: Float(first.az)
             )
@@ -905,17 +912,20 @@ public enum StrokeTessellator {
         }
 
         @inline(__always)
-        func emitEdgePair(pos: Vec2, dir: Vec2, hw: Float, cur: (pos: Vec2, width: Double, force: Double, alt: Double, az: Double, arc: Double)) {
+        func emitEdgePair(pos: Vec2, dir: Vec2, hwD: Double, cur: (pos: Vec2, width: Double, force: Double, alt: Double, az: Double, arc: Double)) {
+            let hw = Float(hwD)
+            let outer = hwD + feather
+            let edgeScale = Float(outer / hwD)
             let normal = Vec2(-dir.y, dir.x)
-            let pLeft = Vec2(pos.x + normal.x * Double(hw), pos.y + normal.y * Double(hw))
-            let pRight = Vec2(pos.x - normal.x * Double(hw), pos.y - normal.y * Double(hw))
+            let pLeft = Vec2(pos.x + normal.x * outer, pos.y + normal.y * outer)
+            let pRight = Vec2(pos.x - normal.x * outer, pos.y - normal.y * outer)
             vertices.append(InkVertexData(
-                x: Float(pLeft.x), y: Float(pLeft.y), edgeSign: 1,
+                x: Float(pLeft.x), y: Float(pLeft.y), edgeSign: edgeScale,
                 arcLength: Float(cur.arc), halfWidth: hw,
                 force: Float(cur.force), altitude: Float(cur.alt), azimuth: Float(cur.az)
             ))
             vertices.append(InkVertexData(
-                x: Float(pRight.x), y: Float(pRight.y), edgeSign: -1,
+                x: Float(pRight.x), y: Float(pRight.y), edgeSign: -edgeScale,
                 arcLength: Float(cur.arc), halfWidth: hw,
                 force: Float(cur.force), altitude: Float(cur.alt), azimuth: Float(cur.az)
             ))
@@ -924,12 +934,15 @@ public enum StrokeTessellator {
         var lastValidDir = firstDir
         for i in 0..<count {
             let cur = samples[i]
-            let hw = Float(max(cur.width * 0.5, 0.45))
+            let hwD = max(cur.width * 0.5, 0.45)
+            let hw = Float(hwD)
+            let outer = hwD + feather
+            let edgeScale = Float(outer / hwD)
 
             if i == 0 || i == count - 1 {
                 let d = tangents[i]
                 lastValidDir = d
-                emitEdgePair(pos: cur.pos, dir: d, hw: hw, cur: cur)
+                emitEdgePair(pos: cur.pos, dir: d, hwD: hwD, cur: cur)
                 continue
             }
 
@@ -942,17 +955,17 @@ public enum StrokeTessellator {
             let turnAngle = atan2(crossPN, dotPN)
 
             if abs(turnAngle) > 0.30 {
-                // Zero-overlap outer round fan hinged at cur.pos with degenerate bridges into/out of orthogonal spine edges
-                emitEdgePair(pos: cur.pos, dir: dPrev, hw: hw, cur: cur)
+                // Zero-overlap outer round fan + bridge triangles expanded identically by 1px feather
+                emitEdgePair(pos: cur.pos, dir: dPrev, hwD: hwD, cur: cur)
                 let nPrev = Vec2(-dPrev.y, dPrev.x)
-                let prevRight = Vec2(cur.pos.x - nPrev.x * Double(hw), cur.pos.y - nPrev.y * Double(hw))
+                let prevRight = Vec2(cur.pos.x - nPrev.x * outer, cur.pos.y - nPrev.y * outer)
                 let centerV = InkVertexData(
                     x: Float(cur.pos.x), y: Float(cur.pos.y), edgeSign: 0,
                     arcLength: Float(cur.arc), halfWidth: hw,
                     force: Float(cur.force), altitude: Float(cur.alt), azimuth: Float(cur.az)
                 )
                 vertices.append(InkVertexData(
-                    x: Float(prevRight.x), y: Float(prevRight.y), edgeSign: -1,
+                    x: Float(prevRight.x), y: Float(prevRight.y), edgeSign: -edgeScale,
                     arcLength: Float(cur.arc), halfWidth: hw,
                     force: Float(cur.force), altitude: Float(cur.alt), azimuth: Float(cur.az)
                 ))
@@ -965,18 +978,18 @@ public enum StrokeTessellator {
                     let dir = Vec2(dPrev.x * c - dPrev.y * sn, dPrev.x * sn + dPrev.y * c)
                     let n = Vec2(-dir.y, dir.x)
                     if turnAngle > 0 {
-                        let outer = Vec2(cur.pos.x - n.x * Double(hw), cur.pos.y - n.y * Double(hw))
+                        let outerPt = Vec2(cur.pos.x - n.x * outer, cur.pos.y - n.y * outer)
                         vertices.append(centerV)
                         vertices.append(InkVertexData(
-                            x: Float(outer.x), y: Float(outer.y), edgeSign: -1,
+                            x: Float(outerPt.x), y: Float(outerPt.y), edgeSign: -edgeScale,
                             arcLength: Float(cur.arc), halfWidth: hw,
                             force: Float(cur.force), altitude: Float(cur.alt), azimuth: Float(cur.az)
                         ))
                     } else {
-                        let outer = Vec2(cur.pos.x + n.x * Double(hw), cur.pos.y + n.y * Double(hw))
+                        let outerPt = Vec2(cur.pos.x + n.x * outer, cur.pos.y + n.y * outer)
                         vertices.append(centerV)
                         vertices.append(InkVertexData(
-                            x: Float(outer.x), y: Float(outer.y), edgeSign: 1,
+                            x: Float(outerPt.x), y: Float(outerPt.y), edgeSign: edgeScale,
                             arcLength: Float(cur.arc), halfWidth: hw,
                             force: Float(cur.force), altitude: Float(cur.alt), azimuth: Float(cur.az)
                         ))
@@ -984,31 +997,34 @@ public enum StrokeTessellator {
                 }
                 if let lastFanOuter = vertices.last {
                     let nNext = Vec2(-dNext.y, dNext.x)
-                    let nextLeft = Vec2(cur.pos.x + nNext.x * Double(hw), cur.pos.y + nNext.y * Double(hw))
+                    let nextLeft = Vec2(cur.pos.x + nNext.x * outer, cur.pos.y + nNext.y * outer)
                     vertices.append(lastFanOuter)
                     vertices.append(InkVertexData(
-                        x: Float(nextLeft.x), y: Float(nextLeft.y), edgeSign: 1,
+                        x: Float(nextLeft.x), y: Float(nextLeft.y), edgeSign: edgeScale,
                         arcLength: Float(cur.arc), halfWidth: hw,
                         force: Float(cur.force), altitude: Float(cur.alt), azimuth: Float(cur.az)
                     ))
                 }
-                emitEdgePair(pos: cur.pos, dir: dNext, hw: hw, cur: cur)
+                emitEdgePair(pos: cur.pos, dir: dNext, hwD: hwD, cur: cur)
                 lastValidDir = dNext
             } else {
                 let tangent = tangents[i]
                 lastValidDir = tangent
-                emitEdgePair(pos: cur.pos, dir: tangent, hw: hw, cur: cur)
+                emitEdgePair(pos: cur.pos, dir: tangent, hwD: hwD, cur: cur)
             }
         }
 
-        // End semi-circle rounded endcap (bridged with exact shared normal & halfWidth from spine edge)
+        // End semi-circle rounded endcap expanded outward by 1 screen pixel feather and bridged cleanly
         if includeEndCap {
             let last = samples[count - 1]
             let lastN = Vec2(-endDir.y, endDir.x)
-            let hwLast = Float(max(last.width * 0.5, 0.45))
-            let bridgeRightPos = Vec2(last.pos.x - lastN.x * Double(hwLast), last.pos.y - lastN.y * Double(hwLast))
+            let hwLastD = max(last.width * 0.5, 0.45)
+            let hwLast = Float(hwLastD)
+            let outerLast = hwLastD + feather
+            let edgeScaleLast = Float(outerLast / hwLastD)
+            let bridgeRightPos = Vec2(last.pos.x - lastN.x * outerLast, last.pos.y - lastN.y * outerLast)
             vertices.append(InkVertexData(
-                x: Float(bridgeRightPos.x), y: Float(bridgeRightPos.y), edgeSign: -1,
+                x: Float(bridgeRightPos.x), y: Float(bridgeRightPos.y), edgeSign: -edgeScaleLast,
                 arcLength: Float(last.arc), halfWidth: hwLast,
                 force: Float(last.force), altitude: Float(last.alt), azimuth: Float(last.az)
             ))
@@ -1021,7 +1037,8 @@ public enum StrokeTessellator {
                 center: last.pos,
                 forward: endDir,
                 normal: lastN,
-                radius: Double(hwLast),
+                radius: hwLastD,
+                feather: feather,
                 arc: last.arc,
                 force: last.force,
                 alt: last.alt,
@@ -1156,6 +1173,7 @@ public enum StrokeTessellator {
         forward: Vec2,
         normal: Vec2,
         radius: Double,
+        feather: Double,
         arc: Double,
         force: Double,
         alt: Double,
@@ -1164,16 +1182,18 @@ public enum StrokeTessellator {
     ) {
         let capSteps = 16
         let hw = Float(radius)
+        let outerRadius = radius + feather
+        let outerEdgeSign = Float(outerRadius / max(radius, 0.001))
         for step in 0...capSteps {
             let theta = (Double(step) / Double(capSteps)) * .pi - (.pi * 0.5)
             let dir = Vec2(forward.x * cos(theta) + normal.x * sin(theta), forward.y * cos(theta) + normal.y * sin(theta))
-            let edge = Vec2(center.x + dir.x * radius, center.y + dir.y * radius)
+            let edge = Vec2(center.x + dir.x * outerRadius, center.y + dir.y * outerRadius)
             vertices.append(InkVertexData(
                 x: Float(center.x), y: Float(center.y), edgeSign: 0,
                 arcLength: Float(arc), halfWidth: hw, force: Float(force), altitude: Float(alt), azimuth: Float(az)
             ))
             vertices.append(InkVertexData(
-                x: Float(edge.x), y: Float(edge.y), edgeSign: 1,
+                x: Float(edge.x), y: Float(edge.y), edgeSign: outerEdgeSign,
                 arcLength: Float(arc), halfWidth: hw, force: Float(force), altitude: Float(alt), azimuth: Float(az)
             ))
         }
