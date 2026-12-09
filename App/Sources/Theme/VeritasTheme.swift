@@ -113,6 +113,46 @@ public struct VeritasThemePalette {
                 defaultPaperBackground: ColorRGBA(hex: "#F8F1BF"),
                 defaultPaperPatternInk: ColorRGBA(r: 0.65, g: 0.58, b: 0.42, a: 0.45)
             )
+        case .owlLunaLight:
+            return VeritasThemePalette(
+                id: id,
+                isDark: false,
+                sidebarBackground: Color(hex: "#E7E2D7"),
+                sidebarSelectedRow: Color(hex: "#D6CEBE"),
+                libraryBackground: Color(hex: "#F1EDE4"),
+                cardBackground: Color(hex: "#F8F6F1"),
+                cardBorder: Color(hex: "#1B2230").opacity(0.14),
+                primaryText: Color(hex: "#1B2230"),
+                secondaryText: Color(hex: "#5A6070"),
+                accentBlue: Color(hex: "#2747B8"),
+                pillBackground: Color(hex: "#FAF7F0").opacity(0.96),
+                pillBorder: Color(hex: "#1B2230").opacity(0.14),
+                pillIcon: Color(hex: "#1B2230"),
+                pillActiveIndicator: Color(hex: "#2747B8"),
+                defaultInkColor: ColorRGBA(hex: "#1B2230"),
+                defaultPaperBackground: ColorRGBA(hex: "#FDF9EC"),
+                defaultPaperPatternInk: ColorRGBA(r: 0.45, g: 0.48, b: 0.54, a: 0.45)
+            )
+        case .owlLunaDark:
+            return VeritasThemePalette(
+                id: id,
+                isDark: true,
+                sidebarBackground: Color(hex: "#121110"),
+                sidebarSelectedRow: Color(hex: "#2A2824"),
+                libraryBackground: Color(hex: "#181715"),
+                cardBackground: Color(hex: "#21201E"),
+                cardBorder: Color.white.opacity(0.12),
+                primaryText: Color(hex: "#ECEAE4"),
+                secondaryText: Color(hex: "#A8A49B"),
+                accentBlue: Color(hex: "#8FA8FF"),
+                pillBackground: Color(hex: "#24221F").opacity(0.95),
+                pillBorder: Color.white.opacity(0.14),
+                pillIcon: Color(hex: "#ECEAE4"),
+                pillActiveIndicator: Color(hex: "#8FA8FF"),
+                defaultInkColor: ColorRGBA(hex: "#ECEAE4"),
+                defaultPaperBackground: ColorRGBA(hex: "#2A2B2F"),
+                defaultPaperPatternInk: ColorRGBA(r: 1.0, g: 1.0, b: 1.0, a: 0.24)
+            )
         case .coreLight:
             return VeritasThemePalette(
                 id: id,
