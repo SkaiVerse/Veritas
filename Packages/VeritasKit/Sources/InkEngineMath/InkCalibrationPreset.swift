@@ -27,10 +27,18 @@ public struct InkCalibrationPreset: Codable, Hashable, Sendable {
     public var oneEuroDerivativeCutoff: Double
     /// Temporal smoothing slider (0.0 = raw coalesced points, 1.0 = maximum stabilization).
     public var stabilizationStrength: Double
-    /// Entry taper distance in points (ballpoint) or multiples of stroke width (fountain/calligraphy, ~0.5x width).
+    /// Entry taper distance in multiples of stroke width (~0.5x width).
     public var taperStartLength: Double
-    /// Exit lift-off taper distance in points (ballpoint) or multiples of stroke width (fountain/calligraphy, ~1.0x width).
+    /// Exit lift-off taper distance in multiples of stroke width (~1.0x width).
     public var taperEndLength: Double
+    /// Start taper minimum width multiplier for Fountain / Calligraphy (~0.82).
+    public var fountainStartTaperFloor: Double
+    /// How strongly lift-off speed narrows the Fountain / Calligraphy end tip (1.0 = Notability 0.85..0.65; 2.5 = ProDraft ~0.35 point).
+    public var endTaperSpeedGain: Double
+    /// Start taper minimum width multiplier for Ballpoint (.pen, ~0.85).
+    public var ballpointStartTaperFloor: Double
+    /// End taper minimum width multiplier for Ballpoint (.pen, ~0.75).
+    public var ballpointEndTaperFloor: Double
     /// Render UIKit/Apple Pencil predictedTouches on a transient Metal pass to eliminate latency.
     public var enablePredictedTouches: Bool
     /// Scale factor mapping Notability legacy 768pt coordinates to 612pt paper (612 / 768 = 0.796875).
@@ -51,6 +59,10 @@ public struct InkCalibrationPreset: Codable, Hashable, Sendable {
         stabilizationStrength: Double = 0.12,
         taperStartLength: Double = 0.5,
         taperEndLength: Double = 1.0,
+        fountainStartTaperFloor: Double = 0.82,
+        endTaperSpeedGain: Double = 1.0,
+        ballpointStartTaperFloor: Double = 0.85,
+        ballpointEndTaperFloor: Double = 0.75,
         enablePredictedTouches: Bool = true,
         pageWidthScaleFactor: Double = 612.0 / 768.0
     ) {
@@ -68,6 +80,10 @@ public struct InkCalibrationPreset: Codable, Hashable, Sendable {
         self.stabilizationStrength = stabilizationStrength
         self.taperStartLength = taperStartLength
         self.taperEndLength = taperEndLength
+        self.fountainStartTaperFloor = fountainStartTaperFloor
+        self.endTaperSpeedGain = endTaperSpeedGain
+        self.ballpointStartTaperFloor = ballpointStartTaperFloor
+        self.ballpointEndTaperFloor = ballpointEndTaperFloor
         self.enablePredictedTouches = enablePredictedTouches
         self.pageWidthScaleFactor = pageWidthScaleFactor
     }
@@ -89,6 +105,10 @@ public struct InkCalibrationPreset: Codable, Hashable, Sendable {
         self.stabilizationStrength = try c.decodeIfPresent(Double.self, forKey: .stabilizationStrength) ?? d.stabilizationStrength
         self.taperStartLength = try c.decodeIfPresent(Double.self, forKey: .taperStartLength) ?? d.taperStartLength
         self.taperEndLength = try c.decodeIfPresent(Double.self, forKey: .taperEndLength) ?? d.taperEndLength
+        self.fountainStartTaperFloor = try c.decodeIfPresent(Double.self, forKey: .fountainStartTaperFloor) ?? d.fountainStartTaperFloor
+        self.endTaperSpeedGain = try c.decodeIfPresent(Double.self, forKey: .endTaperSpeedGain) ?? d.endTaperSpeedGain
+        self.ballpointStartTaperFloor = try c.decodeIfPresent(Double.self, forKey: .ballpointStartTaperFloor) ?? d.ballpointStartTaperFloor
+        self.ballpointEndTaperFloor = try c.decodeIfPresent(Double.self, forKey: .ballpointEndTaperFloor) ?? d.ballpointEndTaperFloor
         self.enablePredictedTouches = try c.decodeIfPresent(Bool.self, forKey: .enablePredictedTouches) ?? d.enablePredictedTouches
         self.pageWidthScaleFactor = try c.decodeIfPresent(Double.self, forKey: .pageWidthScaleFactor) ?? d.pageWidthScaleFactor
     }
@@ -143,6 +163,10 @@ public struct InkCalibrationPreset: Codable, Hashable, Sendable {
         - stabilizationStrength: \(f(stabilizationStrength, 2))
         - taperStartLength: \(f(taperStartLength, 2))x width
         - taperEndLength: \(f(taperEndLength, 2))x width
+        - fountainStartTaperFloor: \(f(fountainStartTaperFloor, 2))
+        - endTaperSpeedGain: \(f(endTaperSpeedGain, 2))x
+        - ballpointStartTaperFloor: \(f(ballpointStartTaperFloor, 2))
+        - ballpointEndTaperFloor: \(f(ballpointEndTaperFloor, 2))
         - enablePredictedTouches: \(enablePredictedTouches)
         """
     }

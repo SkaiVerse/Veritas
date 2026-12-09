@@ -148,25 +148,39 @@ public enum InkWidthPhysics {
         }
     }
 
-    /// Computes width multiplier statistics (min, mean, max relative to baseWidth) across a stroke for telemetry.
-    public static func widthMultiplierStats(for stroke: InkStroke) -> (min: Double, mean: Double, max: Double) {
+    /// Computes width multiplier statistics (min, median, mean, max, startTip, endTip relative to baseWidth) across a stroke for telemetry.
+    public static func widthMultiplierStats(
+        for stroke: InkStroke
+    ) -> (min: Double, median: Double, mean: Double, max: Double, startTip: Double, endTip: Double) {
         let denom = max(stroke.baseWidth, 0.1)
-        guard !stroke.segments.isEmpty else { return (1.0, 1.0, 1.0) }
+        guard !stroke.segments.isEmpty else { return (1.0, 1.0, 1.0, 1.0, 1.0, 1.0) }
+        var values: [Double] = []
+        values.reserveCapacity(stroke.segments.count * 2)
         var minW = Double.infinity
         var maxW = 0.0
         var sumW = 0.0
-        var count = 0
         for seg in stroke.segments {
             for w in [seg.width0, seg.width1] {
                 let m = w / denom
+                values.append(m)
                 if m < minW { minW = m }
                 if m > maxW { maxW = m }
                 sumW += m
-                count += 1
             }
         }
-        let meanW = count > 0 ? (sumW / Double(count)) : 1.0
-        return (minW.isFinite ? minW : 1.0, meanW, maxW > 0 ? maxW : 1.0)
+        values.sort()
+        let medianW = values.isEmpty ? 1.0 : values[values.count / 2]
+        let meanW = values.isEmpty ? 1.0 : (sumW / Double(values.count))
+        let startTip = (stroke.segments.first?.width0 ?? denom) / denom
+        let endTip = (stroke.segments.last?.width1 ?? denom) / denom
+        return (
+            minW.isFinite ? minW : 1.0,
+            medianW,
+            meanW,
+            maxW > 0 ? maxW : 1.0,
+            startTip,
+            endTip
+        )
     }
 }
 

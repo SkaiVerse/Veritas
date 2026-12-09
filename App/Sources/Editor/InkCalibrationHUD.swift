@@ -59,7 +59,11 @@ public struct InkCalibrationHUD: View {
                     sliderRow("Stabilization", value: $preset.stabilizationStrength, range: 0.0...1.0, format: "%.2f")
                     sliderRow("Start Taper (× width)", value: $preset.taperStartLength, range: 0.0...2.5, format: "%.2fx")
                     sliderRow("End Taper (× width)", value: $preset.taperEndLength, range: 0.0...3.0, format: "%.2fx")
-                    Text(String(format: "Taper: start %.2fx (floor 0.85) · end %.2fx (floor 0.70)", preset.taperStartLength, preset.taperEndLength))
+                    sliderRow("Fountain Start Floor", value: $preset.fountainStartTaperFloor, range: 0.60...0.95, format: "%.2f")
+                    sliderRow("End Taper Speed Gain", value: $preset.endTaperSpeedGain, range: 0.0...3.0, format: "%.2fx")
+                    sliderRow("Ballpoint Start Floor", value: $preset.ballpointStartTaperFloor, range: 0.60...0.95, format: "%.2f")
+                    sliderRow("Ballpoint End Floor", value: $preset.ballpointEndTaperFloor, range: 0.50...0.95, format: "%.2f")
+                    Text(String(format: "Start %.2fx (%.2f/%.2f) · End %.2fx (speed %.2fx)", preset.taperStartLength, preset.fountainStartTaperFloor, preset.ballpointStartTaperFloor, preset.taperEndLength, preset.endTaperSpeedGain))
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(.secondary)
 

@@ -711,12 +711,16 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
                 return
             }
             let stats = InkWidthPhysics.widthMultiplierStats(for: finished)
+            let styleName = Self.styleDisplayName(for: finished.tool)
             let capDeg = StrokeTessellator.capJunctionAngleDegrees(segments: finished.segments, zoomScale: Double(renderer.viewport.zoom))
             AppLogManager.shared.log(
                 .info,
                 category: "INK",
-                String(format: "Stroke tool=%@ base=%.2fpt mult(min=%.3fx mean=%.3fx max=%.3fx) capStep=(%.2fdeg,%.2fdeg) segs=%d",
-                       finished.tool.rawValue, finished.baseWidth, stats.min, stats.mean, stats.max, capDeg.startDeg, capDeg.endDeg, finished.segments.count)
+                String(format: "Stroke tool=%@ style=%@ base=%.2fpt mult(min=%.3fx med=%.3fx mean=%.3fx max=%.3fx) tips(start=%.3fx end=%.3fx) capStep=(%.2fdeg,%.2fdeg) segs=%d",
+                       finished.tool.rawValue, styleName, finished.baseWidth,
+                       stats.min, stats.median, stats.mean, stats.max,
+                       stats.startTip, stats.endTip,
+                       capDeg.startDeg, capDeg.endDeg, finished.segments.count)
             )
             interactionDelegate?.canvasDidCommitStroke(finished)
 
@@ -847,11 +851,13 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
             if !committedSegs.isEmpty {
                 let finished = builder.finalizeStroke()
                 let stats = InkWidthPhysics.widthMultiplierStats(for: finished)
+                let styleName = Self.styleDisplayName(for: finished.tool)
                 AppLogManager.shared.log(
                     .warning,
                     category: "INK",
-                    String(format: "touchesCancelled recovered tool=%@ base=%.2fpt mult(min=%.3fx mean=%.3fx max=%.3fx) segs=%d",
-                           finished.tool.rawValue, finished.baseWidth, stats.min, stats.mean, stats.max, finished.segments.count)
+                    String(format: "touchesCancelled recovered tool=%@ style=%@ base=%.2fpt mult(min=%.3fx med=%.3fx max=%.3fx) tips(start=%.3fx end=%.3fx) segs=%d",
+                           finished.tool.rawValue, styleName, finished.baseWidth,
+                           stats.min, stats.median, stats.max, stats.startTip, stats.endTip, finished.segments.count)
                 )
                 interactionDelegate?.canvasDidCommitStroke(finished)
                 return
@@ -906,6 +912,16 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
         case .calligraphy: return .calligraphy
         case .highlighter: return .highlighter
         default: return .pen
+        }
+    }
+
+    private static func styleDisplayName(for tool: InkToolKind) -> String {
+        switch tool {
+        case .pen: return "Ballpoint"
+        case .fountain: return "Fountain"
+        case .calligraphy: return "Calligraphy"
+        case .pencil: return "Pencil"
+        case .highlighter: return "Highlighter"
         }
     }
 
