@@ -67,6 +67,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
     public var activeColor: ColorRGBA = .black
     public var activeBaseWidth: Double = 3.1875
     public var activeDashPattern: InkDashPattern = .solid
+    public var activeUsePressure: Bool? = nil
     public var activeNibAngle: Double = .pi / 4.0
     public var activeShapeKind: GeometricShapeKind = .rectangle
     public var activeShapeHasStroke: Bool = true
@@ -471,7 +472,8 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
                 audioOffsetSeconds: activeAudioOffsetProvider?(),
                 preset: calibrationPreset,
                 zoomScale: currentZoom,
-                screenScale: currentScale
+                screenScale: currentScale,
+                usePressure: activeUsePressure
             )
             builder.appendCoalesced(samples)
             self.liveBuilder = builder
@@ -677,6 +679,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
             snappedRulerEdge = nil
             lastHoldMotionAnchor = nil
             renderer.activeStrokeSnapshot = nil
+            mtkView.setNeedsDisplay()
             shapePreviewLayer.path = nil
             shapePreviewLayer.lineDashPattern = nil
             interactionDelegate?.canvasDidCommitHoldSnappedLine(
@@ -986,6 +989,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
             if let recognized = HoldToSnapRecognizer.recognize(stroke: previewStroke) {
                 self.liveBuilder = nil
                 self.renderer?.activeStrokeSnapshot = nil
+                self.mtkView.setNeedsDisplay()
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 if case .line(let start, let end) = recognized {
                     // Keep straight line interactive while Apple Pencil remains down so direction & length drag live
