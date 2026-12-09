@@ -1,0 +1,113 @@
+version: 2.1
+
+jobs:
+  build-unsigned-ipa:
+    macos:
+      xcode: "26.6.0"
+    resource_class: m4pro.medium
+    environment:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+
+    steps:
+      - checkout
+
+      - run:
+          name: Initialize Build Log & Environment
+          command: |
+            mkdir -p build/artifacts
+            BUILD_NUM="${CIRCLE_BUILD_NUM:-1}"
+            APP_VERSION="1.${BUILD_NUM}.0"
+            LOG_FILE="$(pwd)/build/artifacts/Veritas-build-log-V${APP_VERSION}.log"
+            echo "export BUILD_NUM=\"${BUILD_NUM}\"" >> "$BASH_ENV"
+            echo "export APP_VERSION=\"${APP_VERSION}\"" >> "$BASH_ENV"
+            echo "export LOG_FILE=\"${LOG_FILE}\"" >> "$BASH_ENV"
+            {
+              echo "=== Veritas CircleCI Build Log (V${APP_VERSION}) ==="
+              echo "Branch: ${CIRCLE_BRANCH:-unknown} | Commit: ${CIRCLE_SHA1:-unknown}"
+              echo "Started (UTC): $(date -u)"
+              uname -a
+              xcodebuild -version
+              swift --version
+              ls -la
+            } 2>&1 | tee "$LOG_FILE"
+
+      - run:
+          name: Run VeritasKit Unit Tests (Parser, Ink Physics, FTS5 Search)
+          command: |
+            set -o pipefail
+            {
+              echo ""
+              echo "=== STEP: swift test ==="
+              swift test --package-path Packages/VeritasKit
+            } 2>&1 | tee -a "$LOG_FILE"
+
+      - run:
+          name: Install XcodeGen & Generate Xcode Project
+          command: |
+            set -o pipefail
+            {
+              echo ""
+              echo "=== STEP: xcodegen ==="
+              if ! command -v xcodegen >/dev/null 2>&1; then
+                brew install xcodegen
+              fi
+              xcodegen --version
+              xcodegen generate
+            } 2>&1 | tee -a "$LOG_FILE"
+
+      - run:
+          name: Build Unsigned iPadOS .app
+          command: |
+            set -o pipefail
+            {
+              echo ""
+              echo "=== STEP: xcodebuild ==="
+              echo "Building Veritas Version: V${APP_VERSION} (Build ${BUILD_NUM})"
+              xcodebuild \
+                -project Veritas.xcodeproj \
+                -scheme Veritas \
+                -configuration Release \
+                -sdk iphoneos \
+                -destination 'generic/platform=iOS' \
+                -derivedDataPath build/DerivedData \
+                MARKETING_VERSION="${APP_VERSION}" \
+                CURRENT_PROJECT_VERSION="${BUILD_NUM}" \
+                CODE_SIGNING_ALLOWED=NO \
+                CODE_SIGNING_REQUIRED=NO \
+                CODE_SIGN_IDENTITY="" \
+                EXPANDED_CODE_SIGN_IDENTITY="" \
+                ENABLE_BITCODE=NO \
+                build
+            } 2>&1 | tee -a "$LOG_FILE"
+
+      - run:
+          name: Package Unsigned .ipa for Sideloadly
+          command: |
+            set -o pipefail
+            {
+              echo ""
+              echo "=== STEP: Package IPA ==="
+              APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/Veritas.app"
+              if [ ! -d "$APP_PATH" ]; then
+                echo "Error: Veritas.app not found at $APP_PATH"
+                exit 1
+              fi
+              rm -rf build/ipa-staging
+              mkdir -p build/ipa-staging/Payload
+              cp -R "$APP_PATH" build/ipa-staging/Payload/
+              rm -rf build/ipa-staging/Payload/Veritas.app/_CodeSignature
+              cd build/ipa-staging
+              IPA_FILENAME="Veritas unsigned V${APP_VERSION}.ipa"
+              zip -r -y "../artifacts/${IPA_FILENAME}" Payload
+              ls -lh "../artifacts/${IPA_FILENAME}"
+            } 2>&1 | tee -a "$LOG_FILE"
+
+      - store_artifacts:
+          path: build/artifacts
+          destination: veritas
+
+workflows:
+  veritas-unsigned-ipa:
+    jobs:
+      - build-unsigned-ipa
