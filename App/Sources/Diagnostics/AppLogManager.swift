@@ -55,7 +55,7 @@ public final class AppLogManager: @unchecked Sendable {
     }
 
     public static let shared = AppLogManager()
-    public static let buildCommitTag = "os-commit-A"
+    public static let buildCommitTag = "os-commit-B"
 
     private let osLogger = Logger(subsystem: "com.veritas.notes", category: "VeritasApp")
     private let queue = DispatchQueue(label: "com.veritas.applog.serial")

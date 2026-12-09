@@ -239,16 +239,7 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
                     encodeCommittedStroke(stroke, encoder: hiEncoder, proj: mat, alphaOverride: 1.0, alphaMultiplier: mult)
                 }
                 if let active = activeStrokeSnapshot, active.tool == .highlighter {
-                    encodeSegmentGroup(
-                        segments: active.committed + active.predicted,
-                        tool: .highlighter,
-                        dash: active.dash,
-                        color: active.color,
-                        baseWidth: active.baseWidth,
-                        encoder: hiEncoder,
-                        proj: proj,
-                        alphaOverride: 1.0
-                    )
+                    encodeActiveStroke(active, encoder: hiEncoder, proj: proj, alphaOverride: 1.0)
                 }
                 hiEncoder.endEncoding()
             }
@@ -291,20 +282,7 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
         }
 
         if let active = activeStrokeSnapshot, active.tool != .highlighter {
-            // Render committed + predicted touches as a single seamless ribbon so there is no start cap or overlap seam at the live join
-            let combined = active.committed + active.predicted
-            if !combined.isEmpty {
-                encodeSegmentGroup(
-                    segments: combined,
-                    tool: active.tool,
-                    dash: active.dash,
-                    color: active.color,
-                    baseWidth: active.baseWidth,
-                    encoder: encoder,
-                    proj: proj,
-                    alphaOverride: nil
-                )
-            }
+            encodeActiveStroke(active, encoder: encoder, proj: proj, alphaOverride: nil)
         }
 
         if !isHighlighterBehindText,
@@ -421,8 +399,7 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
 
         if let active = activeStrokeSnapshot, active.tool != .highlighter {
             if active.tool == .pencil {
-                let combined = active.committed + active.predicted
-                if !combined.isEmpty {
+                if !active.committed.isEmpty || !active.predicted.isEmpty {
                     closeMainEncoder()
                     let aPass = MTLRenderPassDescriptor()
                     aPass.colorAttachments[0].texture = pencilTexture
@@ -431,16 +408,7 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
                     aPass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
                     if let penEnc = cmdBuffer.makeRenderCommandEncoder(descriptor: aPass) {
                         penEnc.setRenderPipelineState(highlighterOffscreenPipeline)
-                        encodeSegmentGroup(
-                            segments: combined,
-                            tool: .pencil,
-                            dash: active.dash,
-                            color: active.color,
-                            baseWidth: active.baseWidth,
-                            encoder: penEnc,
-                            proj: proj,
-                            alphaOverride: nil
-                        )
+                        encodeActiveStroke(active, encoder: penEnc, proj: proj, alphaOverride: nil)
                         penEnc.endEncoding()
                     }
                     if let enc = ensureMainEncoder() {
@@ -449,19 +417,7 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
                     }
                 }
             } else if let enc = ensureMainEncoder() {
-                let combined = active.committed + active.predicted
-                if !combined.isEmpty {
-                    encodeSegmentGroup(
-                        segments: combined,
-                        tool: active.tool,
-                        dash: active.dash,
-                        color: active.color,
-                        baseWidth: active.baseWidth,
-                        encoder: enc,
-                        proj: proj,
-                        alphaOverride: nil
-                    )
-                }
+                encodeActiveStroke(active, encoder: enc, proj: proj, alphaOverride: nil)
             }
         }
 
@@ -550,6 +506,52 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
         encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: mesh.vertexCount)
     }
 
+    private func encodeActiveStroke(
+        _ active: (
+            tool: InkToolKind,
+            dash: InkDashPattern,
+            color: ColorRGBA,
+            baseWidth: Double,
+            committed: [CubicInkSegment],
+            predicted: [CubicInkSegment]
+        ),
+        encoder: MTLRenderCommandEncoder,
+        proj: simd_float4x4,
+        alphaOverride: Float?
+    ) {
+        let hasPred = !active.predicted.isEmpty
+        if !active.committed.isEmpty {
+            encodeSegmentGroup(
+                segments: active.committed,
+                tool: active.tool,
+                dash: active.dash,
+                color: active.color,
+                baseWidth: active.baseWidth,
+                encoder: encoder,
+                proj: proj,
+                alphaOverride: alphaOverride,
+                includeStartCap: true,
+                includeEndCap: !hasPred,
+                alphaMultiplier: 1.0
+            )
+        }
+        if hasPred {
+            encodeSegmentGroup(
+                segments: active.predicted,
+                tool: active.tool,
+                dash: active.dash,
+                color: active.color,
+                baseWidth: active.baseWidth,
+                encoder: encoder,
+                proj: proj,
+                alphaOverride: alphaOverride,
+                includeStartCap: false,
+                includeEndCap: true,
+                alphaMultiplier: 0.45
+            )
+        }
+    }
+
     private func encodeSegmentGroup(
         segments: [CubicInkSegment],
         tool: InkToolKind,
@@ -558,14 +560,19 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
         baseWidth: Double,
         encoder: MTLRenderCommandEncoder,
         proj: simd_float4x4,
-        alphaOverride: Float?
+        alphaOverride: Float?,
+        includeStartCap: Bool = true,
+        includeEndCap: Bool = true,
+        alphaMultiplier: Float = 1.0
     ) {
         let verts = StrokeTessellator.tessellateRibbon(
             segments: segments,
             zoomScale: Double(viewport.zoom),
             screenScale: Double(currentScreenScale),
             dashPattern: dash,
-            baseWidth: baseWidth
+            baseWidth: baseWidth,
+            includeStartCap: includeStartCap,
+            includeEndCap: includeEndCap
         )
         guard verts.count >= 3 else { return }
         let byteSize = verts.count * MemoryLayout<InkVertexData>.stride
@@ -577,7 +584,8 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
             baseWidth: baseWidth,
             color: color,
             proj: proj,
-            alphaOverride: alphaOverride
+            alphaOverride: alphaOverride,
+            alphaMultiplier: alphaMultiplier
         )
         encoder.setVertexBuffer(buf, offset: 0, index: 0)
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<StrokeUniformsGPU>.stride, index: 1)

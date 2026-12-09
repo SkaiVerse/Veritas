@@ -880,43 +880,70 @@ public final class LiveInkStrokeBuilder {
         let anchor: StrokeInputSample? = (pendingTail != nil ? pendingTip?.sample : nil) ?? fairedSamples.last ?? committedSamples.last
         guard !predictedSamples.isEmpty, let anchor else { return }
 
-        // Smooth predicted touches continuously from a copy of pointFilter scaled by zoom
+        // Incoming committed direction for sharp-turn overhang rejection and C1 join
+        let lastSegEndCP = pendingTail?.cp2 ?? speculativeSegments.last?.cp2 ?? finalizedSegments.last?.cp2
+        var prevDir: Vec2?
+        if let prevPos = lastSegEndCP, anchor.position.distance(to: prevPos) > 1e-4 {
+            prevDir = (anchor.position - prevPos).normalized()
+        } else if committedSamples.count >= 2 {
+            let d = anchor.position - committedSamples[committedSamples.count - 2].position
+            if d.lengthSquared > 1e-6 { prevDir = d.normalized() }
+        }
+
+        // Smooth predicted touches continuously from a copy of pointFilter; stop before sharp turns (> ~45 deg)
         var tempFilter = pointFilter
         var smoothedPred: [StrokeInputSample] = []
         smoothedPred.reserveCapacity(predictedSamples.count)
         let predStepMin = max(0.20, 1.0 / safeZoom)
+        let maxPredTotal = max(baseWidth * 1.8, 28.0 / safeZoom)
+        var predTotalArc = 0.0
+
         for p in predictedSamples {
             let f = tempFilter.filter(sample: p, stabilizationStrength: preset.stabilizationStrength, zoomScale: safeZoom)
-            if f.position.distance(to: smoothedPred.last?.position ?? anchor.position) >= predStepMin {
-                smoothedPred.append(f)
+            let prevPos = smoothedPred.last?.position ?? anchor.position
+            let step = f.position.distance(to: prevPos)
+            guard step >= predStepMin else { continue }
+            let stepDir = (f.position - prevPos) * (1.0 / step)
+            if let refDir = prevDir {
+                let turnDot = refDir.x * stepDir.x + refDir.y * stepDir.y
+                if turnDot < 0.70 {
+                    break
+                }
             }
+            if predTotalArc + step > maxPredTotal {
+                break
+            }
+            predTotalArc += step
+            prevDir = stepDir
+            smoothedPred.append(f)
         }
         guard !smoothedPred.isEmpty else { return }
 
         let combined = [anchor] + smoothedPred
-        let lastWidth = (pendingTail?.width1) ?? committedWidths.last ?? baseWidth
-        // Match incoming committed tangent for a C1 join at anchor
-        let prevCommittedPos: Vec2? = pendingTail?.cp2 ?? finalizedSegments.last?.cp2 ?? speculativeSegments.last?.cp2
+        let joinWidth = currentCommittedSegments().last?.width1 ?? (pendingTail?.width1) ?? committedWidths.last ?? baseWidth
+        let tipWidth = joinWidth * 0.90
         for i in 0..<(combined.count - 1) {
             let s0 = combined[i]
             let s1 = combined[i + 1]
             let delta = s1.position - s0.position
             let chordLen = max(delta.length, 1e-4)
             let cp1: Vec2
-            if i == 0, let prevPos = prevCommittedPos, s0.position.distance(to: prevPos) > 1e-4 {
+            if i == 0, let prevPos = lastSegEndCP, s0.position.distance(to: prevPos) > 1e-4 {
                 let inDir = (s0.position - prevPos).normalized()
                 cp1 = s0.position + inDir * (chordLen * 0.333)
             } else {
                 cp1 = s0.position + delta * 0.333
             }
             let cp2 = s1.position - delta * 0.333
+            let t0 = Double(i) / Double(max(1, combined.count - 1))
+            let t1 = Double(i + 1) / Double(max(1, combined.count - 1))
             predictedSegments.append(CubicInkSegment(
                 p0: s0.position,
                 cp1: cp1,
                 cp2: cp2,
                 p1: s1.position,
-                width0: lastWidth,
-                width1: lastWidth,
+                width0: joinWidth + (tipWidth - joinWidth) * t0,
+                width1: joinWidth + (tipWidth - joinWidth) * t1,
                 force0: s0.force,
                 force1: s1.force,
                 altitude0: s0.altitude,

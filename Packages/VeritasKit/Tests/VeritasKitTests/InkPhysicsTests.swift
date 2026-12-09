@@ -686,4 +686,39 @@ final class InkPhysicsTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(discVerts.count, 60)
         XCTAssertFalse(discVerts.contains { $0.x.isNaN || $0.y.isNaN })
     }
+
+    func testCommitBPredictedRibbonCutoffOnSharpTurnAndJoinWidth() {
+        let size12 = InkCalibrationPreset.notabilityPenWidths[11]
+        var preset = InkCalibrationPreset.notabilityDefault
+        preset.enablePredictedTouches = true
+        let b = LiveInkStrokeBuilder(tool: .fountain, color: .black, baseWidth: size12, preset: preset, zoomScale: 1.0, screenScale: 2.0)
+
+        var real: [StrokeInputSample] = []
+        for i in 0..<25 {
+            real.append(StrokeInputSample(position: Vec2(Double(i) * 4.0, 100.0), timestamp: Double(i) * (1.0 / 240.0), force: 1.0))
+        }
+        b.appendCoalesced(real)
+        let lastT = real.last!.timestamp
+        let lastX = real.last!.position.x
+
+        // 1. Straight ahead prediction joins seamlessly at committed end width and omits start cap when tessellated
+        b.setPredicted([
+            StrokeInputSample(position: Vec2(lastX + 6.0, 100.0), timestamp: lastT + 0.008, force: 1.0),
+            StrokeInputSample(position: Vec2(lastX + 12.0, 100.0), timestamp: lastT + 0.016, force: 1.0),
+        ])
+        let committedEndW = b.currentCommittedSegments().last!.width1
+        let pred = b.currentPredictedSegments()
+        XCTAssertFalse(pred.isEmpty)
+        XCTAssertEqual(pred.first!.width0, committedEndW, accuracy: 0.001)
+        let predNoStartVerts = StrokeTessellator.tessellateRibbon(segments: pred, zoomScale: 1.0, includeStartCap: false, includeEndCap: true)
+        let predWithStartVerts = StrokeTessellator.tessellateRibbon(segments: pred, zoomScale: 1.0, includeStartCap: true, includeEndCap: true)
+        XCTAssertGreaterThan(predWithStartVerts.count, predNoStartVerts.count + 20)
+
+        // 2. Sharp > 90-degree reversal prediction must be cut off with zero overhang spike
+        b.setPredicted([
+            StrokeInputSample(position: Vec2(lastX, 112.0), timestamp: lastT + 0.008, force: 1.0),
+            StrokeInputSample(position: Vec2(lastX - 10.0, 124.0), timestamp: lastT + 0.016, force: 1.0),
+        ])
+        XCTAssertTrue(b.currentPredictedSegments().isEmpty)
+    }
 }
