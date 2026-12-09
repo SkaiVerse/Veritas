@@ -169,31 +169,24 @@ public enum InkWidthPhysics {
         let (cumulative, totalLen) = cumulativeChords(segments)
         guard totalLen > 1.0 else { return }
 
-        let startFloor: Double
-        let endFloor: Double
-        let effStartLen: Double
-        let effEndLen: Double
-        if tool == .pen {
-            // Preserve blunt ballpoint caps
-            startFloor = 0.90
-            endFloor = 0.89
-            effStartLen = max(0.0, startTaperLength)
-            effEndLen = max(0.0, endTaperLength)
-        } else {
-            // Width-relative smooth cosine taper for fountain / calligraphy (start ~0.5x width -> 0.82, end ~1.0x width -> 0.85..0.65)
-            startFloor = startFloorOverride ?? InkCalibrationPreset.notabilityDefault.fountainStartTaperFloor
-            endFloor = endFloorOverride ?? 0.75
-            let refW0 = max(segments.first?.width0 ?? 1.0, 1.0)
-            let refW1 = max(segments.last?.width1 ?? 1.0, 1.0)
-            let rawStart = max(0.0, startTaperLength) * refW0
-            let rawEnd = max(0.0, endTaperLength) * refW1
-            let capSum = rawStart + rawEnd
-            let scale = (capSum > totalLen * 0.85 && capSum > 1e-6) ? ((totalLen * 0.85) / capSum) : 1.0
-            effStartLen = rawStart * scale
-            effEndLen = rawEnd * scale
-        }
+        // Width-relative smooth cosine taper for Ballpoint (.pen: 0.85/0.75) and Fountain/Calligraphy (0.82/0.85..0.65)
+        let defaultPreset = InkCalibrationPreset.notabilityDefault
+        let startFloor: Double = startFloorOverride ?? (
+            tool == .pen ? defaultPreset.ballpointStartTaperFloor : defaultPreset.fountainStartTaperFloor
+        )
+        let endFloor: Double = endFloorOverride ?? (
+            tool == .pen ? defaultPreset.ballpointEndTaperFloor : 0.75
+        )
+        let refW0 = max(segments.first?.width0 ?? 1.0, 1.0)
+        let refW1 = max(segments.last?.width1 ?? 1.0, 1.0)
+        let rawStart = max(0.0, startTaperLength) * refW0
+        let rawEnd = max(0.0, endTaperLength) * refW1
+        let capSum = rawStart + rawEnd
+        let scale = (capSum > totalLen * 0.85 && capSum > 1e-6) ? ((totalLen * 0.85) / capSum) : 1.0
+        let effStartLen = rawStart * scale
+        let effEndLen = rawEnd * scale
 
-        let minLenThreshold = tool == .pen ? 6.0 : 2.5
+        let minLenThreshold = 2.0
         for i in 0..<segments.count {
             let dStart0 = cumulative[i]
             let dStart1 = cumulative[i + 1]
@@ -578,7 +571,7 @@ public final class LiveInkStrokeBuilder {
                 endTaperLength: preset.taperEndLength,
                 applyStart: true,
                 applyEnd: false,
-                startFloorOverride: tool == .pen ? nil : preset.fountainStartTaperFloor
+                startFloorOverride: tool == .pen ? preset.ballpointStartTaperFloor : preset.fountainStartTaperFloor
             )
         }
         return result
@@ -664,8 +657,8 @@ public final class LiveInkStrokeBuilder {
                 tool: tool,
                 startTaperLength: preset.taperStartLength,
                 endTaperLength: preset.taperEndLength,
-                startFloorOverride: tool == .pen ? nil : preset.fountainStartTaperFloor,
-                endFloorOverride: tool == .pen ? nil : fountainEndFloor
+                startFloorOverride: tool == .pen ? preset.ballpointStartTaperFloor : preset.fountainStartTaperFloor,
+                endFloorOverride: tool == .pen ? preset.ballpointEndTaperFloor : fountainEndFloor
             )
         }
 

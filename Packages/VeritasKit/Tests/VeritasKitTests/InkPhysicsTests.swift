@@ -88,15 +88,35 @@ final class InkPhysicsTests: XCTestCase {
             t += 1.0 / 240.0
         }
         builder.appendCoalesced(samples)
+        let liveStartW = builder.currentCommittedSegments().first!.width0
         let stroke = builder.finalizeStroke()
 
         XCTAssertGreaterThan(stroke.segments.count, 5)
-        // Pen stays blunt & rounded at ends (no needle-sharp tip), while maintaining mid width
+        // Ballpoint stays uniform mid-stroke while tapering smoothly at start (~0.85) and end (~0.75) over 0.5x/1.0x width
+        let startW = stroke.segments.first!.width0
         let midW = stroke.segments[stroke.segments.count / 2].width0
         let endW = stroke.segments.last!.width1
         XCTAssertEqual(midW, 3.1875, accuracy: 0.05)
-        XCTAssertGreaterThanOrEqual(endW, midW * 0.85)
-        XCTAssertLessThanOrEqual(endW, midW)
+        XCTAssertEqual(startW, midW * 0.85, accuracy: 0.06)
+        XCTAssertEqual(liveStartW, startW, accuracy: 0.001)
+        XCTAssertGreaterThanOrEqual(endW, midW * 0.74)
+        XCTAssertLessThan(endW, midW * 0.80)
+
+        // Size 12 Ballpoint tapers gradually over 1.0x width (~24pt) instead of a 1pt step
+        let size12 = InkCalibrationPreset.notabilityPenWidths[11]
+        let s12Builder = LiveInkStrokeBuilder(tool: .pen, color: .black, baseWidth: size12, preset: .notabilityDefault)
+        var s12Samples: [StrokeInputSample] = []
+        for i in 0..<40 {
+            s12Samples.append(StrokeInputSample(position: Vec2(Double(i) * 3.0, 20.0), timestamp: Double(i) / 240.0, force: 1.0))
+        }
+        s12Builder.appendCoalesced(s12Samples)
+        let s12Stroke = s12Builder.finalizeStroke()
+        let s12Mid = s12Stroke.segments[s12Stroke.segments.count / 2].width0
+        XCTAssertEqual(s12Mid, size12, accuracy: 0.05)
+        XCTAssertEqual(s12Stroke.segments.first!.width0 / s12Mid, 0.85, accuracy: 0.03)
+        XCTAssertEqual(s12Stroke.segments.last!.width1 / s12Mid, 0.75, accuracy: 0.03)
+        // Verify gradual transition 6pt before tip (not 1.0 -> 0.75 in one final segment)
+        XCTAssertLessThan(s12Stroke.segments[s12Stroke.segments.count - 5].width0, s12Mid * 0.96)
 
         // Fountain pen uses speed-sensitive lift-off taper (floor ~0.65 at fast flick, ~0.85 slow stop)
         let fountainBuilder = LiveInkStrokeBuilder(
@@ -251,9 +271,11 @@ final class InkPhysicsTests: XCTestCase {
                 width1: 4.0
             ))
         }
-        InkWidthPhysics.applyTaper(to: &segs, tool: .pen, startTaperLength: 2.0, endTaperLength: 4.2)
-        XCTAssertGreaterThanOrEqual(segs.first!.width0, 3.5)
-        XCTAssertGreaterThanOrEqual(segs.last!.width1, 3.5)
+        InkWidthPhysics.applyTaper(to: &segs, tool: .pen, startTaperLength: 0.5, endTaperLength: 1.0)
+        XCTAssertGreaterThanOrEqual(segs.first!.width0, 4.0 * 0.85 - 0.01)
+        XCTAssertGreaterThanOrEqual(segs.last!.width1, 4.0 * 0.75 - 0.01)
+        XCTAssertLessThan(segs.first!.width0, 3.55)
+        XCTAssertLessThan(segs.last!.width1, 3.15)
     }
 
     func testVeritasDocumentExtendedCodableDefaults() throws {
