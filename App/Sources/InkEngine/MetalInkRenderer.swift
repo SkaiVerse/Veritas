@@ -38,7 +38,7 @@ private struct StrokeUniformsGPU {
     var grainStrength: Float
     var dashMode: Float
     var dashWidth: Float
-    var pad0: Float
+    var screenScale: Float
     var pad1: Float
 }
 
@@ -60,6 +60,7 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
     private var highlighterTexture: MTLTexture?
     private var pencilTexture: MTLTexture?
     private var meshCache: [UUID: CachedRibbonMesh] = [:]
+    private var currentScreenScale: Float = 2.0
 
     // Thread-safe snapshot updated from main thread
     public var viewport = CanvasViewportTransform()
@@ -196,6 +197,11 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
         ensureHighlighterTexture(size: drawableSize)
 
         let viewSize = view.bounds.size
+        let resolvedScale = Float(max(Double(view.contentScaleFactor), Double(drawableSize.width) / max(Double(viewSize.width), 1.0), 1.0))
+        if abs(resolvedScale - currentScreenScale) > 0.05 {
+            meshCache.removeAll()
+        }
+        currentScreenScale = resolvedScale
         let visibleRect = viewport.visibleCanvasRect(viewSize: viewSize)
         var queryRect = visibleRect
         if !selectedStrokeIDs.isEmpty && (abs(selectedStrokeTranslation.x) > 0.5 || abs(selectedStrokeTranslation.y) > 0.5) {
@@ -285,22 +291,11 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
         }
 
         if let active = activeStrokeSnapshot, active.tool != .highlighter {
-            if !active.committed.isEmpty {
+            // Render committed + predicted touches as a single seamless ribbon so there is no start cap or overlap seam at the live join
+            let combined = active.committed + active.predicted
+            if !combined.isEmpty {
                 encodeSegmentGroup(
-                    segments: active.committed,
-                    tool: active.tool,
-                    dash: active.dash,
-                    color: active.color,
-                    baseWidth: active.baseWidth,
-                    encoder: encoder,
-                    proj: proj,
-                    alphaOverride: nil
-                )
-            }
-            if !active.predicted.isEmpty {
-                // Transient Apple Pencil predictedTouches overlay replaced next frame
-                encodeSegmentGroup(
-                    segments: active.predicted,
+                    segments: combined,
                     tool: active.tool,
                     dash: active.dash,
                     color: active.color,
@@ -454,21 +449,10 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
                     }
                 }
             } else if let enc = ensureMainEncoder() {
-                if !active.committed.isEmpty {
+                let combined = active.committed + active.predicted
+                if !combined.isEmpty {
                     encodeSegmentGroup(
-                        segments: active.committed,
-                        tool: active.tool,
-                        dash: active.dash,
-                        color: active.color,
-                        baseWidth: active.baseWidth,
-                        encoder: enc,
-                        proj: proj,
-                        alphaOverride: nil
-                    )
-                }
-                if !active.predicted.isEmpty {
-                    encodeSegmentGroup(
-                        segments: active.predicted,
+                        segments: combined,
                         tool: active.tool,
                         dash: active.dash,
                         color: active.color,
@@ -536,6 +520,7 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
             let verts = StrokeTessellator.tessellateRibbon(
                 segments: stroke.segments,
                 zoomScale: Double(viewport.zoom),
+                screenScale: Double(currentScreenScale),
                 dashPattern: stroke.dashPattern,
                 baseWidth: stroke.baseWidth
             )
@@ -578,6 +563,7 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
         let verts = StrokeTessellator.tessellateRibbon(
             segments: segments,
             zoomScale: Double(viewport.zoom),
+            screenScale: Double(currentScreenScale),
             dashPattern: dash,
             baseWidth: baseWidth
         )
@@ -635,16 +621,13 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
             grainStrength: 1.0,
             dashMode: dashVal,
             dashWidth: Float(max(baseWidth, 0.8)),
-            pad0: 0,
+            screenScale: currentScreenScale,
             pad1: 0
         )
     }
 
     private func zoomBucket(for zoom: CGFloat) -> Int {
-        if zoom < 0.75 { return 0 }
-        if zoom < 2.0 { return 1 }
-        if zoom < 4.5 { return 2 }
-        return 3
+        Int((log2(max(Double(zoom), 0.25)) * 3.0).rounded())
     }
 
     private func makeProjectionMatrix(viewSize: CGSize, canvasTranslation: Vec2 = .zero) -> simd_float4x4 {
@@ -718,7 +701,7 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
         float grainStrength;
         float dashMode;      // 0=solid, 1=dashed, 2=dotted
         float dashWidth;     // base stroke width in canvas points
-        float pad0;
+        float screenScale;   // display contentScaleFactor (e.g. 2.0 on Retina iPad)
         float pad1;
     };
 
@@ -771,12 +754,13 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
         VertexOut in [[stage_in]],
         constant StrokeUniforms& uniforms [[buffer(1)]]
     ) {
-        // Screen-pixel analytic antialiasing across ribbon width & dash/dot SDF shapes
-        float screenHalfPx = max(in.halfWidth * uniforms.zoomScale, 0.55f);
-        float featherCanvas = max(0.75f / max(uniforms.zoomScale, 0.1f), 0.12f);
+        // 1-pixel physical screen outer feather AA across ribbon, caps, corners, and dash/dot SDF shapes
+        float pxScale = max(uniforms.zoomScale * max(uniforms.screenScale, 1.0f), 0.25f);
+        float pixelHalfWidth = max(in.halfWidth * pxScale, 0.55f);
+        float featherCanvas = 1.0f / pxScale;
         float edgeDist = abs(in.edgeSign);
-        float pixelInsideDist = (1.0f - edgeDist) * screenHalfPx;
-        float coverage = clamp(pixelInsideDist + 0.5f, 0.0f, 1.0f);
+        float signedOutPx = (edgeDist - 1.0f) * pixelHalfWidth;
+        float coverage = 1.0f - smoothstep(0.0f, 1.0f, signedOutPx);
 
         if (uniforms.dashMode > 0.5f) {
             float r = max(in.halfWidth, 0.45f);
@@ -789,7 +773,7 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
                 float dx = max(abs(phase - period * 0.5f) - halfBody, 0.0f);
                 float dy = edgeDist * r;
                 float dist = length(float2(dx, dy));
-                coverage = 1.0f - smoothstep(r - featherCanvas, r + featherCanvas * 0.5f, dist);
+                coverage = 1.0f - smoothstep(r, r + featherCanvas, dist);
             } else {
                 float period = max(uniforms.dashWidth * 2.6f, 5.5f);
                 float shiftArc = in.arcLength + period * 0.5f;
@@ -797,7 +781,7 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
                 float dx = abs(phase - period * 0.5f);
                 float dy = edgeDist * r;
                 float dist = length(float2(dx, dy));
-                coverage = 1.0f - smoothstep(r - featherCanvas, r + featherCanvas * 0.5f, dist);
+                coverage = 1.0f - smoothstep(r, r + featherCanvas, dist);
             }
         }
 

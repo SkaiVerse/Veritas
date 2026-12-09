@@ -47,15 +47,21 @@ public struct InkCalibrationHUD: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
                     sliderRow("Pressure Exponent", value: $preset.pressureExponent, range: 0.4...3.0, format: "%.2f")
+                    sliderRow("Force Width Influence", value: $preset.forceWidthInfluence, range: 0.0...1.0, format: "%.2f")
                     sliderRow("Min Width Ratio", value: $preset.minWidthRatio, range: 0.15...0.95, format: "%.2f")
                     sliderRow("Max Width Ratio", value: $preset.maxWidthRatio, range: 1.00...2.00, format: "%.2f")
+                    sliderRow("Large-Nib Min Ratio", value: $preset.largeNibMinWidthRatio, range: 0.30...1.00, format: "%.2f")
+                    sliderRow("Large-Nib Max Ratio", value: $preset.largeNibMaxWidthRatio, range: 0.70...1.30, format: "%.2f")
                     sliderRow("Velocity Weight", value: $preset.velocityInfluenceWeight, range: 0.0...1.0, format: "%.2f")
                     sliderRow("Velocity Ceiling (pt/s)", value: $preset.velocityReferenceCeiling, range: 300...1200, format: "%.0f")
                     sliderRow("One-Euro minCutoff (Hz)", value: $preset.oneEuroMinCutoff, range: 0.5...10.0, format: "%.2f")
                     sliderRow("One-Euro beta", value: $preset.oneEuroBeta, range: 0.001...0.20, format: "%.3f")
                     sliderRow("Stabilization", value: $preset.stabilizationStrength, range: 0.0...1.0, format: "%.2f")
-                    sliderRow("Start Taper (pt)", value: $preset.taperStartLength, range: 0...30, format: "%.1f")
-                    sliderRow("End Taper (pt)", value: $preset.taperEndLength, range: 0...35, format: "%.1f")
+                    sliderRow("Start Taper (× width)", value: $preset.taperStartLength, range: 0.0...2.5, format: "%.2fx")
+                    sliderRow("End Taper (× width)", value: $preset.taperEndLength, range: 0.0...3.0, format: "%.2fx")
+                    Text(String(format: "Taper: start %.2fx (floor 0.85) · end %.2fx (floor 0.70)", preset.taperStartLength, preset.taperEndLength))
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.secondary)
 
                     Toggle(isOn: $preset.enablePredictedTouches) {
                         Text("Predicted Touches Overlay")

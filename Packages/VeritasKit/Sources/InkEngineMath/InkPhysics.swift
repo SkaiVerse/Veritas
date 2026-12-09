@@ -26,32 +26,27 @@ public enum InkWidthPhysics {
             return baseWidth
 
         case .fountain:
-            // Matches Notability InkCurveBuilderClassic (sub_0x101041088) + optional force curve:
-            // t = clamp((baseWidth - 1) / 29, 0, 1)
+            // Interpolated velocity-driven Notability curve (at size 12 / legacy 30pt, range spans largeNibMin..Max = 0.60..1.00)
             let legacyWidth = baseWidth / max(preset.pageWidthScaleFactor, 0.2)
             let t = min(max((legacyWidth - 1.0) / 29.0, 0.0), 1.0)
 
-            // Default Notability bounds blend across preset overrides
-            let classicMinRatio = 0.27 + 0.33 * t
-            let classicMaxScale = 1.30 - 0.30 * t
-            let minR = classicMinRatio * (preset.minWidthRatio / 0.27)
-            let maxS = classicMaxScale * (preset.maxWidthRatio / 1.30)
+            let minR = preset.minWidthRatio + (preset.largeNibMinWidthRatio - preset.minWidthRatio) * t
+            let maxS = preset.maxWidthRatio + (preset.largeNibMaxWidthRatio - preset.maxWidthRatio) * t
 
-            let sens = preset.velocityInfluenceWeight
-            let denomFactor = legacyWidth <= 20.0 ? (sens * 0.5 + 0.5) : ((sens + 2.5) / 5.0)
-            let vNorm = min(max((velocity * denomFactor) / max(preset.velocityReferenceCeiling, 50.0), 0.0), 1.0)
-            let velocityMultiplier = maxS * ((1.0 - vNorm) + vNorm * minR)
+            // Normalize velocity directly so normal fast writing (700..900 pt/s) reaches the full [minR, maxS] range
+            let sens = min(max(preset.velocityInfluenceWeight, 0.0), 1.0)
+            let speedGain = sens <= 0.01 ? 0.0 : (0.55 + 0.45 * min(sens / 0.62, 1.0))
+            let vNorm = min(max((velocity * speedGain) / max(preset.velocityReferenceCeiling, 50.0), 0.0), 1.0)
+            let velocityMultiplier = maxS + (minR - maxS) * vNorm
 
-            // Non-linear Bezier/exponential force contribution from Apple Pencil
+            // Neutral pressure (force = 1.0) maps to 1.0x; optional pressure contribution scales smoothly via forceWidthInfluence
             let clampedForce = min(max(force, 0.05), 3.0)
-            let normalizedForce = min(max(clampedForce / 1.5, 0.05), 1.5)
-            let forceCurve = pow(normalizedForce, preset.pressureExponent)
-            let forceBlend = 0.72 + 0.38 * forceCurve
+            let normalizedForce = min(max(clampedForce, 0.45), 1.65)
+            let forceBlend = pow(normalizedForce, preset.pressureExponent)
+            let forceInfluence = min(max(preset.forceWidthInfluence, 0.0), 1.0)
+            let pressureMultiplier = 1.0 + (forceBlend - 1.0) * forceInfluence
 
-            // Combine velocity and force cleanly using calibration weight (keep minimum >= 0.40x so fast fountain strokes stay bold & solid)
-            let velWeight = min(max(sens, 0.0), 1.0)
-            let combined = velocityMultiplier * velWeight + (velocityMultiplier * forceBlend) * (1.0 - velWeight * 0.35)
-            return max(0.75, baseWidth * min(max(combined, 0.40), 1.70))
+            return max(0.55, baseWidth * velocityMultiplier * pressureMultiplier)
 
         case .pencil:
             // Sharp fine tip upright (53-90 deg) -> immediate dramatic jump to wide soft graphite shading when tilted (< 53 deg)
@@ -78,7 +73,9 @@ public enum InkWidthPhysics {
         to segments: inout [CubicInkSegment],
         tool: InkToolKind,
         startTaperLength: Double,
-        endTaperLength: Double
+        endTaperLength: Double,
+        applyStart: Bool = true,
+        applyEnd: Bool = true
     ) {
         guard tool == .fountain || tool == .calligraphy || tool == .pen else { return }
         guard !segments.isEmpty else { return }
@@ -91,9 +88,31 @@ public enum InkWidthPhysics {
         let totalLen = cumulative.last ?? 0
         guard totalLen > 1.0 else { return }
 
-        let startFloor: Double = (tool == .pen) ? 0.90 : 0.84
-        let endFloor: Double = (tool == .pen) ? 0.89 : 0.76
+        let startFloor: Double
+        let endFloor: Double
+        let effStartLen: Double
+        let effEndLen: Double
+        if tool == .pen {
+            // Preserve blunt ballpoint caps
+            startFloor = 0.90
+            endFloor = 0.89
+            effStartLen = max(0.0, startTaperLength)
+            effEndLen = max(0.0, endTaperLength)
+        } else {
+            // Width-relative smooth cosine taper for fountain / calligraphy (start ~0.5x width -> 0.85, end ~1.0x width -> 0.70)
+            startFloor = 0.85
+            endFloor = 0.70
+            let refW0 = max(segments.first?.width0 ?? 1.0, 1.0)
+            let refW1 = max(segments.last?.width1 ?? 1.0, 1.0)
+            let rawStart = max(0.0, startTaperLength) * refW0
+            let rawEnd = max(0.0, endTaperLength) * refW1
+            let capSum = rawStart + rawEnd
+            let scale = (capSum > totalLen * 0.85 && capSum > 1e-6) ? ((totalLen * 0.85) / capSum) : 1.0
+            effStartLen = rawStart * scale
+            effEndLen = rawEnd * scale
+        }
 
+        let minLenThreshold = tool == .pen ? 6.0 : 2.5
         for i in 0..<segments.count {
             let dStart0 = cumulative[i]
             let dStart1 = cumulative[i + 1]
@@ -102,9 +121,9 @@ public enum InkWidthPhysics {
 
             let sFactor0: Double
             let sFactor1: Double
-            if startTaperLength > 0 && totalLen > 6.0 {
-                let u0 = min(max(dStart0 / startTaperLength, 0.0), 1.0)
-                let u1 = min(max(dStart1 / startTaperLength, 0.0), 1.0)
+            if applyStart, effStartLen > 0, totalLen > minLenThreshold {
+                let u0 = min(max(dStart0 / effStartLen, 0.0), 1.0)
+                let u1 = min(max(dStart1 / effStartLen, 0.0), 1.0)
                 sFactor0 = startFloor + (1.0 - startFloor) * (0.5 - 0.5 * cos(u0 * .pi))
                 sFactor1 = startFloor + (1.0 - startFloor) * (0.5 - 0.5 * cos(u1 * .pi))
             } else {
@@ -114,9 +133,9 @@ public enum InkWidthPhysics {
 
             let eFactor0: Double
             let eFactor1: Double
-            if endTaperLength > 0 && totalLen > 6.0 {
-                let u0 = min(max(dEnd0 / endTaperLength, 0.0), 1.0)
-                let u1 = min(max(dEnd1 / endTaperLength, 0.0), 1.0)
+            if applyEnd, effEndLen > 0, totalLen > minLenThreshold {
+                let u0 = min(max(dEnd0 / effEndLen, 0.0), 1.0)
+                let u1 = min(max(dEnd1 / effEndLen, 0.0), 1.0)
                 eFactor0 = endFloor + (1.0 - endFloor) * (0.5 - 0.5 * cos(u0 * .pi))
                 eFactor1 = endFloor + (1.0 - endFloor) * (0.5 - 0.5 * cos(u1 * .pi))
             } else {
@@ -127,6 +146,27 @@ public enum InkWidthPhysics {
             segments[i].width0 *= min(sFactor0, eFactor0)
             segments[i].width1 *= min(sFactor1, eFactor1)
         }
+    }
+
+    /// Computes width multiplier statistics (min, mean, max relative to baseWidth) across a stroke for telemetry.
+    public static func widthMultiplierStats(for stroke: InkStroke) -> (min: Double, mean: Double, max: Double) {
+        let denom = max(stroke.baseWidth, 0.1)
+        guard !stroke.segments.isEmpty else { return (1.0, 1.0, 1.0) }
+        var minW = Double.infinity
+        var maxW = 0.0
+        var sumW = 0.0
+        var count = 0
+        for seg in stroke.segments {
+            for w in [seg.width0, seg.width1] {
+                let m = w / denom
+                if m < minW { minW = m }
+                if m > maxW { maxW = m }
+                sumW += m
+                count += 1
+            }
+        }
+        let meanW = count > 0 ? (sumW / Double(count)) : 1.0
+        return (minW.isFinite ? minW : 1.0, meanW, maxW > 0 ? maxW : 1.0)
     }
 }
 
@@ -145,14 +185,28 @@ public final class LiveInkStrokeBuilder {
 
     private var pointFilter: StrokePointFilter2D
     private var velocitySmoother = VelocitySmoother()
-    private var committedSamples: [StrokeInputSample] = []
+    private var committedSamples: [StrokeInputSample] = []   // Unsmoothed fixed-step (~1.25pt) resampled knots
     private var committedWidths: [Double] = []
+    private var latchedAnchors: Set<Int> = [0]
     private var predictedSamples: [StrokeInputSample] = []
+    private var lastFilteredSample: (sample: StrokeInputSample, width: Double)?
 
-    /// Number of trailing segments kept speculative (compact range 4..8 prevents lift-off popping while keeping curves smooth).
-    private var dynamicLookahead: Int {
-        4 + Int((min(max(preset.stabilizationStrength, 0.0), 1.0) * 4.0).rounded())
+    private let resampleStep: Double = 1.25
+    private var smoothingHalfWidth: Double {
+        let sNorm = min(max(preset.stabilizationStrength, 0.0), 1.0)
+        return 1.5 + sNorm * 15.0 // 1.5pt at 0% -> 16.5pt at 100%
     }
+
+    /// Freeze delay strictly >= smoothing half-width + 1 resample step + macro/p3 margin (4 knots at 0%, 17 knots / 21.25pt at 100%).
+    private var dynamicLookahead: Int {
+        let sNorm = min(max(preset.stabilizationStrength, 0.0), 1.0)
+        if sNorm <= 0.02 { return 4 }
+        let requiredArc = max(smoothingHalfWidth + resampleStep, 13.0) + 2.0 * resampleStep
+        return max(4, Int(ceil(requiredArc / resampleStep)))
+    }
+    public var currentLookaheadCount: Int { dynamicLookahead }
+
+    private var frozenVertexCount: Int = 0
     private var fairedSamples: [StrokeInputSample] = []
     private var finalizedSegments: [CubicInkSegment] = []
     private var speculativeSegments: [CubicInkSegment] = []
@@ -186,20 +240,59 @@ public final class LiveInkStrokeBuilder {
         )
     }
 
+    private func appendResampledKnot(sample: StrokeInputSample, width: Double, forceAnchor: Bool) {
+        guard let prev = committedSamples.last, let prevW = committedWidths.last else {
+            committedSamples.append(sample)
+            committedWidths.append(width)
+            latchedAnchors.insert(0)
+            return
+        }
+        let d = prev.position.distance(to: sample.position)
+        if d < 0.25 && !forceAnchor { return }
+
+        if d > resampleStep * 1.15 {
+            let steps = max(1, Int(floor(d / resampleStep)))
+            var daz = sample.azimuth - prev.azimuth
+            if daz > .pi { daz -= 2.0 * .pi }
+            if daz < -.pi { daz += 2.0 * .pi }
+            for k in 1..<steps {
+                let u = (Double(k) * resampleStep) / d
+                guard u < 0.92 else { continue }
+                let interp = StrokeInputSample(
+                    position: Vec2(
+                        prev.position.x + (sample.position.x - prev.position.x) * u,
+                        prev.position.y + (sample.position.y - prev.position.y) * u
+                    ),
+                    timestamp: prev.timestamp + (sample.timestamp - prev.timestamp) * u,
+                    force: prev.force + (sample.force - prev.force) * u,
+                    altitude: prev.altitude + (sample.altitude - prev.altitude) * u,
+                    azimuth: prev.azimuth + daz * u,
+                    isPredicted: sample.isPredicted,
+                    estimationIndex: sample.estimationIndex
+                )
+                let iw = prevW + (width - prevW) * u
+                committedSamples.append(interp)
+                committedWidths.append(iw)
+            }
+        }
+        committedSamples.append(sample)
+        committedWidths.append(width)
+        if forceAnchor {
+            latchedAnchors.insert(committedSamples.count - 1)
+        }
+    }
+
     public func appendCoalesced(_ samples: [StrokeInputSample]) {
         pointFilter.updateParameters(
             minCutoff: preset.oneEuroMinCutoff,
             beta: preset.oneEuroBeta,
             dCutoff: preset.oneEuroDerivativeCutoff
         )
-        // Always keep spline knots compact (~1.8..2.1pt) regardless of stabilization so curves NEVER turn polygonal or boxy
-        let sNorm = min(max(preset.stabilizationStrength, 0.0), 1.0)
-        let minKnotDistance = 1.8 + (1.0 - sNorm) * 0.35
 
         for raw in samples {
             let filtered = pointFilter.filter(sample: raw, stabilizationStrength: preset.stabilizationStrength)
 
-            guard let prev = committedSamples.last else {
+            guard let prevFiltered = lastFilteredSample else {
                 let initialW = InkWidthPhysics.computeWidth(
                     tool: tool,
                     baseWidth: baseWidth,
@@ -212,20 +305,20 @@ public final class LiveInkStrokeBuilder {
                     preset: preset
                 )
                 let w = tool == .fountain ? velocitySmoother.smooth(multiplier: initialW) : initialW
-                committedSamples.append(filtered)
-                committedWidths.append(w)
+                lastFilteredSample = (filtered, w)
+                appendResampledKnot(sample: filtered, width: w, forceAnchor: true)
                 pendingTip = nil
                 continue
             }
 
-            let tipRef = pendingTip?.sample ?? prev
+            let tipRef = pendingTip?.sample ?? prevFiltered.sample
             let stepDist = filtered.position.distance(to: tipRef.position)
             let dt = max(filtered.timestamp - tipRef.timestamp, 0.002)
             if stepDist < 0.15 && dt < 0.012 {
                 continue
             }
 
-            let speed = min(stepDist / dt, 900.0)
+            let speed = min(stepDist / dt, 1200.0)
             let delta = filtered.position - tipRef.position
             let angle = delta.lengthSquared > 1e-8 ? atan2(delta.y, delta.x) : nibAngle
             let rawWidth = InkWidthPhysics.computeWidth(
@@ -241,12 +334,11 @@ public final class LiveInkStrokeBuilder {
             )
             let w = tool == .fountain ? velocitySmoother.smooth(multiplier: rawWidth) : rawWidth
 
-            let chordFromAnchor = filtered.position.distance(to: prev.position)
-            // Detect sharp corner at staged tip so corners ('7', 'A', 'M') stay razor crisp even below minKnotDistance
+            // Detect sharp corner at staged tip before inserting smoothed tail so M/N/W/7/Z vertices lock cleanly
             var isSharpCorner = false
             if committedSamples.count >= 2, let staged = pendingTip {
-                let d0 = (staged.sample.position - committedSamples[committedSamples.count - 2].position)
-                let d1 = (filtered.position - staged.sample.position)
+                let d0 = staged.sample.position - committedSamples[committedSamples.count - 2].position
+                let d1 = filtered.position - staged.sample.position
                 if d0.lengthSquared > 0.25 && d1.lengthSquared > 0.25 {
                     let u0 = d0.normalized()
                     let u1 = d1.normalized()
@@ -256,13 +348,16 @@ public final class LiveInkStrokeBuilder {
                 }
             }
 
-            if isSharpCorner, let staged = pendingTip, staged.sample.position.distance(to: prev.position) >= 0.45 {
-                committedSamples.append(staged.sample)
-                committedWidths.append(staged.width)
+            let anchorDist = committedSamples.last.map { filtered.position.distance(to: $0.position) } ?? 0
+            if isSharpCorner, let staged = pendingTip,
+               let anchorPos = committedSamples.last?.position,
+               staged.sample.position.distance(to: anchorPos) >= 0.45 {
+                appendResampledKnot(sample: staged.sample, width: staged.width, forceAnchor: true)
+                lastFilteredSample = (staged.sample, staged.width)
                 pendingTip = (filtered, w)
-            } else if chordFromAnchor >= minKnotDistance {
-                committedSamples.append(filtered)
-                committedWidths.append(w)
+            } else if anchorDist >= resampleStep {
+                appendResampledKnot(sample: filtered, width: w, forceAnchor: false)
+                lastFilteredSample = (filtered, w)
                 pendingTip = nil
             } else {
                 pendingTip = (filtered, w)
@@ -286,6 +381,17 @@ public final class LiveInkStrokeBuilder {
         if let tail = buildPendingTipSegment() {
             result.append(tail)
         }
+        if !result.isEmpty {
+            // Mirror start taper live so stroke starts never shift width on lift-off
+            InkWidthPhysics.applyTaper(
+                to: &result,
+                tool: tool,
+                startTaperLength: preset.taperStartLength,
+                endTaperLength: preset.taperEndLength,
+                applyStart: true,
+                applyEnd: false
+            )
+        }
         return result
     }
 
@@ -299,11 +405,9 @@ public final class LiveInkStrokeBuilder {
 
         if let staged = pendingTip, let prev = committedSamples.last {
             if staged.sample.position.distance(to: prev.position) >= 0.35 {
-                committedSamples.append(staged.sample)
-                committedWidths.append(staged.width)
+                appendResampledKnot(sample: staged.sample, width: staged.width, forceAnchor: false)
             }
             pendingTip = nil
-            rebuildTrailingCurves()
         }
 
         // Single-tap dot becomes a tiny zero-length segment with rounded caps
@@ -326,12 +430,14 @@ public final class LiveInkStrokeBuilder {
             )
             all = [dot]
         } else {
-            // OwlLuna-inspired arc-length triweight low-pass + size-preserving unsharp fairing (circles never shrink, corners stay sharp)
-            let fairSamples = applyArcLengthFairing(to: committedSamples, strength: preset.stabilizationStrength, frozenPrefixCount: 0)
-            all = []
-            all.reserveCapacity(max(0, fairSamples.count - 1))
-            for i in 0..<(fairSamples.count - 1) {
-                all.append(fitCatmullRomSegment(samples: fairSamples, widths: committedWidths, index: i))
+            rebuildTrailingCurves(finalizing: true)
+            let anchors = detectAnchorsOnUnsmoothed().anchors
+            all = finalizedSegments
+            if committedSamples.count >= 2 && finalizedSegments.count < (committedSamples.count - 1) {
+                all.reserveCapacity(committedSamples.count - 1)
+                for i in finalizedSegments.count..<(committedSamples.count - 1) {
+                    all.append(fitCatmullRomSegment(samples: fairedSamples, widths: committedWidths, anchors: anchors, index: i))
+                }
             }
             InkWidthPhysics.applyTaper(
                 to: &all,
@@ -354,116 +460,180 @@ public final class LiveInkStrokeBuilder {
         )
     }
 
-    /// Corner-preserving bidirectional arc-length triweight + size-preserving unsharp fairing modeled after OwlLuna's LineSmoothing.
-    /// Single crisp pass (6.2pt at 0% -> 13.0pt at 100%) anchoring genuine acute reversals (dot < -0.25) so handwriting stays crisp.
-    private func applyArcLengthFairing(
-        to input: [StrokeInputSample],
-        strength: Double,
-        frozenPrefixCount: Int
-    ) -> [StrokeInputSample] {
-        let n = input.count
-        guard n >= 4 else { return input }
-
-        let sNorm = min(max(strength, 0.0), 1.0)
-        // Only lock genuine acute reversals (~105+ deg turn) so smooth circles and cursive loops never lock false anchors
-        let dotCutoff1 = -0.25
-        let dotCutoff2 = -0.25
-        var anchors = Set<Int>([0, n - 1])
-        for i in 0..<min(frozenPrefixCount, n) {
-            anchors.insert(i)
-        }
-        for i in 1..<(n - 1) {
-            let pPrev = input[i - 1].position
-            let pCur = input[i].position
-            let pNext = input[i + 1].position
-            let d0 = pCur - pPrev
-            let d1 = pNext - pCur
-            if d0.lengthSquared > 4.0 && d1.lengthSquared > 4.0 {
-                let u0 = d0.normalized()
-                let u1 = d1.normalized()
-                if (u0.x * u1.x + u0.y * u1.y) < dotCutoff1 {
-                    anchors.insert(i)
-                    continue
-                }
-            }
-            let w0 = max(0, i - 2)
-            let w1 = min(n - 1, i + 2)
-            if w0 < i && i < w1 {
-                let a0 = pCur - input[w0].position
-                let a1 = input[w1].position - pCur
-                if a0.lengthSquared >= 16.0 && a1.lengthSquared >= 16.0 {
-                    let ua0 = a0.normalized()
-                    let ua1 = a1.normalized()
-                    if (ua0.x * ua1.x + ua0.y * ua1.y) < dotCutoff2 {
-                        anchors.insert(i)
-                    }
-                }
-            }
-        }
-
-        let sortedAnchors = anchors.sorted()
+    private func detectAnchorsOnUnsmoothed() -> (anchors: Set<Int>, sortedAnchors: [Int], arc: [Double]) {
+        let n = committedSamples.count
         var arc = [Double](repeating: 0, count: n)
         for i in 1..<n {
-            arc[i] = arc[i - 1] + input[i - 1].position.distance(to: input[i].position)
+            arc[i] = arc[i - 1] + committedSamples[i - 1].position.distance(to: committedSamples[i].position)
         }
+        var anchors = Set<Int>(latchedAnchors.filter { $0 < n })
+        anchors.insert(0)
+        if n > 0 { anchors.insert(n - 1) }
 
-        let baseSigma = 6.2 + sNorm * 6.8
-        let bendShare = 1.65
+        guard n >= 5 else { return (anchors, anchors.sorted(), arc) }
 
-        func triweightLowPass(points: [Vec2]) -> [Vec2] {
-            var out = points
-            for segIdx in 0..<(sortedAnchors.count - 1) {
-                let startIdx = sortedAnchors[segIdx]
-                let endIdx = sortedAnchors[segIdx + 1]
-                if endIdx - startIdx < 2 { continue }
-                for i in (startIdx + 1)..<endIdx {
-                    if i < frozenPrefixCount { continue }
-                    let leftSpan = arc[i] - arc[startIdx]
-                    let rightSpan = arc[endIdx] - arc[i]
-                    let arm = min(points[i].distance(to: points[i - 1]), points[i + 1].distance(to: points[i]))
-                    let d0 = points[i] - points[i - 1]
-                    let d1 = points[i + 1] - points[i]
-                    var turn = 0.0
-                    if d0.lengthSquared > 1e-6 && d1.lengthSquared > 1e-6 {
-                        let u0 = d0.normalized(), u1 = d1.normalized()
-                        turn = acos(min(max(u0.x * u1.x + u0.y * u1.y, -1.0), 1.0))
+        let chordWindow = 4.5
+        let dotCutoff = 0.22
+        var scores = [Double](repeating: 1.0, count: n)
+        let startScan = max(1, frozenVertexCount)
+        for i in startScan..<(n - 1) {
+            var l = i
+            while l > 0 && (arc[i] - arc[l]) < chordWindow { l -= 1 }
+            var r = i
+            while r < n - 1 && (arc[r] - arc[i]) < chordWindow { r += 1 }
+            if l < i && i < r {
+                let v0 = committedSamples[i].position - committedSamples[l].position
+                let v1 = committedSamples[r].position - committedSamples[i].position
+                if v0.lengthSquared >= 4.0 && v1.lengthSquared >= 4.0 {
+                    let u0 = v0.normalized()
+                    let u1 = v1.normalized()
+                    scores[i] = u0.x * u1.x + u0.y * u1.y
+                }
+            }
+        }
+        for i in startScan..<(n - 1) {
+            if scores[i] < dotCutoff {
+                var isMin = true
+                let jLo = max(1, i - 8)
+                let jHi = min(n - 2, i + 8)
+                if jLo <= jHi {
+                    for j in jLo...jHi where j != i && abs(arc[j] - arc[i]) <= chordWindow {
+                        if scores[j] < scores[i] || (scores[j] == scores[i] && j < i) {
+                            isMin = false
+                            break
+                        }
                     }
-                    let bendCap = turn > 0.10 ? (bendShare * arm / max(turn, 0.08)) : baseSigma
-                    let sigma = max(1.8, min(baseSigma, min(leftSpan, rightSpan) * 0.92, bendCap))
-
-                    var sum = Vec2.zero
-                    var wSum = 0.0
-                    let sCenter = arc[i]
-                    for j in startIdx...endIdx {
-                        let d = abs(arc[j] - sCenter)
-                        if d >= sigma { continue }
-                        let u = d / sigma
-                        let u2 = 1.0 - u * u
-                        let w = u2 * u2 * u2
-                        sum = sum + points[j] * w
-                        wSum += w
-                    }
-                    if wSum > 1e-6 {
-                        out[i] = sum * (1.0 / wSum)
+                }
+                if isMin {
+                    anchors.insert(i)
+                    if i < n - max(4, min(6, dynamicLookahead)) {
+                        latchedAnchors.insert(i)
                     }
                 }
             }
-            return out
+        }
+        return (anchors, anchors.sorted(), arc)
+    }
+
+    /// Fixed-grid symmetric triweight fairing using unsmoothed input samples so frozen vertices never shift and circles shrink < 2%.
+    private func applyArcLengthFairingFromUnsmoothed(
+        strength: Double,
+        sortedAnchors: [Int],
+        arc: [Double],
+        frozenPrefixCount: Int
+    ) -> [StrokeInputSample] {
+        let n = committedSamples.count
+        guard n >= 4 else { return committedSamples }
+
+        let sNorm = min(max(strength, 0.0), 1.0)
+        if sNorm <= 0.02 { return committedSamples }
+
+        let targetSigma = smoothingHalfWidth
+        var sigmas = [Double](repeating: targetSigma, count: n)
+        let macroHalf = 7.0
+        let sigSmoothHalf = 6.0
+
+        // Smooth sub-stroke scale envelope so large curves (R >= 53pt) get full targetSigma
+        // while small loops/circles (R = 8..30pt) smoothly cap sigma without point-to-point jumps or >2% shrinkage.
+        for segIdx in 0..<(sortedAnchors.count - 1) {
+            let a0 = sortedAnchors[segIdx]
+            let a1 = sortedAnchors[segIdx + 1]
+            let spanLen = arc[a1] - arc[a0]
+            let countSpan = a1 - a0 + 1
+            var rawSig = [Double](repeating: targetSigma, count: countSpan)
+            for idx in 0..<countSpan {
+                let i = a0 + idx
+                var l = i
+                while l > a0 && (arc[i] - arc[l]) < macroHalf { l -= 1 }
+                var r = i
+                while r < a1 && (arc[r] - arc[i]) < macroHalf { r += 1 }
+                if l < i && i < r {
+                    let dl = committedSamples[i].position.distance(to: committedSamples[l].position)
+                    let dr = committedSamples[r].position.distance(to: committedSamples[i].position)
+                    let u0 = (committedSamples[i].position - committedSamples[l].position).normalized()
+                    let u1 = (committedSamples[r].position - committedSamples[i].position).normalized()
+                    let ang = acos(min(max(u0.x * u1.x + u0.y * u1.y, -1.0), 1.0))
+                    let rEst = max(0.5 * (dl + dr), 1.0) / max(ang, 1e-4)
+                    let cap = max(1.8, 0.32 * rEst)
+                    rawSig[idx] = min(targetSigma, cap, max(1.8, spanLen * 0.45))
+                } else {
+                    rawSig[idx] = min(targetSigma, max(1.8, spanLen * 0.45))
+                }
+            }
+            for idx in 0..<countSpan {
+                let i = a0 + idx
+                var ws = 0.0
+                var acc = 0.0
+                for jIdx in max(0, idx - 12)...min(countSpan - 1, idx + 12) {
+                    let d = abs(arc[a0 + jIdx] - arc[i])
+                    if d >= sigSmoothHalf { continue }
+                    let u = d / sigSmoothHalf
+                    let u2 = 1.0 - u * u
+                    let w = u2 * u2 * u2
+                    acc += rawSig[jIdx] * w
+                    ws += w
+                }
+                sigmas[i] = ws > 1e-9 ? (acc / ws) : rawSig[idx]
+            }
         }
 
-        let rawPts = input.map { $0.position }
-        let once = triweightLowPass(points: rawPts)
-        let twice = triweightLowPass(points: once)
+        var result = committedSamples
+        // Preserve already-frozen vertices verbatim
+        for i in 0..<min(frozenPrefixCount, min(fairedSamples.count, n)) {
+            result[i] = fairedSamples[i]
+        }
 
-        var result = input
-        for i in 1..<(n - 1) {
-            if anchors.contains(i) || i < frozenPrefixCount { continue }
-            let chord = 0.5 * (rawPts[i].distance(to: rawPts[i - 1]) + rawPts[i].distance(to: rawPts[i + 1]))
-            let unsharp = once[i] - twice[i]
-            let maxShift = min(2.0, chord * 0.35)
-            let len = unsharp.length
-            let clampedShift = len > maxShift && len > 1e-6 ? unsharp * (maxShift / len) : unsharp
-            result[i].position = once[i] + clampedShift
+        for segIdx in 0..<(sortedAnchors.count - 1) {
+            let a0 = sortedAnchors[segIdx]
+            let a1 = sortedAnchors[segIdx + 1]
+            if a1 - a0 < 2 { continue }
+            let loopStart = max(a0 + 1, frozenPrefixCount)
+            if loopStart >= a1 { continue }
+            for i in loopStart..<a1 {
+                let sigma = sigmas[i]
+                let sCenter = arc[i]
+                var sum = Vec2.zero
+                var wSum = 0.0
+
+                let jLo = max(a0, i - 32)
+                let jHi = min(a1, i + 32)
+                for j in jLo...jHi {
+                    let d = abs(arc[j] - sCenter)
+                    if d >= sigma { continue }
+                    let u = d / sigma
+                    let u2 = 1.0 - u * u
+                    let w = u2 * u2 * u2
+                    sum = sum + committedSamples[j].position * w
+                    wSum += w
+                }
+                if (arc[i] - arc[a0]) < sigma {
+                    for j in (a0 + 1)...a1 {
+                        let dv = (arc[i] - arc[a0]) + (arc[j] - arc[a0])
+                        if dv >= sigma { break }
+                        let u = dv / sigma
+                        let u2 = 1.0 - u * u
+                        let w = u2 * u2 * u2
+                        let pRef = committedSamples[a0].position * 2.0 - committedSamples[j].position
+                        sum = sum + pRef * w
+                        wSum += w
+                    }
+                }
+                if (arc[a1] - arc[i]) < sigma {
+                    for j in stride(from: a1 - 1, through: a0, by: -1) {
+                        let dv = (arc[a1] - arc[i]) + (arc[a1] - arc[j])
+                        if dv >= sigma { break }
+                        let u = dv / sigma
+                        let u2 = 1.0 - u * u
+                        let w = u2 * u2 * u2
+                        let pRef = committedSamples[a1].position * 2.0 - committedSamples[j].position
+                        sum = sum + pRef * w
+                        wSum += w
+                    }
+                }
+                if wSum > 1e-6 {
+                    result[i].position = sum * (1.0 / wSum)
+                }
+            }
         }
         return result
     }
@@ -490,43 +660,49 @@ public final class LiveInkStrokeBuilder {
         )
     }
 
-    private func rebuildTrailingCurves() {
+    private func rebuildTrailingCurves(finalizing: Bool = false) {
         let n = committedSamples.count
         guard n >= 2 else {
             fairedSamples = committedSamples
             finalizedSegments.removeAll()
             speculativeSegments.removeAll()
+            frozenVertexCount = 0
             return
         }
 
-        let frozenVertCount = max(0, min(finalizedSegments.count, n))
-        var merged = committedSamples
-        if frozenVertCount > 0 && fairedSamples.count >= frozenVertCount {
-            for i in 0..<frozenVertCount {
-                merged[i].position = fairedSamples[i].position
+        let detected = detectAnchorsOnUnsmoothed()
+        fairedSamples = applyArcLengthFairingFromUnsmoothed(
+            strength: preset.stabilizationStrength,
+            sortedAnchors: detected.sortedAnchors,
+            arc: detected.arc,
+            frozenPrefixCount: frozenVertexCount
+        )
+
+        if !finalizing {
+            let frozenEndIndex = finalizedSegments.count
+            let desiredFreezeIndex = max(0, n - 1 - dynamicLookahead)
+            if desiredFreezeIndex > frozenEndIndex {
+                for i in frozenEndIndex..<desiredFreezeIndex {
+                    finalizedSegments.append(fitCatmullRomSegment(samples: fairedSamples, widths: committedWidths, anchors: detected.anchors, index: i))
+                }
+                // Lock up to desiredFreezeIndex + 2 (so p0..p3 of the last frozen segment and p0..p2 of the C1 join never shift)
+                frozenVertexCount = max(frozenVertexCount, min(n - 1, desiredFreezeIndex + 2))
             }
-        }
-        fairedSamples = applyArcLengthFairing(to: merged, strength: preset.stabilizationStrength, frozenPrefixCount: frozenVertCount)
 
-        let frozenEndIndex = finalizedSegments.count
-        let desiredFreezeIndex = max(0, n - 1 - dynamicLookahead)
-
-        if desiredFreezeIndex > frozenEndIndex {
-            for i in frozenEndIndex..<desiredFreezeIndex {
-                finalizedSegments.append(fitCatmullRomSegment(samples: fairedSamples, widths: committedWidths, index: i))
+            speculativeSegments.removeAll(keepingCapacity: true)
+            for i in finalizedSegments.count..<(n - 1) {
+                speculativeSegments.append(fitCatmullRomSegment(samples: fairedSamples, widths: committedWidths, anchors: detected.anchors, index: i))
             }
-        }
-
-        speculativeSegments.removeAll(keepingCapacity: true)
-        for i in finalizedSegments.count..<(n - 1) {
-            speculativeSegments.append(fitCatmullRomSegment(samples: fairedSamples, widths: committedWidths, index: i))
+        } else {
+            speculativeSegments.removeAll(keepingCapacity: true)
         }
     }
 
     private func rebuildPredictedSuffix() {
         predictedSegments.removeAll(keepingCapacity: true)
-        let lastCommitted = pendingTip?.sample ?? fairedSamples.last ?? committedSamples.last
-        guard !predictedSamples.isEmpty, let anchor = lastCommitted else { return }
+        let pendingTail = buildPendingTipSegment()
+        let anchor: StrokeInputSample? = (pendingTail != nil ? pendingTip?.sample : nil) ?? fairedSamples.last ?? committedSamples.last
+        guard !predictedSamples.isEmpty, let anchor else { return }
 
         // Smooth predicted touches continuously from a copy of pointFilter so live pen-tip never kinks
         var tempFilter = pointFilter
@@ -541,12 +717,21 @@ public final class LiveInkStrokeBuilder {
         guard !smoothedPred.isEmpty else { return }
 
         let combined = [anchor] + smoothedPred
-        let lastWidth = pendingTip?.width ?? committedWidths.last ?? baseWidth
+        let lastWidth = (pendingTail?.width1) ?? committedWidths.last ?? baseWidth
+        // Match incoming committed tangent for a C1 join at anchor
+        let prevCommittedPos: Vec2? = pendingTail?.cp2 ?? finalizedSegments.last?.cp2 ?? speculativeSegments.last?.cp2
         for i in 0..<(combined.count - 1) {
             let s0 = combined[i]
             let s1 = combined[i + 1]
             let delta = s1.position - s0.position
-            let cp1 = s0.position + delta * 0.333
+            let chordLen = max(delta.length, 1e-4)
+            let cp1: Vec2
+            if i == 0, let prevPos = prevCommittedPos, s0.position.distance(to: prevPos) > 1e-4 {
+                let inDir = (s0.position - prevPos).normalized()
+                cp1 = s0.position + inDir * (chordLen * 0.333)
+            } else {
+                cp1 = s0.position + delta * 0.333
+            }
             let cp2 = s1.position - delta * 0.333
             predictedSegments.append(CubicInkSegment(
                 p0: s0.position,
@@ -566,7 +751,12 @@ public final class LiveInkStrokeBuilder {
     }
 
     /// True Centripetal Catmull-Rom spline (alpha=0.5) converted to Cubic Bezier with sharp-corner protection.
-    private func fitCatmullRomSegment(samples: [StrokeInputSample], widths: [Double], index i: Int) -> CubicInkSegment {
+    private func fitCatmullRomSegment(
+        samples: [StrokeInputSample],
+        widths: [Double],
+        anchors: Set<Int>,
+        index i: Int
+    ) -> CubicInkSegment {
         let idx0 = max(0, i - 1)
         let idx1 = i
         let idx2 = min(samples.count - 1, i + 1)
@@ -584,8 +774,8 @@ public final class LiveInkStrokeBuilder {
 
         // Start handle cp1 (uses centripetal parameter weighting unless at start cap or sharp corner)
         let cp1: Vec2
-        if i == 0 || d01 < 1e-4 {
-            cp1 = p1 + (p2 - p1) * 0.3333
+        if i == 0 || anchors.contains(i) || d01 < 1e-4 {
+            cp1 = p1 + (p2 - p1) * 0.28
         } else {
             let prevDir = (p1 - p0) * (1.0 / d01)
             let cornerDot = prevDir.x * chordDir.x + prevDir.y * chordDir.y
@@ -604,8 +794,8 @@ public final class LiveInkStrokeBuilder {
 
         // End handle cp2 (uses centripetal parameter weighting unless at end cap or sharp corner)
         let cp2: Vec2
-        if i + 2 >= samples.count || d23 < 1e-4 {
-            cp2 = p2 - (p2 - p1) * 0.3333
+        if i + 2 >= samples.count || anchors.contains(i + 1) || d23 < 1e-4 {
+            cp2 = p2 - (p2 - p1) * 0.28
         } else {
             let nextDir = (p3 - p2) * (1.0 / d23)
             let cornerDot = chordDir.x * nextDir.x + chordDir.y * nextDir.y
@@ -663,18 +853,220 @@ public struct InkVertexData: Sendable {
 }
 
 public enum StrokeTessellator {
-    /// Flattens cubic Bezier segments adaptively using zoom scale with smooth circular caps and overlap-free zig-zag corners.
+    /// Flattens cubic Bezier segments adaptively using zoom scale with continuous spline end tangents and 1-pixel outer AA feather.
     public static func tessellateRibbon(
         segments: [CubicInkSegment],
         zoomScale: Double,
+        screenScale: Double = 2.0,
         dashPattern: InkDashPattern = .solid,
-        baseWidth: Double = 3.1875
+        baseWidth: Double = 3.1875,
+        includeStartCap: Bool = true,
+        includeEndCap: Bool = true
     ) -> [InkVertexData] {
         guard !segments.isEmpty else { return [] }
 
         let targetStep = max(0.24, min(0.90, 0.85 / max(zoomScale, 0.25)))
-        var rawSamples: [(pos: Vec2, width: Double, force: Double, alt: Double, az: Double)] = []
+        let pxScale = max(zoomScale * max(screenScale, 1.0), 0.25)
+        let feather = 1.0 / pxScale
+        let samples = flattenedSamples(from: segments, targetStep: targetStep)
+        let count = samples.count
+        guard count >= 2 else { return [] }
 
+        let tangents = continuousTangents(for: samples, segments: segments)
+        let firstDir = tangents[0]
+        let endDir = tangents[count - 1]
+
+        var vertices: [InkVertexData] = []
+        vertices.reserveCapacity(count * 3 + 72)
+
+        // Start semi-circle rounded endcap expanded outward by 1 screen pixel feather and bridged cleanly into spine strip
+        let first = samples[0]
+        let firstN = Vec2(-firstDir.y, firstDir.x)
+        let hw0D = max(first.width * 0.5, 0.45)
+        let hw0 = Float(hw0D)
+        let outer0 = hw0D + feather
+        let edgeScale0 = Float(outer0 / hw0D)
+        if includeStartCap {
+            appendCap(
+                center: first.pos,
+                forward: Vec2(-firstDir.x, -firstDir.y),
+                normal: firstN,
+                radius: hw0D,
+                feather: feather,
+                arc: 0,
+                force: first.force,
+                alt: first.alt,
+                az: first.az,
+                into: &vertices
+            )
+            let bridgeLeftPos = Vec2(first.pos.x + firstN.x * outer0, first.pos.y + firstN.y * outer0)
+            let bridgeLeft = InkVertexData(
+                x: Float(bridgeLeftPos.x), y: Float(bridgeLeftPos.y), edgeSign: edgeScale0,
+                arcLength: 0, halfWidth: hw0,
+                force: Float(first.force), altitude: Float(first.alt), azimuth: Float(first.az)
+            )
+            if let lastCapV = vertices.last {
+                vertices.append(lastCapV)
+                vertices.append(bridgeLeft)
+            }
+        }
+
+        @inline(__always)
+        func emitEdgePair(pos: Vec2, dir: Vec2, hwD: Double, cur: (pos: Vec2, width: Double, force: Double, alt: Double, az: Double, arc: Double)) {
+            let hw = Float(hwD)
+            let outer = hwD + feather
+            let edgeScale = Float(outer / hwD)
+            let normal = Vec2(-dir.y, dir.x)
+            let pLeft = Vec2(pos.x + normal.x * outer, pos.y + normal.y * outer)
+            let pRight = Vec2(pos.x - normal.x * outer, pos.y - normal.y * outer)
+            vertices.append(InkVertexData(
+                x: Float(pLeft.x), y: Float(pLeft.y), edgeSign: edgeScale,
+                arcLength: Float(cur.arc), halfWidth: hw,
+                force: Float(cur.force), altitude: Float(cur.alt), azimuth: Float(cur.az)
+            ))
+            vertices.append(InkVertexData(
+                x: Float(pRight.x), y: Float(pRight.y), edgeSign: -edgeScale,
+                arcLength: Float(cur.arc), halfWidth: hw,
+                force: Float(cur.force), altitude: Float(cur.alt), azimuth: Float(cur.az)
+            ))
+        }
+
+        var lastValidDir = firstDir
+        for i in 0..<count {
+            let cur = samples[i]
+            let hwD = max(cur.width * 0.5, 0.45)
+            let hw = Float(hwD)
+            let outer = hwD + feather
+            let edgeScale = Float(outer / hwD)
+
+            if i == 0 || i == count - 1 {
+                let d = tangents[i]
+                lastValidDir = d
+                emitEdgePair(pos: cur.pos, dir: d, hwD: hwD, cur: cur)
+                continue
+            }
+
+            let segPrev = cur.pos - samples[i - 1].pos
+            let segNext = samples[i + 1].pos - cur.pos
+            let dPrev = segPrev.lengthSquared > 1e-10 ? segPrev.normalized() : lastValidDir
+            let dNext = segNext.lengthSquared > 1e-10 ? segNext.normalized() : dPrev
+            let dotPN = min(max(dPrev.x * dNext.x + dPrev.y * dNext.y, -1.0), 1.0)
+            let crossPN = dPrev.x * dNext.y - dPrev.y * dNext.x
+            let turnAngle = atan2(crossPN, dotPN)
+
+            if abs(turnAngle) > 0.30 {
+                // Zero-overlap outer round fan + bridge triangles expanded identically by 1px feather
+                emitEdgePair(pos: cur.pos, dir: dPrev, hwD: hwD, cur: cur)
+                let nPrev = Vec2(-dPrev.y, dPrev.x)
+                let prevRight = Vec2(cur.pos.x - nPrev.x * outer, cur.pos.y - nPrev.y * outer)
+                let centerV = InkVertexData(
+                    x: Float(cur.pos.x), y: Float(cur.pos.y), edgeSign: 0,
+                    arcLength: Float(cur.arc), halfWidth: hw,
+                    force: Float(cur.force), altitude: Float(cur.alt), azimuth: Float(cur.az)
+                )
+                vertices.append(InkVertexData(
+                    x: Float(prevRight.x), y: Float(prevRight.y), edgeSign: -edgeScale,
+                    arcLength: Float(cur.arc), halfWidth: hw,
+                    force: Float(cur.force), altitude: Float(cur.alt), azimuth: Float(cur.az)
+                ))
+                vertices.append(centerV)
+
+                let steps = max(4, min(14, Int(ceil(abs(turnAngle) / 0.22))))
+                for s in 0...steps {
+                    let th = turnAngle * (Double(s) / Double(steps))
+                    let c = cos(th), sn = sin(th)
+                    let dir = Vec2(dPrev.x * c - dPrev.y * sn, dPrev.x * sn + dPrev.y * c)
+                    let n = Vec2(-dir.y, dir.x)
+                    if turnAngle > 0 {
+                        let outerPt = Vec2(cur.pos.x - n.x * outer, cur.pos.y - n.y * outer)
+                        vertices.append(centerV)
+                        vertices.append(InkVertexData(
+                            x: Float(outerPt.x), y: Float(outerPt.y), edgeSign: -edgeScale,
+                            arcLength: Float(cur.arc), halfWidth: hw,
+                            force: Float(cur.force), altitude: Float(cur.alt), azimuth: Float(cur.az)
+                        ))
+                    } else {
+                        let outerPt = Vec2(cur.pos.x + n.x * outer, cur.pos.y + n.y * outer)
+                        vertices.append(centerV)
+                        vertices.append(InkVertexData(
+                            x: Float(outerPt.x), y: Float(outerPt.y), edgeSign: edgeScale,
+                            arcLength: Float(cur.arc), halfWidth: hw,
+                            force: Float(cur.force), altitude: Float(cur.alt), azimuth: Float(cur.az)
+                        ))
+                    }
+                }
+                if let lastFanOuter = vertices.last {
+                    let nNext = Vec2(-dNext.y, dNext.x)
+                    let nextLeft = Vec2(cur.pos.x + nNext.x * outer, cur.pos.y + nNext.y * outer)
+                    vertices.append(lastFanOuter)
+                    vertices.append(InkVertexData(
+                        x: Float(nextLeft.x), y: Float(nextLeft.y), edgeSign: edgeScale,
+                        arcLength: Float(cur.arc), halfWidth: hw,
+                        force: Float(cur.force), altitude: Float(cur.alt), azimuth: Float(cur.az)
+                    ))
+                }
+                emitEdgePair(pos: cur.pos, dir: dNext, hwD: hwD, cur: cur)
+                lastValidDir = dNext
+            } else {
+                let tangent = tangents[i]
+                lastValidDir = tangent
+                emitEdgePair(pos: cur.pos, dir: tangent, hwD: hwD, cur: cur)
+            }
+        }
+
+        // End semi-circle rounded endcap expanded outward by 1 screen pixel feather and bridged cleanly
+        if includeEndCap {
+            let last = samples[count - 1]
+            let lastN = Vec2(-endDir.y, endDir.x)
+            let hwLastD = max(last.width * 0.5, 0.45)
+            let hwLast = Float(hwLastD)
+            let outerLast = hwLastD + feather
+            let edgeScaleLast = Float(outerLast / hwLastD)
+            let bridgeRightPos = Vec2(last.pos.x - lastN.x * outerLast, last.pos.y - lastN.y * outerLast)
+            vertices.append(InkVertexData(
+                x: Float(bridgeRightPos.x), y: Float(bridgeRightPos.y), edgeSign: -edgeScaleLast,
+                arcLength: Float(last.arc), halfWidth: hwLast,
+                force: Float(last.force), altitude: Float(last.alt), azimuth: Float(last.az)
+            ))
+            vertices.append(InkVertexData(
+                x: Float(last.pos.x), y: Float(last.pos.y), edgeSign: 0,
+                arcLength: Float(last.arc), halfWidth: hwLast,
+                force: Float(last.force), altitude: Float(last.alt), azimuth: Float(last.az)
+            ))
+            appendCap(
+                center: last.pos,
+                forward: endDir,
+                normal: lastN,
+                radius: hwLastD,
+                feather: feather,
+                arc: last.arc,
+                force: last.force,
+                alt: last.alt,
+                az: last.az,
+                into: &vertices
+            )
+        }
+
+        return vertices
+    }
+
+    /// Computes maximum start/end edge direction step in degrees between sample 0->1 and (N-2)->(N-1) for cap junction diagnostics.
+    public static func capJunctionAngleDegrees(segments: [CubicInkSegment], zoomScale: Double = 1.0) -> (startDeg: Double, endDeg: Double) {
+        let targetStep = max(0.24, min(0.90, 0.85 / max(zoomScale, 0.25)))
+        let samples = flattenedSamples(from: segments, targetStep: targetStep)
+        guard samples.count >= 2 else { return (0, 0) }
+        let tangents = continuousTangents(for: samples, segments: segments)
+        let dStart = min(max(tangents[0].x * tangents[1].x + tangents[0].y * tangents[1].y, -1.0), 1.0)
+        let lastIdx = samples.count - 1
+        let dEnd = min(max(tangents[lastIdx - 1].x * tangents[lastIdx].x + tangents[lastIdx - 1].y * tangents[lastIdx].y, -1.0), 1.0)
+        return (acos(dStart) * 180.0 / .pi, acos(dEnd) * 180.0 / .pi)
+    }
+
+    private static func flattenedSamples(
+        from segments: [CubicInkSegment],
+        targetStep: Double
+    ) -> [(pos: Vec2, width: Double, force: Double, alt: Double, az: Double, arc: Double)] {
+        var rawSamples: [(pos: Vec2, width: Double, force: Double, alt: Double, az: Double)] = []
         for seg in segments {
             let chord = seg.p0.distance(to: seg.p1)
             let dev1 = seg.p0.distance(to: seg.cp1)
@@ -697,7 +1089,6 @@ public enum StrokeTessellator {
         }
         guard !rawSamples.isEmpty else { return [] }
 
-        // Deduplicate microscopic clustered samples so start/end cap tangents never twist sideways under stabilization
         var samples: [(pos: Vec2, width: Double, force: Double, alt: Double, az: Double, arc: Double)] = []
         samples.reserveCapacity(rawSamples.count)
         var totalArc: Double = 0
@@ -717,197 +1108,64 @@ public enum StrokeTessellator {
             }
             samples.append((item.pos, item.width, item.force, item.alt, item.az, totalArc))
         }
+        return samples
+    }
 
+    private static func continuousTangents(
+        for samples: [(pos: Vec2, width: Double, force: Double, alt: Double, az: Double, arc: Double)],
+        segments: [CubicInkSegment]
+    ) -> [Vec2] {
         let count = samples.count
-        guard count >= 2 else { return [] }
+        var tangents = [Vec2](repeating: Vec2(1, 0), count: count)
+        guard count >= 2 else { return tangents }
 
-        func stableStartDir() -> Vec2 {
-            let lookDist = min(max(samples[0].width * 0.85, 3.5), max(totalArc * 0.45, 0.05))
-            for i in 1..<count {
-                if samples[i].arc >= lookDist || i == count - 1 {
-                    let d = samples[i].pos - samples[0].pos
-                    if d.lengthSquared > 1e-10 { return d.normalized() }
-                }
-            }
+        // Interior samples use smooth local chord bisector
+        for i in 1..<(count - 1) {
+            let sPrev = samples[i].pos - samples[i - 1].pos
+            let sNext = samples[i + 1].pos - samples[i].pos
+            let dPrev = sPrev.lengthSquared > 1e-10 ? sPrev.normalized() : tangents[i - 1]
+            let dNext = sNext.lengthSquared > 1e-10 ? sNext.normalized() : dPrev
+            let avg = dPrev + dNext
+            tangents[i] = avg.lengthSquared > 1e-10 ? avg.normalized() : dNext
+        }
+
+        // Endpoint tangents use the exact spline derivative (falling back to Lagrange quadratic derivative / short 3pt chord)
+        // so cap orientation matches the neighboring spine tangent cleanly (< 3 deg step) on curves.
+        if let sFirst = segments.first, (sFirst.cp1 - sFirst.p0).lengthSquared > 1e-6 {
+            tangents[0] = (sFirst.cp1 - sFirst.p0).normalized()
+        } else if count >= 3, samples[1].arc > 1e-4, (samples[2].arc - samples[1].arc) > 1e-4 {
+            let s1 = samples[1].arc
+            let s2 = samples[2].arc
+            let d1 = samples[1].pos - samples[0].pos
+            let d2 = samples[2].pos - samples[0].pos
+            let deriv = (d1 * (s2 * s2) - d2 * (s1 * s1)) * (1.0 / max(s1 * s2 * (s2 - s1), 1e-6))
+            tangents[0] = deriv.lengthSquared > 1e-10 ? deriv.normalized() : (samples[1].pos - samples[0].pos).normalized()
+        } else {
             let d = samples[1].pos - samples[0].pos
-            return d.lengthSquared > 1e-10 ? d.normalized() : Vec2(1, 0)
+            tangents[0] = d.lengthSquared > 1e-10 ? d.normalized() : Vec2(1, 0)
         }
 
-        func stableEndDir(fallback: Vec2) -> Vec2 {
-            let lookDist = min(max(samples[count - 1].width * 0.85, 3.5), max(totalArc * 0.45, 0.05))
-            let endArc = samples[count - 1].arc
-            for i in stride(from: count - 2, through: 0, by: -1) {
-                if (endArc - samples[i].arc) >= lookDist || i == 0 {
-                    let d = samples[count - 1].pos - samples[i].pos
-                    if d.lengthSquared > 1e-10 { return d.normalized() }
-                }
-            }
-            let d = samples[count - 1].pos - samples[count - 2].pos
-            return d.lengthSquared > 1e-10 ? d.normalized() : fallback
-        }
-
-        var vertices: [InkVertexData] = []
-        vertices.reserveCapacity(count * 3 + 72)
-
-        // Start semi-circle rounded endcap bridged with exact shared normal & halfWidth into spine strip
-        let first = samples[0]
-        let firstDir = stableStartDir()
-        let firstN = Vec2(-firstDir.y, firstDir.x)
-        let hw0 = Float(max(first.width * 0.5, 0.45))
-        appendCap(
-            center: first.pos,
-            forward: Vec2(-firstDir.x, -firstDir.y),
-            normal: firstN,
-            radius: Double(hw0),
-            arc: 0,
-            force: first.force,
-            alt: first.alt,
-            az: first.az,
-            into: &vertices
-        )
-        let bridgeLeftPos = Vec2(first.pos.x + firstN.x * Double(hw0), first.pos.y + firstN.y * Double(hw0))
-        let bridgeLeft = InkVertexData(
-            x: Float(bridgeLeftPos.x), y: Float(bridgeLeftPos.y), edgeSign: 1,
-            arcLength: 0, halfWidth: hw0,
-            force: Float(first.force), altitude: Float(first.alt), azimuth: Float(first.az)
-        )
-        if let lastCapV = vertices.last {
-            vertices.append(lastCapV)
-            vertices.append(bridgeLeft)
-        }
-
-        @inline(__always)
-        func emitEdgePair(pos: Vec2, dir: Vec2, hw: Float, cur: (pos: Vec2, width: Double, force: Double, alt: Double, az: Double, arc: Double)) {
-            let normal = Vec2(-dir.y, dir.x)
-            let pLeft = Vec2(pos.x + normal.x * Double(hw), pos.y + normal.y * Double(hw))
-            let pRight = Vec2(pos.x - normal.x * Double(hw), pos.y - normal.y * Double(hw))
-            vertices.append(InkVertexData(
-                x: Float(pLeft.x), y: Float(pLeft.y), edgeSign: 1,
-                arcLength: Float(cur.arc), halfWidth: hw,
-                force: Float(cur.force), altitude: Float(cur.alt), azimuth: Float(cur.az)
-            ))
-            vertices.append(InkVertexData(
-                x: Float(pRight.x), y: Float(pRight.y), edgeSign: -1,
-                arcLength: Float(cur.arc), halfWidth: hw,
-                force: Float(cur.force), altitude: Float(cur.alt), azimuth: Float(cur.az)
-            ))
-        }
-
-        var lastValidDir = firstDir
-        let endDirStable = stableEndDir(fallback: firstDir)
-
-        for i in 0..<count {
-            let cur = samples[i]
-            let hw = Float(max(cur.width * 0.5, 0.45))
-
-            if i == 0 {
-                lastValidDir = firstDir
-                emitEdgePair(pos: cur.pos, dir: firstDir, hw: hw, cur: cur)
-                continue
-            }
-            if i == count - 1 {
-                lastValidDir = endDirStable
-                emitEdgePair(pos: cur.pos, dir: endDirStable, hw: hw, cur: cur)
-                continue
-            }
-
-            let segPrev = cur.pos - samples[i - 1].pos
-            let segNext = samples[i + 1].pos - cur.pos
-            let dPrev = segPrev.lengthSquared > 1e-10 ? segPrev.normalized() : lastValidDir
-            let dNext = segNext.lengthSquared > 1e-10 ? segNext.normalized() : dPrev
-            let dotPN = min(max(dPrev.x * dNext.x + dPrev.y * dNext.y, -1.0), 1.0)
-            let crossPN = dPrev.x * dNext.y - dPrev.y * dNext.x
-            let turnAngle = atan2(crossPN, dotPN)
-
-            if abs(turnAngle) > 0.30 {
-                // Zero-overlap outer round fan hinged at cur.pos with degenerate bridges into/out of orthogonal spine edges
-                emitEdgePair(pos: cur.pos, dir: dPrev, hw: hw, cur: cur)
-                let nPrev = Vec2(-dPrev.y, dPrev.x)
-                let prevRight = Vec2(cur.pos.x - nPrev.x * Double(hw), cur.pos.y - nPrev.y * Double(hw))
-                let centerV = InkVertexData(
-                    x: Float(cur.pos.x), y: Float(cur.pos.y), edgeSign: 0,
-                    arcLength: Float(cur.arc), halfWidth: hw,
-                    force: Float(cur.force), altitude: Float(cur.alt), azimuth: Float(cur.az)
-                )
-                vertices.append(InkVertexData(
-                    x: Float(prevRight.x), y: Float(prevRight.y), edgeSign: -1,
-                    arcLength: Float(cur.arc), halfWidth: hw,
-                    force: Float(cur.force), altitude: Float(cur.alt), azimuth: Float(cur.az)
-                ))
-                vertices.append(centerV)
-
-                let steps = max(4, min(14, Int(ceil(abs(turnAngle) / 0.22))))
-                for s in 0...steps {
-                    let th = turnAngle * (Double(s) / Double(steps))
-                    let c = cos(th), sn = sin(th)
-                    let dir = Vec2(dPrev.x * c - dPrev.y * sn, dPrev.x * sn + dPrev.y * c)
-                    let n = Vec2(-dir.y, dir.x)
-                    if turnAngle > 0 {
-                        let outer = Vec2(cur.pos.x - n.x * Double(hw), cur.pos.y - n.y * Double(hw))
-                        vertices.append(centerV)
-                        vertices.append(InkVertexData(
-                            x: Float(outer.x), y: Float(outer.y), edgeSign: -1,
-                            arcLength: Float(cur.arc), halfWidth: hw,
-                            force: Float(cur.force), altitude: Float(cur.alt), azimuth: Float(cur.az)
-                        ))
-                    } else {
-                        let outer = Vec2(cur.pos.x + n.x * Double(hw), cur.pos.y + n.y * Double(hw))
-                        vertices.append(centerV)
-                        vertices.append(InkVertexData(
-                            x: Float(outer.x), y: Float(outer.y), edgeSign: 1,
-                            arcLength: Float(cur.arc), halfWidth: hw,
-                            force: Float(cur.force), altitude: Float(cur.alt), azimuth: Float(cur.az)
-                        ))
-                    }
-                }
-                if let lastFanOuter = vertices.last {
-                    let nNext = Vec2(-dNext.y, dNext.x)
-                    let nextLeft = Vec2(cur.pos.x + nNext.x * Double(hw), cur.pos.y + nNext.y * Double(hw))
-                    vertices.append(lastFanOuter)
-                    vertices.append(InkVertexData(
-                        x: Float(nextLeft.x), y: Float(nextLeft.y), edgeSign: 1,
-                        arcLength: Float(cur.arc), halfWidth: hw,
-                        force: Float(cur.force), altitude: Float(cur.alt), azimuth: Float(cur.az)
-                    ))
-                }
-                emitEdgePair(pos: cur.pos, dir: dNext, hw: hw, cur: cur)
-                lastValidDir = dNext
+        let lastIdx = count - 1
+        if let sLast = segments.last, (sLast.p1 - sLast.cp2).lengthSquared > 1e-6 {
+            tangents[lastIdx] = (sLast.p1 - sLast.cp2).normalized()
+        } else if count >= 3 {
+            let e0 = samples[lastIdx].arc - samples[lastIdx - 1].arc
+            let e1 = samples[lastIdx].arc - samples[lastIdx - 2].arc
+            if e0 > 1e-4 && (e1 - e0) > 1e-4 {
+                let d0 = samples[lastIdx].pos - samples[lastIdx - 1].pos
+                let d1 = samples[lastIdx].pos - samples[lastIdx - 2].pos
+                let deriv = (d0 * (e1 * e1) - d1 * (e0 * e0)) * (1.0 / max(e0 * e1 * (e1 - e0), 1e-6))
+                tangents[lastIdx] = deriv.lengthSquared > 1e-10 ? deriv.normalized() : (samples[lastIdx].pos - samples[lastIdx - 1].pos).normalized()
             } else {
-                let avg = dPrev + dNext
-                let tangent = avg.lengthSquared > 1e-10 ? avg.normalized() : dNext
-                lastValidDir = tangent
-                emitEdgePair(pos: cur.pos, dir: tangent, hw: hw, cur: cur)
+                let d = samples[lastIdx].pos - samples[lastIdx - 1].pos
+                tangents[lastIdx] = d.lengthSquared > 1e-10 ? d.normalized() : tangents[lastIdx - 1]
             }
+        } else {
+            let d = samples[lastIdx].pos - samples[lastIdx - 1].pos
+            tangents[lastIdx] = d.lengthSquared > 1e-10 ? d.normalized() : tangents[0]
         }
 
-        // End semi-circle rounded endcap (bridged with exact shared normal & halfWidth from spine edge)
-        let last = samples[count - 1]
-        let lastN = Vec2(-endDirStable.y, endDirStable.x)
-        let hwLast = Float(max(last.width * 0.5, 0.45))
-        let bridgeRightPos = Vec2(last.pos.x - lastN.x * Double(hwLast), last.pos.y - lastN.y * Double(hwLast))
-        vertices.append(InkVertexData(
-            x: Float(bridgeRightPos.x), y: Float(bridgeRightPos.y), edgeSign: -1,
-            arcLength: Float(last.arc), halfWidth: hwLast,
-            force: Float(last.force), altitude: Float(last.alt), azimuth: Float(last.az)
-        ))
-        vertices.append(InkVertexData(
-            x: Float(last.pos.x), y: Float(last.pos.y), edgeSign: 0,
-            arcLength: Float(last.arc), halfWidth: hwLast,
-            force: Float(last.force), altitude: Float(last.alt), azimuth: Float(last.az)
-        ))
-        appendCap(
-            center: last.pos,
-            forward: endDirStable,
-            normal: lastN,
-            radius: Double(hwLast),
-            arc: last.arc,
-            force: last.force,
-            alt: last.alt,
-            az: last.az,
-            into: &vertices
-        )
-
-        return vertices
+        return tangents
     }
 
     private static func appendCap(
@@ -915,6 +1173,7 @@ public enum StrokeTessellator {
         forward: Vec2,
         normal: Vec2,
         radius: Double,
+        feather: Double,
         arc: Double,
         force: Double,
         alt: Double,
@@ -923,16 +1182,18 @@ public enum StrokeTessellator {
     ) {
         let capSteps = 16
         let hw = Float(radius)
+        let outerRadius = radius + feather
+        let outerEdgeSign = Float(outerRadius / max(radius, 0.001))
         for step in 0...capSteps {
             let theta = (Double(step) / Double(capSteps)) * .pi - (.pi * 0.5)
             let dir = Vec2(forward.x * cos(theta) + normal.x * sin(theta), forward.y * cos(theta) + normal.y * sin(theta))
-            let edge = Vec2(center.x + dir.x * radius, center.y + dir.y * radius)
+            let edge = Vec2(center.x + dir.x * outerRadius, center.y + dir.y * outerRadius)
             vertices.append(InkVertexData(
                 x: Float(center.x), y: Float(center.y), edgeSign: 0,
                 arcLength: Float(arc), halfWidth: hw, force: Float(force), altitude: Float(alt), azimuth: Float(az)
             ))
             vertices.append(InkVertexData(
-                x: Float(edge.x), y: Float(edge.y), edgeSign: 1,
+                x: Float(edge.x), y: Float(edge.y), edgeSign: outerEdgeSign,
                 arcLength: Float(arc), halfWidth: hw, force: Float(force), altitude: Float(alt), azimuth: Float(az)
             ))
         }

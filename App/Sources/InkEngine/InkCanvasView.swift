@@ -710,6 +710,14 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
                 interactionDelegate?.canvasDidTapStrokeWithAudio(offsetSeconds: audioTime)
                 return
             }
+            let stats = InkWidthPhysics.widthMultiplierStats(for: finished)
+            let capDeg = StrokeTessellator.capJunctionAngleDegrees(segments: finished.segments, zoomScale: Double(renderer.viewport.zoom))
+            AppLogManager.shared.log(
+                .info,
+                category: "INK",
+                String(format: "Stroke tool=%@ base=%.2fpt mult(min=%.3fx mean=%.3fx max=%.3fx) capStep=(%.2fdeg,%.2fdeg) segs=%d",
+                       finished.tool.rawValue, finished.baseWidth, stats.min, stats.mean, stats.max, capDeg.startDeg, capDeg.endDeg, finished.segments.count)
+            )
             interactionDelegate?.canvasDidCommitStroke(finished)
 
         case .shapes:
@@ -838,7 +846,13 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
 
             if !committedSegs.isEmpty {
                 let finished = builder.finalizeStroke()
-                AppLogManager.shared.log(.warning, category: "INK", "touchesCancelled recovered stroke with \(finished.segments.count) segments.")
+                let stats = InkWidthPhysics.widthMultiplierStats(for: finished)
+                AppLogManager.shared.log(
+                    .warning,
+                    category: "INK",
+                    String(format: "touchesCancelled recovered tool=%@ base=%.2fpt mult(min=%.3fx mean=%.3fx max=%.3fx) segs=%d",
+                           finished.tool.rawValue, finished.baseWidth, stats.min, stats.mean, stats.max, finished.segments.count)
+                )
                 interactionDelegate?.canvasDidCommitStroke(finished)
                 return
             }

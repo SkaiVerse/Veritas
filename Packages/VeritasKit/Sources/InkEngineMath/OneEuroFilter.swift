@@ -74,10 +74,16 @@ public struct OneEuroScalarFilter: Sendable {
     }
 }
 
-/// 2D point + force smoother combining Notability's 8ms 3-sample temporal window with One-Euro filtering.
+/// 2D point + force smoother using isotropic 2D One-Euro filtering (coupled X/Y speed prevents circle squaring) + sharp-corner guard.
 public struct StrokePointFilter2D: Sendable {
-    private var xFilter: OneEuroScalarFilter
-    private var yFilter: OneEuroScalarFilter
+    private var minCutoff: Double
+    private var beta: Double
+    private var dCutoff: Double
+    private var xRawFilter = LowPassFilter()
+    private var yRawFilter = LowPassFilter()
+    private var dxFilter = LowPassFilter()
+    private var dyFilter = LowPassFilter()
+    private var lastPosTime: TimeInterval?
     private var fFilter: OneEuroScalarFilter
     private var aFilter: OneEuroScalarFilter
     private var recentPositions: [(pos: Vec2, timestamp: TimeInterval)] = []
@@ -86,46 +92,76 @@ public struct StrokePointFilter2D: Sendable {
     private let smoothWindowSeconds: TimeInterval = 0.008
 
     public init(minCutoff: Double = 3.2, beta: Double = 0.025, dCutoff: Double = 1.0) {
-        self.xFilter = OneEuroScalarFilter(minCutoff: minCutoff, beta: beta, dCutoff: dCutoff)
-        self.yFilter = OneEuroScalarFilter(minCutoff: minCutoff, beta: beta, dCutoff: dCutoff)
+        self.minCutoff = minCutoff
+        self.beta = beta
+        self.dCutoff = dCutoff
         self.fFilter = OneEuroScalarFilter(minCutoff: 5.0, beta: 0.01, dCutoff: 1.0)
         self.aFilter = OneEuroScalarFilter(minCutoff: 7.5, beta: 0.02, dCutoff: 1.0)
     }
 
     public mutating func updateParameters(minCutoff: Double, beta: Double, dCutoff: Double) {
-        xFilter.minCutoff = minCutoff
-        xFilter.beta = beta
-        xFilter.dCutoff = dCutoff
-        yFilter.minCutoff = minCutoff
-        yFilter.beta = beta
-        yFilter.dCutoff = dCutoff
+        self.minCutoff = minCutoff
+        self.beta = beta
+        self.dCutoff = dCutoff
+    }
+
+    private static func smoothingAlpha(cutoff: Double, dt: Double) -> Double {
+        let tau = 1.0 / (2.0 * Double.pi * max(cutoff, 0.001))
+        return 1.0 / (1.0 + tau / max(dt, 1e-5))
     }
 
     public mutating func filter(sample: StrokeInputSample, stabilizationStrength: Double) -> StrokeInputSample {
-        // 1. Dynamic One-Euro cutoff tuned to stabilizationStrength so Low stays locked under the nib on curves
+        // 1. Isotropic 2D One-Euro cutoff (single scalar 2D speed avoids axis-dependent squaring on circles/loops)
         let s = min(max(stabilizationStrength, 0.0), 1.0)
-        let adaptiveCutoff = max(2.8, xFilter.minCutoff * (1.42 - s * 0.42))
-        let savedMinCutoff = xFilter.minCutoff
-        xFilter.minCutoff = adaptiveCutoff
-        yFilter.minCutoff = adaptiveCutoff
-
-        let fx = xFilter.filter(sample.position.x, timestamp: sample.timestamp)
-        let fy = yFilter.filter(sample.position.y, timestamp: sample.timestamp)
-        xFilter.minCutoff = savedMinCutoff
-        yFilter.minCutoff = savedMinCutoff
+        let adaptiveCutoff = max(4.5, minCutoff * (1.68 - s * 0.06))
+        let euroPoint: Vec2
+        if let prevTime = lastPosTime {
+            let dt = max(sample.timestamp - prevTime, 1.0 / 240.0)
+            lastPosTime = sample.timestamp
+            let dAlpha = Self.smoothingAlpha(cutoff: dCutoff, dt: dt)
+            let edx = dxFilter.filter((sample.position.x - xRawFilter.rawValue) / dt, alpha: dAlpha)
+            let edy = dyFilter.filter((sample.position.y - yRawFilter.rawValue) / dt, alpha: dAlpha)
+            let speed2D = hypot(edx, edy)
+            let cutoff = adaptiveCutoff + beta * speed2D
+            let alpha = Self.smoothingAlpha(cutoff: cutoff, dt: dt)
+            let fx = xRawFilter.filter(sample.position.x, alpha: alpha)
+            let fy = yRawFilter.filter(sample.position.y, alpha: alpha)
+            euroPoint = Vec2(fx, fy)
+        } else {
+            lastPosTime = sample.timestamp
+            let fx = xRawFilter.filter(sample.position.x, alpha: 1.0)
+            let fy = yRawFilter.filter(sample.position.y, alpha: 1.0)
+            _ = dxFilter.filter(0.0, alpha: 1.0)
+            _ = dyFilter.filter(0.0, alpha: 1.0)
+            euroPoint = Vec2(fx, fy)
+        }
 
         let ff = fFilter.filter(sample.force, timestamp: sample.timestamp)
         let fa = min(max(aFilter.filter(sample.altitude, timestamp: sample.timestamp), 0.10), Double.pi * 0.5)
-        let euroPoint = Vec2(fx, fy)
 
-        // 2. Crisp near-zero lag on Low -> gentle weighted damping at higher stabilization (without mushy lag)
+        // Reset rolling window across acute direction reversals (> ~70 deg) so sharp corners stay crisp
+        if recentPositions.count >= 2 {
+            let p1 = recentPositions[recentPositions.count - 1].pos
+            let p0 = recentPositions[recentPositions.count - 2].pos
+            let v0 = p1 - p0
+            let v1 = euroPoint - p1
+            if v0.lengthSquared > 0.12 && v1.lengthSquared > 0.12 {
+                let u0 = v0.normalized()
+                let u1 = v1.normalized()
+                if (u0.x * u1.x + u0.y * u1.y) < 0.35 {
+                    recentPositions.removeAll(keepingCapacity: true)
+                }
+            }
+        }
+
+        // 2. Mild rolling micro-jitter blend (< 1% curvature shrink on small R=15pt circles)
         recentPositions.append((euroPoint, sample.timestamp))
         if recentPositions.count > 4 {
             recentPositions.removeFirst(recentPositions.count - 4)
         }
-        let blendWeight = 0.06 + s * 0.50
+        let blendWeight = 0.04 + s * 0.05
         let finalPos: Vec2
-        let windowSec = smoothWindowSeconds + s * 0.008
+        let windowSec = smoothWindowSeconds + s * 0.003
         let windowed = recentPositions.filter { (sample.timestamp - $0.timestamp) <= windowSec }
         if windowed.count >= 2 {
             var wSum = 0.0
@@ -156,8 +192,11 @@ public struct StrokePointFilter2D: Sendable {
     }
 
     public mutating func reset() {
-        xFilter.reset()
-        yFilter.reset()
+        lastPosTime = nil
+        xRawFilter.reset()
+        yRawFilter.reset()
+        dxFilter.reset()
+        dyFilter.reset()
         fFilter.reset()
         aFilter.reset()
         recentPositions.removeAll()

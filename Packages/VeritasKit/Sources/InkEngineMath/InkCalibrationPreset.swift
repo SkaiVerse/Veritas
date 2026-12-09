@@ -5,11 +5,17 @@ import DocumentModel
 public struct InkCalibrationPreset: Codable, Hashable, Sendable {
     /// Non-linear exponent applied to normalized Apple Pencil force (1.0 = linear, >1 softens light touches).
     public var pressureExponent: Double
-    /// Minimum width multiplier at high speed / light touch (1pt classic nib uses 0.27...0.60 by baseWidth).
+    /// How strongly Apple Pencil pressure modulates fountain pen width (0.0 = pure velocity like Notability, 1.0 = full pressure).
+    public var forceWidthInfluence: Double
+    /// Minimum width multiplier at high speed for small/classic nibs (1pt baseline).
     public var minWidthRatio: Double
-    /// Maximum width multiplier at rest / heavy press (1pt classic nib uses 1.30...1.00 by baseWidth).
+    /// Maximum width multiplier at rest for small/classic nibs (1pt baseline).
     public var maxWidthRatio: Double
-    /// Weight of stroke velocity thinning in Fountain / Classic mode (Notability default: 0.80).
+    /// Minimum width multiplier at high speed interpolated for large nibs (legacy 30pt baseline).
+    public var largeNibMinWidthRatio: Double
+    /// Maximum width multiplier at rest interpolated for large nibs (legacy 30pt baseline).
+    public var largeNibMaxWidthRatio: Double
+    /// Weight of stroke velocity thinning in Fountain / Classic mode (Notability default: 0.62).
     public var velocityInfluenceWeight: Double
     /// Velocity ceiling in pt/s where thinning reaches maximum (Notability constant: 700.0 pt/s).
     public var velocityReferenceCeiling: Double
@@ -21,9 +27,9 @@ public struct InkCalibrationPreset: Codable, Hashable, Sendable {
     public var oneEuroDerivativeCutoff: Double
     /// Temporal smoothing slider (0.0 = raw coalesced points, 1.0 = maximum stabilization).
     public var stabilizationStrength: Double
-    /// Entry taper distance in points for crisp stroke starts.
+    /// Entry taper distance in points (ballpoint) or multiples of stroke width (fountain/calligraphy, ~0.5x width).
     public var taperStartLength: Double
-    /// Exit lift-off taper distance in points for flicks (crossing 't', dotting 'i').
+    /// Exit lift-off taper distance in points (ballpoint) or multiples of stroke width (fountain/calligraphy, ~1.0x width).
     public var taperEndLength: Double
     /// Render UIKit/Apple Pencil predictedTouches on a transient Metal pass to eliminate latency.
     public var enablePredictedTouches: Bool
@@ -32,22 +38,28 @@ public struct InkCalibrationPreset: Codable, Hashable, Sendable {
 
     public init(
         pressureExponent: Double = 1.0,
+        forceWidthInfluence: Double = 0.0,
         minWidthRatio: Double = 0.46,
         maxWidthRatio: Double = 1.24,
+        largeNibMinWidthRatio: Double = 0.60,
+        largeNibMaxWidthRatio: Double = 1.00,
         velocityInfluenceWeight: Double = 0.62,
         velocityReferenceCeiling: Double = 700.0,
         oneEuroMinCutoff: Double = 5.2,
         oneEuroBeta: Double = 0.032,
         oneEuroDerivativeCutoff: Double = 1.4,
         stabilizationStrength: Double = 0.12,
-        taperStartLength: Double = 1.8,
-        taperEndLength: Double = 4.2,
+        taperStartLength: Double = 0.5,
+        taperEndLength: Double = 1.0,
         enablePredictedTouches: Bool = true,
         pageWidthScaleFactor: Double = 612.0 / 768.0
     ) {
         self.pressureExponent = pressureExponent
+        self.forceWidthInfluence = forceWidthInfluence
         self.minWidthRatio = minWidthRatio
         self.maxWidthRatio = maxWidthRatio
+        self.largeNibMinWidthRatio = largeNibMinWidthRatio
+        self.largeNibMaxWidthRatio = largeNibMaxWidthRatio
         self.velocityInfluenceWeight = velocityInfluenceWeight
         self.velocityReferenceCeiling = velocityReferenceCeiling
         self.oneEuroMinCutoff = oneEuroMinCutoff
@@ -58,6 +70,27 @@ public struct InkCalibrationPreset: Codable, Hashable, Sendable {
         self.taperEndLength = taperEndLength
         self.enablePredictedTouches = enablePredictedTouches
         self.pageWidthScaleFactor = pageWidthScaleFactor
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = InkCalibrationPreset.notabilityDefault
+        self.pressureExponent = try c.decodeIfPresent(Double.self, forKey: .pressureExponent) ?? d.pressureExponent
+        self.forceWidthInfluence = try c.decodeIfPresent(Double.self, forKey: .forceWidthInfluence) ?? d.forceWidthInfluence
+        self.minWidthRatio = try c.decodeIfPresent(Double.self, forKey: .minWidthRatio) ?? d.minWidthRatio
+        self.maxWidthRatio = try c.decodeIfPresent(Double.self, forKey: .maxWidthRatio) ?? d.maxWidthRatio
+        self.largeNibMinWidthRatio = try c.decodeIfPresent(Double.self, forKey: .largeNibMinWidthRatio) ?? d.largeNibMinWidthRatio
+        self.largeNibMaxWidthRatio = try c.decodeIfPresent(Double.self, forKey: .largeNibMaxWidthRatio) ?? d.largeNibMaxWidthRatio
+        self.velocityInfluenceWeight = try c.decodeIfPresent(Double.self, forKey: .velocityInfluenceWeight) ?? d.velocityInfluenceWeight
+        self.velocityReferenceCeiling = try c.decodeIfPresent(Double.self, forKey: .velocityReferenceCeiling) ?? d.velocityReferenceCeiling
+        self.oneEuroMinCutoff = try c.decodeIfPresent(Double.self, forKey: .oneEuroMinCutoff) ?? d.oneEuroMinCutoff
+        self.oneEuroBeta = try c.decodeIfPresent(Double.self, forKey: .oneEuroBeta) ?? d.oneEuroBeta
+        self.oneEuroDerivativeCutoff = try c.decodeIfPresent(Double.self, forKey: .oneEuroDerivativeCutoff) ?? d.oneEuroDerivativeCutoff
+        self.stabilizationStrength = try c.decodeIfPresent(Double.self, forKey: .stabilizationStrength) ?? d.stabilizationStrength
+        self.taperStartLength = try c.decodeIfPresent(Double.self, forKey: .taperStartLength) ?? d.taperStartLength
+        self.taperEndLength = try c.decodeIfPresent(Double.self, forKey: .taperEndLength) ?? d.taperEndLength
+        self.enablePredictedTouches = try c.decodeIfPresent(Bool.self, forKey: .enablePredictedTouches) ?? d.enablePredictedTouches
+        self.pageWidthScaleFactor = try c.decodeIfPresent(Double.self, forKey: .pageWidthScaleFactor) ?? d.pageWidthScaleFactor
     }
 
     public static let notabilityDefault = InkCalibrationPreset()
@@ -98,15 +131,18 @@ public struct InkCalibrationPreset: Codable, Hashable, Sendable {
         return """
         Veritas Ink Calibration Preset:
         - pressureExponent: \(f(pressureExponent, 3))
+        - forceWidthInfluence: \(f(forceWidthInfluence, 3))
         - minWidthRatio: \(f(minWidthRatio, 3))
         - maxWidthRatio: \(f(maxWidthRatio, 3))
+        - largeNibMinWidthRatio: \(f(largeNibMinWidthRatio, 3))
+        - largeNibMaxWidthRatio: \(f(largeNibMaxWidthRatio, 3))
         - velocityInfluenceWeight: \(f(velocityInfluenceWeight, 3))
         - velocityReferenceCeiling: \(f(velocityReferenceCeiling, 1))
         - oneEuroMinCutoff: \(f(oneEuroMinCutoff, 3))
         - oneEuroBeta: \(f(oneEuroBeta, 4))
         - stabilizationStrength: \(f(stabilizationStrength, 2))
-        - taperStartLength: \(f(taperStartLength, 1))
-        - taperEndLength: \(f(taperEndLength, 1))
+        - taperStartLength: \(f(taperStartLength, 2))x width
+        - taperEndLength: \(f(taperEndLength, 2))x width
         - enablePredictedTouches: \(enablePredictedTouches)
         """
     }

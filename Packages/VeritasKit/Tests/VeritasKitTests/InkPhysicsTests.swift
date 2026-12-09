@@ -54,6 +54,24 @@ final class InkPhysicsTests: XCTestCase {
         )
         XCTAssertGreaterThan(slowW, fastW)
         XCTAssertGreaterThan(fastW, 0.5)
+
+        // Size 12 (legacy 30pt -> 23.90625pt) must stay strictly within 0.60..1.00 and reach 0.60 by 700..900 pt/s
+        let size12 = InkCalibrationPreset.notabilityPenWidths[11]
+        let s12Slow = InkWidthPhysics.computeWidth(
+            tool: .fountain, baseWidth: size12, velocity: 0.0, force: 1.0,
+            altitude: .pi / 2, azimuth: 0, tangentAngle: 0, nibAngle: .pi / 4, preset: preset
+        )
+        let s12Fast = InkWidthPhysics.computeWidth(
+            tool: .fountain, baseWidth: size12, velocity: 780.0, force: 1.0,
+            altitude: .pi / 2, azimuth: 0, tangentAngle: 0, nibAngle: .pi / 4, preset: preset
+        )
+        let s12HardPress = InkWidthPhysics.computeWidth(
+            tool: .fountain, baseWidth: size12, velocity: 0.0, force: 2.2,
+            altitude: .pi / 2, azimuth: 0, tangentAngle: 0, nibAngle: .pi / 4, preset: preset
+        )
+        XCTAssertEqual(s12Slow / size12, 1.00, accuracy: 0.005)
+        XCTAssertEqual(s12Fast / size12, 0.60, accuracy: 0.005)
+        XCTAssertEqual(s12Slow, s12HardPress, accuracy: 0.001)
     }
 
     func testBallpointUniformAndLiftOffTaper() {
@@ -416,6 +434,181 @@ final class InkPhysicsTests: XCTestCase {
             let verts = StrokeTessellator.tessellateRibbon(segments: stroke.segments, zoomScale: 1.0)
             XCTAssertGreaterThan(verts.count, 40)
             XCTAssertFalse(verts.contains { $0.x.isNaN || $0.y.isNaN })
+        }
+    }
+
+    func testCapJunctionContinuousTangentUnder3DegreesAndPredictedJoinNoStartCap() {
+        var curvedSegs: [CubicInkSegment] = []
+        let R = 45.0
+        let w = InkCalibrationPreset.notabilityPenWidths[11]
+        for i in 0..<12 {
+            let a0 = Double(i) * 0.12
+            let a1 = Double(i + 1) * 0.12
+            let p0 = Vec2(R * cos(a0), R * sin(a0))
+            let p1 = Vec2(R * cos(a1), R * sin(a1))
+            let t0 = Vec2(-sin(a0), cos(a0)) * (R * (a1 - a0) / 3.0)
+            let t1 = Vec2(-sin(a1), cos(a1)) * (R * (a1 - a0) / 3.0)
+            curvedSegs.append(CubicInkSegment(
+                p0: p0, cp1: p0 + t0, cp2: p1 - t1, p1: p1, width0: w, width1: w
+            ))
+        }
+        let angles = StrokeTessellator.capJunctionAngleDegrees(segments: curvedSegs, zoomScale: 1.0)
+        XCTAssertLessThan(angles.startDeg, 3.0)
+        XCTAssertLessThan(angles.endDeg, 3.0)
+
+        let withCaps = StrokeTessellator.tessellateRibbon(segments: curvedSegs, zoomScale: 1.0, includeStartCap: true)
+        let withoutStartCap = StrokeTessellator.tessellateRibbon(segments: curvedSegs, zoomScale: 1.0, includeStartCap: false)
+        XCTAssertGreaterThan(withCaps.count, withoutStartCap.count + 30)
+        let expectedEdgeScale = Float(((w * 0.5) + 0.5) / (w * 0.5))
+        XCTAssertEqual(abs(withoutStartCap[0].edgeSign), expectedEdgeScale, accuracy: 0.001)
+    }
+
+    func testFinalizeStrokeReusesFrozenSegmentsWithinTolerance() {
+        var preset = InkCalibrationPreset.notabilityDefault
+        preset.stabilizationStrength = 1.0
+        let builder = LiveInkStrokeBuilder(
+            tool: .fountain,
+            color: .black,
+            baseWidth: InkCalibrationPreset.notabilityPenWidths[11],
+            preset: preset
+        )
+
+        var rawSamples: [StrokeInputSample] = []
+        let radius = 55.0
+        let count = 180
+        for i in 0...count {
+            let theta = (Double(i) / Double(count)) * (Double.pi * 1.9)
+            let jitter = ((i % 2 == 0) ? 0.05 : -0.05)
+            rawSamples.append(StrokeInputSample(
+                position: Vec2(200.0 + (radius + jitter) * cos(theta), 200.0 + (radius + jitter) * sin(theta)),
+                timestamp: Double(i) * (1.0 / 240.0),
+                force: 1.0
+            ))
+        }
+
+        // Stream 3 coalesced samples per frame just like 120/240Hz Apple Pencil input
+        for start in stride(from: 0, to: rawSamples.count, by: 3) {
+            let end = min(start + 3, rawSamples.count)
+            builder.appendCoalesced(Array(rawSamples[start..<end]))
+        }
+
+        let liveCommitted = builder.currentCommittedSegments()
+        let lookahead = builder.currentLookaheadCount
+        XCTAssertGreaterThanOrEqual(lookahead, 14) // smoothing half-width 16pt + resample 1.25pt
+
+        let finalStroke = builder.finalizeStroke()
+        let frozenCompareCount = max(0, liveCommitted.count - (lookahead + 3))
+        XCTAssertGreaterThan(frozenCompareCount, 20)
+        XCTAssertLessThanOrEqual(frozenCompareCount, finalStroke.segments.count)
+
+        // Every frozen segment must match live geometry within 0.1 pt (actually 0.000 pt)
+        for i in 0..<frozenCompareCount {
+            let a = liveCommitted[i]
+            let b = finalStroke.segments[i]
+            XCTAssertLessThan(a.p0.distance(to: b.p0), 0.1)
+            XCTAssertLessThan(a.cp1.distance(to: b.cp1), 0.1)
+            XCTAssertLessThan(a.cp2.distance(to: b.cp2), 0.1)
+            XCTAssertLessThan(a.p1.distance(to: b.p1), 0.1)
+        }
+
+        // Join into unfrozen tail must be C1 continuous
+        if frozenCompareCount > 0 && frozenCompareCount < finalStroke.segments.count {
+            let lastFrozen = finalStroke.segments[frozenCompareCount - 1]
+            let firstTail = finalStroke.segments[frozenCompareCount]
+            XCTAssertLessThan(lastFrozen.p1.distance(to: firstTail.p0), 0.001)
+            let t0 = (lastFrozen.p1 - lastFrozen.cp2).normalized()
+            let t1 = (firstTail.cp1 - firstTail.p0).normalized()
+            let cosAngle = min(max(t0.x * t1.x + t0.y * t1.y, -1.0), 1.0)
+            XCTAssertLessThan(acos(cosAngle) * 180.0 / .pi, 2.0)
+        }
+
+        // Final circle shrinkage stays well under 2%
+        let midLo = finalStroke.segments.count / 6
+        let midHi = (finalStroke.segments.count * 5) / 6
+        let radii = finalStroke.segments[midLo..<midHi].map { $0.p0.distance(to: Vec2(200.0, 200.0)) }
+        let meanR = radii.reduce(0.0, +) / Double(max(radii.count, 1))
+        let shrinkPct = abs(radius - meanR) / radius * 100.0
+        XCTAssertLessThan(shrinkPct, 2.0)
+    }
+
+    func testSmallCircleR15ShrinkageUnderTwoPercentAndSharpCornersPreserved() {
+        var preset = InkCalibrationPreset.notabilityDefault
+        preset.stabilizationStrength = 1.0
+
+        // Small circle R=15pt must stay under 2% shrinkage
+        let r15 = 15.0
+        let builder = LiveInkStrokeBuilder(tool: .fountain, color: .black, baseWidth: 3.1875, preset: preset)
+        var s15: [StrokeInputSample] = []
+        for i in 0...140 {
+            let th = (Double(i) / 140.0) * (Double.pi * 1.9)
+            s15.append(StrokeInputSample(
+                position: Vec2(100.0 + r15 * cos(th), 100.0 + r15 * sin(th)),
+                timestamp: Double(i) * (1.0 / 240.0),
+                force: 1.0
+            ))
+        }
+        builder.appendCoalesced(s15)
+        let stroke15 = builder.finalizeStroke()
+        let lo = stroke15.segments.count / 6
+        let hi = (stroke15.segments.count * 5) / 6
+        let meanR15 = stroke15.segments[lo..<hi].map { $0.p0.distance(to: Vec2(100.0, 100.0)) }.reduce(0.0, +) / Double(hi - lo)
+        let shrink15 = (r15 - meanR15) / r15 * 100.0
+        XCTAssertLessThan(shrink15, 2.0)
+
+        // Sharp '7' corner must remain crisp (anchor apex near (20, 0))
+        let b7 = LiveInkStrokeBuilder(tool: .fountain, color: .black, baseWidth: 3.1875, preset: preset)
+        var s7: [StrokeInputSample] = []
+        var t = 0.0
+        for i in 0..<24 {
+            s7.append(StrokeInputSample(position: Vec2(Double(i) * (20.0 / 24.0), 0.0), timestamp: t, force: 1.0))
+            t += 1.0 / 240.0
+        }
+        for i in 0...32 {
+            let u = Double(i) / 32.0
+            s7.append(StrokeInputSample(position: Vec2(20.0 - 14.0 * u, 28.0 * u), timestamp: t, force: 1.0))
+            t += 1.0 / 240.0
+        }
+        b7.appendCoalesced(s7)
+        let stroke7 = b7.finalizeStroke()
+        let minTipDist = stroke7.segments.map { $0.p0.distance(to: Vec2(20.0, 0.0)) }.min() ?? 99.0
+        XCTAssertLessThan(minTipDist, 2.5)
+    }
+
+    func testOuterFeatherExpandsRibbonCapsAndCornersByOnePixel() {
+        let seg1 = CubicInkSegment(
+            p0: Vec2(0, 0), cp1: Vec2(10, 0), cp2: Vec2(20, 0), p1: Vec2(30, 0),
+            width0: 10.0, width1: 10.0
+        )
+        let seg2 = CubicInkSegment(
+            p0: Vec2(30, 0), cp1: Vec2(30, 10), cp2: Vec2(30, 20), p1: Vec2(30, 30),
+            width0: 10.0, width1: 10.0
+        )
+        let zoom = 1.0
+        let screenScale = 2.0
+        let expectedFeather = 1.0 / (zoom * screenScale) // 0.5 pt
+        let expectedHw: Float = 5.0
+        let expectedEdgeScale = Float((5.0 + expectedFeather) / 5.0) // 1.1
+
+        for dash in [InkDashPattern.solid, InkDashPattern.dashed, InkDashPattern.dotted] {
+            let verts = StrokeTessellator.tessellateRibbon(
+                segments: [seg1, seg2],
+                zoomScale: zoom,
+                screenScale: screenScale,
+                dashPattern: dash,
+                baseWidth: 10.0
+            )
+            XCTAssertGreaterThan(verts.count, 50)
+            XCTAssertFalse(verts.contains { $0.x.isNaN || $0.y.isNaN })
+            // True halfWidth preserved while outer edgeSign scaled > 1.0
+            let outerVerts = verts.filter { abs($0.edgeSign) > 0.5 }
+            XCTAssertFalse(outerVerts.isEmpty)
+            for v in outerVerts {
+                XCTAssertEqual(v.halfWidth, expectedHw, accuracy: 0.001)
+                XCTAssertEqual(abs(v.edgeSign), expectedEdgeScale, accuracy: 0.001)
+            }
+            // Start cap back tip extends to -(halfWidth + feather) = -5.5
+            let minX = outerVerts.map { Double($0.x) }.min() ?? 0
+            XCTAssertEqual(minX, -(5.0 + expectedFeather), accuracy: 0.02)
         }
     }
 }
