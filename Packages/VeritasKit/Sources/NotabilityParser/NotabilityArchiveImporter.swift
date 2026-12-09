@@ -93,6 +93,7 @@ public final class NotabilityArchiveImporter {
         struct DecodedInkRecord {
             let opID: UInt64
             var timestamp: UInt64
+            var pageEntityID: UInt64?
             var origin: Vec2
             var rotation: Double = 0
             var scale: Vec2 = Vec2(1, 1)
@@ -107,8 +108,9 @@ public final class NotabilityArchiveImporter {
 
         var inkOrder: [UInt64] = []
         var inkRecords: [UInt64: DecodedInkRecord] = [:]
+        var pageIDToIndex: [UInt64: Int] = [:]
         var decodedTextBoxes: [NoteTextBox] = []
-        var extractedTextBlocks: [UInt64: (origin: Vec2, width: Double, text: String)] = [:]
+        var extractedTextBlocks: [UInt64: (origin: Vec2, width: Double, text: String, pageEntityID: UInt64?)] = [:]
         var textBlockOrder: [UInt64] = []
 
         for (opIndex, op) in ops.enumerated() {
@@ -149,10 +151,12 @@ public final class NotabilityArchiveImporter {
             case 3:
                 // CreatePage
                 let sz = layoutMode == .whiteboard ? PaperSizePreset.whiteboard.pointSize : paperSize.pointSize
+                pageIDToIndex[opEntityID] = pages.count
                 pages.append(VeritasPage(index: pages.count, width: sz.width, height: sz.height))
 
             case 15:
-                // CreateInk (exact Model.framework slots: 1=origin, 2=rotation, 3=scale, 4=tool, 5=style, 6=tapePattern, 7=color, 8=width, 9=centerPath, 10=customPath)
+                // CreateInk (exact Model.framework slots: 0=parentPageID, 1=origin, 2=rotation, 3=scale, 4=tool, 5=style, 6=tapePattern, 7=color, 8=width, 9=centerPath, 10=customPath)
+                let parentPageID = payload.uint64(slot: 0)
                 let originTuple = payload.pointF32(slot: 1) ?? (0, 0)
                 let origin = Vec2(originTuple.0, originTuple.1)
                 let rawRot = payload.float32(slot: 2)
@@ -180,6 +184,7 @@ public final class NotabilityArchiveImporter {
                 let record = DecodedInkRecord(
                     opID: opEntityID,
                     timestamp: opTimestamp,
+                    pageEntityID: parentPageID,
                     origin: origin,
                     rotation: rotation,
                     scale: scale,
@@ -230,6 +235,9 @@ public final class NotabilityArchiveImporter {
                 let newTapePat = payload.uint8(slot: 16, default: 0)
 
                 for id in targetIDs where inkRecords[id] != nil {
+                    if let movedPageID = payload.uint64(slot: 1), pageIDToIndex[movedPageID] != nil {
+                        inkRecords[id]?.pageEntityID = movedPageID
+                    }
                     if let newOrigin { inkRecords[id]?.origin = newOrigin }
                     if let newRotation { inkRecords[id]?.rotation = newRotation }
                     if let newScale { inkRecords[id]?.scale = newScale }
@@ -280,14 +288,17 @@ public final class NotabilityArchiveImporter {
                     let origin = pt.flatMap { ($0.0.isFinite && $0.1.isFinite && abs($0.0) < 100_000 && abs($0.1) < 100_000) ? Vec2(Double($0.0), Double($0.1)) : nil }
                         ?? Vec2(48.0, Double(48 + extractedTextBlocks.count * 56))
                     let w = payload.float32(slot: 3).flatMap { ($0 > 60 && $0 < 2400) ? Double($0) : nil } ?? 480.0
+                    let candidatePageID = [payload.uint64(slot: 0), payload.uint64(slot: 1)]
+                        .compactMap { $0 }
+                        .first(where: { pageIDToIndex[$0] != nil })
                     if let existing = extractedTextBlocks[opEntityID] {
-                        extractedTextBlocks[opEntityID] = (existing.origin, existing.width, candidateText)
+                        extractedTextBlocks[opEntityID] = (existing.origin, existing.width, candidateText, existing.pageEntityID ?? candidatePageID)
                     } else if let targetID = payload.uint64(slot: 0), let existing = extractedTextBlocks[targetID] {
                         let sep = existing.text.isEmpty ? "" : "\n"
-                        extractedTextBlocks[targetID] = (existing.origin, existing.width, existing.text + sep + candidateText)
+                        extractedTextBlocks[targetID] = (existing.origin, existing.width, existing.text + sep + candidateText, existing.pageEntityID ?? candidatePageID)
                     } else {
                         textBlockOrder.append(opEntityID)
-                        extractedTextBlocks[opEntityID] = (origin, w, candidateText)
+                        extractedTextBlocks[opEntityID] = (origin, w, candidateText, candidatePageID)
                     }
                 }
 
@@ -302,7 +313,9 @@ public final class NotabilityArchiveImporter {
         }
 
         var strokes: [InkStroke] = []
+        var strokePageEntityIDs: [UInt64?] = []
         var tapes: [TapeStrip] = []
+        var tapePageEntityIDs: [UInt64?] = []
 
         for entityID in inkOrder {
             guard let record = inkRecords[entityID],
@@ -343,6 +356,7 @@ public final class NotabilityArchiveImporter {
                         isRevealed: false,
                         pageIndex: 0
                     ))
+                    tapePageEntityIDs.append(record.pageEntityID)
                 }
                 continue
             }
@@ -385,25 +399,81 @@ public final class NotabilityArchiveImporter {
                     createdAtMs: record.timestamp,
                     segments: segs
                 ))
+                strokePageEntityIDs.append(record.pageEntityID)
             }
         }
 
         // Map strokes onto pages in seamless paged documents
+        let usesPageLocalCoords: Bool
         if layoutMode != .whiteboard {
             let pageH = paperSize.pointSize.height
-            let maxY = strokes.map { $0.bounds.maxY }.max() ?? pageH
-            let neededPages = max(pages.count, max(1, Int(ceil(maxY / pageH))))
-            if pages.count < neededPages {
-                let sz = paperSize.pointSize
-                for idx in pages.count..<neededPages {
-                    pages.append(VeritasPage(index: idx, width: sz.width, height: sz.height))
+            let hasLocalMultiPageInk = zip(strokes, strokePageEntityIDs).contains { st, peid in
+                guard let peid, let mappedIdx = pageIDToIndex[peid], mappedIdx > 0 else { return false }
+                return st.bounds.midY < Double(mappedIdx) * (pageH * 0.75)
+            }
+            usesPageLocalCoords = hasLocalMultiPageInk
+
+            if hasLocalMultiPageInk {
+                let maxMappedIdx = (strokePageEntityIDs + tapePageEntityIDs)
+                    .compactMap { $0.flatMap { pageIDToIndex[$0] } }
+                    .max() ?? 0
+                if pages.count <= maxMappedIdx {
+                    let sz = paperSize.pointSize
+                    for idx in pages.count...maxMappedIdx {
+                        pages.append(VeritasPage(index: idx, width: sz.width, height: sz.height))
+                    }
+                }
+                for i in strokes.indices {
+                    if let peid = strokePageEntityIDs[i], let pIdx = pageIDToIndex[peid] {
+                        let yOffset = Double(pIdx) * (pageH + 16.0)
+                        if yOffset > 0 {
+                            let shift = Vec2(0, yOffset)
+                            for j in strokes[i].segments.indices {
+                                strokes[i].segments[j].p0 = strokes[i].segments[j].p0 + shift
+                                strokes[i].segments[j].cp1 = strokes[i].segments[j].cp1 + shift
+                                strokes[i].segments[j].cp2 = strokes[i].segments[j].cp2 + shift
+                                strokes[i].segments[j].p1 = strokes[i].segments[j].p1 + shift
+                            }
+                            strokes[i].recomputeBounds()
+                        }
+                        strokes[i].pageIndex = pIdx
+                    } else {
+                        let py = max(0, strokes[i].bounds.midY)
+                        strokes[i].pageIndex = min(max(0, pages.count - 1), Int(py / (pageH + 16.0)))
+                    }
+                }
+                for j in tapes.indices {
+                    if let peid = tapePageEntityIDs[j], let pIdx = pageIDToIndex[peid] {
+                        let yOffset = Double(pIdx) * (pageH + 16.0)
+                        if yOffset > 0 {
+                            let shift = Vec2(0, yOffset)
+                            tapes[j].start = tapes[j].start + shift
+                            tapes[j].end = tapes[j].end + shift
+                            tapes[j].points = tapes[j].points.map { $0 + shift }
+                        }
+                        tapes[j].pageIndex = pIdx
+                    }
+                }
+            } else {
+                let maxY = strokes.map { $0.bounds.maxY }.max() ?? pageH
+                let neededPages = max(pages.count, max(1, Int(ceil(maxY / (pageH + 16.0)))))
+                if pages.count < neededPages {
+                    let sz = paperSize.pointSize
+                    for idx in pages.count..<neededPages {
+                        pages.append(VeritasPage(index: idx, width: sz.width, height: sz.height))
+                    }
+                }
+                for i in 0..<strokes.count {
+                    if let peid = strokePageEntityIDs[i], let pIdx = pageIDToIndex[peid], pages.indices.contains(pIdx) {
+                        strokes[i].pageIndex = pIdx
+                    } else {
+                        let py = max(0, strokes[i].bounds.midY)
+                        strokes[i].pageIndex = min(neededPages - 1, Int(py / (pageH + 16.0)))
+                    }
                 }
             }
-            for i in 0..<strokes.count {
-                let py = max(0, strokes[i].bounds.midY)
-                strokes[i].pageIndex = min(neededPages - 1, Int(py / pageH))
-            }
         } else {
+            usesPageLocalCoords = false
             let sz = PaperSizePreset.whiteboard.pointSize
             let maxX = strokes.map { $0.bounds.maxX }.max() ?? sz.width
             let maxY = strokes.map { $0.bounds.maxY }.max() ?? sz.height
@@ -415,15 +485,21 @@ public final class NotabilityArchiveImporter {
         for bid in textBlockOrder {
             guard let blk = extractedTextBlocks[bid],
                   !blk.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            var finalOrigin = blk.origin
             let boxPageIdx: Int
             if layoutMode != .whiteboard, !pages.isEmpty {
                 let pageH = paperSize.pointSize.height
-                boxPageIdx = min(max(0, pages.count - 1), max(0, Int(max(0, blk.origin.y) / pageH)))
+                if usesPageLocalCoords, let peid = blk.pageEntityID, let mappedIdx = pageIDToIndex[peid] {
+                    boxPageIdx = min(max(0, pages.count - 1), mappedIdx)
+                    finalOrigin.y += Double(boxPageIdx) * (pageH + 16.0)
+                } else {
+                    boxPageIdx = min(max(0, pages.count - 1), max(0, Int(max(0, finalOrigin.y) / (pageH + 16.0))))
+                }
             } else {
                 boxPageIdx = 0
             }
             decodedTextBoxes.append(NoteTextBox(
-                rect: RectD(x: blk.origin.x, y: blk.origin.y, width: blk.width, height: 64.0),
+                rect: RectD(x: finalOrigin.x, y: finalOrigin.y, width: blk.width, height: 64.0),
                 text: blk.text,
                 fontFamily: defaultFontFamily,
                 fontSize: defaultFontSize,
