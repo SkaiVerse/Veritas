@@ -128,7 +128,7 @@ public enum InkWidthPhysics {
         let (cumulative, totalLen) = cumulativeChords(segments)
         guard totalLen > 1.0 else { return }
 
-        let baseSpan = max(1.0 * baseWidth, 4.0)
+        let baseSpan = max(1.15 * baseWidth, 4.0)
         let timeSpan = minSpanOverride ?? 0.0
         let targetSpan = min(max(baseSpan, min(timeSpan, max(baseSpan, 2.5 * baseWidth))), totalLen * 0.65)
         let cutoffArc = totalLen - targetSpan
@@ -653,8 +653,8 @@ public final class LiveInkStrokeBuilder {
         predictedSegments
     }
 
-    private func measureEndWindow(seconds: Double) -> (arc: Double, speed: Double) {
-        let source = recentRawSamples.count >= 2 ? recentRawSamples : committedSamples
+    private func measureEndWindow(seconds: Double, preferRaw: Bool) -> (arc: Double, speed: Double) {
+        let source = (preferRaw && recentRawSamples.count >= 2) ? recentRawSamples : committedSamples
         let count = source.count
         guard count >= 2 else { return (0.0, 0.0) }
         let endTime = source[count - 1].timestamp
@@ -715,8 +715,8 @@ public final class LiveInkStrokeBuilder {
                     all.append(fitCatmullRomSegment(samples: fairedSamples, widths: committedWidths, anchors: anchors, index: i))
                 }
             }
-            let endClampArc = measureEndWindow(seconds: 0.070).arc
-            let liftSpeed = measureEndWindow(seconds: 0.018).speed
+            let endClampArc = measureEndWindow(seconds: 0.085, preferRaw: false).arc
+            let liftSpeed = measureEndWindow(seconds: 0.018, preferRaw: true).speed
             let fountainEndFloor = InkWidthPhysics.fountainEndTaperFloor(liftOffSpeed: liftSpeed, preset: preset)
             InkWidthPhysics.applyStartMonotonicClamp(to: &all, tool: tool, baseWidth: baseWidth)
             InkWidthPhysics.applyEndMonotonicClamp(
