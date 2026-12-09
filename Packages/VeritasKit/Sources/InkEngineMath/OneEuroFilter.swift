@@ -110,9 +110,10 @@ public struct StrokePointFilter2D: Sendable {
         return 1.0 / (1.0 + tau / max(dt, 1e-5))
     }
 
-    public mutating func filter(sample: StrokeInputSample, stabilizationStrength: Double) -> StrokeInputSample {
+    public mutating func filter(sample: StrokeInputSample, stabilizationStrength: Double, zoomScale: Double = 1.0) -> StrokeInputSample {
         // 1. Isotropic 2D One-Euro cutoff (single scalar 2D speed avoids axis-dependent squaring on circles/loops)
         let s = min(max(stabilizationStrength, 0.0), 1.0)
+        let z = max(zoomScale, 0.25)
         let adaptiveCutoff = max(4.5, minCutoff * (1.68 - s * 0.06))
         let euroPoint: Vec2
         if let prevTime = lastPosTime {
@@ -121,7 +122,8 @@ public struct StrokePointFilter2D: Sendable {
             let dAlpha = Self.smoothingAlpha(cutoff: dCutoff, dt: dt)
             let edx = dxFilter.filter((sample.position.x - xRawFilter.rawValue) / dt, alpha: dAlpha)
             let edy = dyFilter.filter((sample.position.y - yRawFilter.rawValue) / dt, alpha: dAlpha)
-            let speed2D = hypot(edx, edy)
+            // Use screen-space speed for adaptive One-Euro cutoff so zoom level keeps identical corner response
+            let speed2D = hypot(edx, edy) * z
             let cutoff = adaptiveCutoff + beta * speed2D
             let alpha = Self.smoothingAlpha(cutoff: cutoff, dt: dt)
             let fx = xRawFilter.filter(sample.position.x, alpha: alpha)
@@ -139,13 +141,14 @@ public struct StrokePointFilter2D: Sendable {
         let ff = fFilter.filter(sample.force, timestamp: sample.timestamp)
         let fa = min(max(aFilter.filter(sample.altitude, timestamp: sample.timestamp), 0.10), Double.pi * 0.5)
 
-        // Reset rolling window across acute direction reversals (> ~70 deg) so sharp corners stay crisp
+        // Reset rolling window across acute direction reversals (> ~70 deg) scaled cleanly to zoom
+        let cornerMinSq = max(0.002, 0.12 / (z * z))
         if recentPositions.count >= 2 {
             let p1 = recentPositions[recentPositions.count - 1].pos
             let p0 = recentPositions[recentPositions.count - 2].pos
             let v0 = p1 - p0
             let v1 = euroPoint - p1
-            if v0.lengthSquared > 0.12 && v1.lengthSquared > 0.12 {
+            if v0.lengthSquared > cornerMinSq && v1.lengthSquared > cornerMinSq {
                 let u0 = v0.normalized()
                 let u1 = v1.normalized()
                 if (u0.x * u1.x + u0.y * u1.y) < 0.35 {
@@ -203,19 +206,45 @@ public struct StrokePointFilter2D: Sendable {
     }
 }
 
-/// Velocity smoother mirroring Notability InkCurveBuilderClassic (4-sample window + 0.8x..1.25x clamp).
+/// Velocity smoother mirroring Notability InkCurveBuilderClassic (4-sample window + deceleration freeze).
 public struct VelocitySmoother: Sendable {
     private var window: [Double] = []
     private var lastClampedMultiplier: Double = 0
+    private var emaSpeed: Double = 0
 
     public init() {}
 
-    public mutating func smooth(multiplier: Double) -> Double {
+    public mutating func smooth(
+        multiplier: Double,
+        screenSpeed: Double = 400.0,
+        allowFreeze: Bool = false
+    ) -> Double {
+        if emaSpeed <= 0 {
+            emaSpeed = max(screenSpeed, 0.0)
+        } else {
+            // Fast rise on acceleration, slow decay on deceleration so stopping before lift-off freezes width instead of swelling
+            let alpha = screenSpeed >= emaSpeed ? 0.30 : 0.02
+            emaSpeed += (screenSpeed - emaSpeed) * alpha
+        }
+
         let clamped: Double
         if lastClampedMultiplier > 0 {
+            let isWidening = multiplier > lastClampedMultiplier
+            let moveScale: Double
+            if isWidening && allowFreeze && emaSpeed > 80.0 {
+                let rel = screenSpeed / emaSpeed
+                let norm = min(max((rel - 0.85) / 0.15, 0.0), 1.0)
+                moveScale = norm * norm
+            } else {
+                moveScale = 1.0
+            }
+            let allowGrow = isWidening ? moveScale : 1.0
             let low = lastClampedMultiplier * 0.8
-            let high = lastClampedMultiplier * 1.25
-            clamped = min(max(multiplier, low), high)
+            let high = lastClampedMultiplier * (1.0 + 0.25 * allowGrow)
+            let bounded = min(max(multiplier, low), high)
+            clamped = isWidening
+                ? lastClampedMultiplier + (bounded - lastClampedMultiplier) * moveScale
+                : bounded
         } else {
             clamped = multiplier
         }
@@ -231,5 +260,6 @@ public struct VelocitySmoother: Sendable {
     public mutating func reset() {
         window.removeAll()
         lastClampedMultiplier = 0
+        emaSpeed = 0
     }
 }

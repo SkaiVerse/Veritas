@@ -68,14 +68,15 @@ public enum InkWidthPhysics {
         }
     }
 
-    /// Computes clean lift-off / entry taper profile so start and end flow smoothly into circular caps at every stabilization level.
+    /// Computes clean lift-off / entry taper profile scaled by stroke width in screen space.
     public static func applyTaper(
         to segments: inout [CubicInkSegment],
         tool: InkToolKind,
         startTaperLength: Double,
         endTaperLength: Double,
         applyStart: Bool = true,
-        applyEnd: Bool = true
+        applyEnd: Bool = true,
+        zoomScale: Double = 1.0
     ) {
         guard tool == .fountain || tool == .calligraphy || tool == .pen else { return }
         guard !segments.isEmpty else { return }
@@ -86,33 +87,21 @@ public enum InkWidthPhysics {
             cumulative[i + 1] = cumulative[i] + max(chord, 0.001)
         }
         let totalLen = cumulative.last ?? 0
-        guard totalLen > 1.0 else { return }
+        let z = max(zoomScale, 0.25)
+        guard totalLen > max(0.25, 1.0 / z) else { return }
 
-        let startFloor: Double
-        let endFloor: Double
-        let effStartLen: Double
-        let effEndLen: Double
-        if tool == .pen {
-            // Preserve blunt ballpoint caps
-            startFloor = 0.90
-            endFloor = 0.89
-            effStartLen = max(0.0, startTaperLength)
-            effEndLen = max(0.0, endTaperLength)
-        } else {
-            // Width-relative smooth cosine taper for fountain / calligraphy (start ~0.5x width -> 0.85, end ~1.0x width -> 0.70)
-            startFloor = 0.85
-            endFloor = 0.70
-            let refW0 = max(segments.first?.width0 ?? 1.0, 1.0)
-            let refW1 = max(segments.last?.width1 ?? 1.0, 1.0)
-            let rawStart = max(0.0, startTaperLength) * refW0
-            let rawEnd = max(0.0, endTaperLength) * refW1
-            let capSum = rawStart + rawEnd
-            let scale = (capSum > totalLen * 0.85 && capSum > 1e-6) ? ((totalLen * 0.85) / capSum) : 1.0
-            effStartLen = rawStart * scale
-            effEndLen = rawEnd * scale
-        }
+        let startFloor: Double = (tool == .pen) ? 0.90 : 0.85
+        let endFloor: Double = (tool == .pen) ? 0.88 : 0.74
+        let refW0 = max(segments.first?.width0 ?? 1.0, 0.5)
+        let refW1 = max(segments.last?.width1 ?? 1.0, 0.5)
+        let rawStart = max(0.0, startTaperLength) * refW0
+        let rawEnd = max(0.0, endTaperLength) * refW1
+        let capSum = rawStart + rawEnd
+        let scale = (capSum > totalLen * 0.85 && capSum > 1e-6) ? ((totalLen * 0.85) / capSum) : 1.0
+        let effStartLen = rawStart * scale
+        let effEndLen = rawEnd * scale
 
-        let minLenThreshold = tool == .pen ? 6.0 : 2.5
+        let minLenThreshold = max(0.5, 2.5 / z)
         for i in 0..<segments.count {
             let dStart0 = cumulative[i]
             let dStart1 = cumulative[i + 1]
@@ -168,6 +157,40 @@ public enum InkWidthPhysics {
         let meanW = count > 0 ? (sumW / Double(count)) : 1.0
         return (minW.isFinite ? minW : 1.0, meanW, maxW > 0 ? maxW : 1.0)
     }
+
+    /// Computes mean width multipliers inside the first and last `screenPixels` (default 12px) along the stroke.
+    public static func endZoneWidthMultipliers(
+        for stroke: InkStroke,
+        zoomScale: Double,
+        screenScale: Double,
+        screenPixels: Double = 12.0
+    ) -> (firstPx: Double, lastPx: Double) {
+        let denom = max(stroke.baseWidth, 0.1)
+        guard !stroke.segments.isEmpty else { return (1.0, 1.0) }
+
+        var cumulative = [Double](repeating: 0, count: stroke.segments.count + 1)
+        for i in 0..<stroke.segments.count {
+            cumulative[i + 1] = cumulative[i] + max(stroke.segments[i].p0.distance(to: stroke.segments[i].p1), 0.001)
+        }
+        let totalLen = cumulative.last ?? 0
+        let pxScale = max(zoomScale * max(screenScale, 1.0), 0.25)
+        let canvasSpan = max(0.05, screenPixels / pxScale)
+
+        var firstVals: [Double] = []
+        var lastVals: [Double] = []
+        for i in 0..<stroke.segments.count {
+            let seg = stroke.segments[i]
+            if cumulative[i] <= canvasSpan {
+                firstVals.append(seg.width0 / denom)
+            }
+            if (totalLen - cumulative[i + 1]) <= canvasSpan {
+                lastVals.append(seg.width1 / denom)
+            }
+        }
+        let firstAvg = firstVals.isEmpty ? (stroke.segments.first!.width0 / denom) : (firstVals.reduce(0.0, +) / Double(firstVals.count))
+        let lastAvg = lastVals.isEmpty ? (stroke.segments.last!.width1 / denom) : (lastVals.reduce(0.0, +) / Double(lastVals.count))
+        return (firstAvg, lastAvg)
+    }
 }
 
 // MARK: - Real-Time Spline Builder (240Hz Coalesced + Predicted Touch Support)
@@ -181,27 +204,34 @@ public final class LiveInkStrokeBuilder {
     public let nibAngle: Double
     public let pageIndex: Int
     public let audioOffsetSeconds: Double?
+    public let zoomScale: Double
+    public let screenScale: Double
     public var preset: InkCalibrationPreset
 
     private var pointFilter: StrokePointFilter2D
     private var velocitySmoother = VelocitySmoother()
-    private var committedSamples: [StrokeInputSample] = []   // Unsmoothed fixed-step (~1.25pt) resampled knots
+    private var committedSamples: [StrokeInputSample] = []   // Unsmoothed fixed-step (~1.25 view pt) resampled knots
     private var committedWidths: [Double] = []
     private var latchedAnchors: Set<Int> = [0]
     private var predictedSamples: [StrokeInputSample] = []
     private var lastFilteredSample: (sample: StrokeInputSample, width: Double)?
+    private var earlyBackfilled = false
 
-    private let resampleStep: Double = 1.25
+    private var safeZoom: Double { max(zoomScale, 0.25) }
+    private var resampleStep: Double {
+        max(0.22, min(2.50, 1.25 / safeZoom))
+    }
     private var smoothingHalfWidth: Double {
         let sNorm = min(max(preset.stabilizationStrength, 0.0), 1.0)
-        return 1.5 + sNorm * 15.0 // 1.5pt at 0% -> 16.5pt at 100%
+        return max(0.30, (1.5 + sNorm * 15.0) / safeZoom) // 1.5..16.5 view points scaled into canvas space
     }
 
-    /// Freeze delay strictly >= smoothing half-width + 1 resample step + macro/p3 margin (4 knots at 0%, 17 knots / 21.25pt at 100%).
+    /// Freeze delay strictly >= smoothing half-width + 1 resample step + macro/p3 margin (4 knots at 0%, 17 knots at 100%, zoom-invariant).
     private var dynamicLookahead: Int {
         let sNorm = min(max(preset.stabilizationStrength, 0.0), 1.0)
         if sNorm <= 0.02 { return 4 }
-        let requiredArc = max(smoothingHalfWidth + resampleStep, 13.0) + 2.0 * resampleStep
+        let z = safeZoom
+        let requiredArc = max(smoothingHalfWidth + resampleStep, 13.0 / z) + 2.0 * resampleStep
         return max(4, Int(ceil(requiredArc / resampleStep)))
     }
     public var currentLookaheadCount: Int { dynamicLookahead }
@@ -222,7 +252,9 @@ public final class LiveInkStrokeBuilder {
         nibAngle: Double = .pi / 4.0,
         pageIndex: Int = 0,
         audioOffsetSeconds: Double? = nil,
-        preset: InkCalibrationPreset = .notabilityDefault
+        preset: InkCalibrationPreset = .notabilityDefault,
+        zoomScale: Double = 1.0,
+        screenScale: Double = 2.0
     ) {
         self.strokeID = strokeID
         self.tool = tool
@@ -233,6 +265,8 @@ public final class LiveInkStrokeBuilder {
         self.pageIndex = pageIndex
         self.audioOffsetSeconds = audioOffsetSeconds
         self.preset = preset
+        self.zoomScale = max(zoomScale, 0.25)
+        self.screenScale = max(screenScale, 1.0)
         self.pointFilter = StrokePointFilter2D(
             minCutoff: preset.oneEuroMinCutoff,
             beta: preset.oneEuroBeta,
@@ -248,7 +282,8 @@ public final class LiveInkStrokeBuilder {
             return
         }
         let d = prev.position.distance(to: sample.position)
-        if d < 0.25 && !forceAnchor { return }
+        let dedupMin = max(0.04, min(0.50, 0.25 / safeZoom))
+        if d < dedupMin && !forceAnchor { return }
 
         if d > resampleStep * 1.15 {
             let steps = max(1, Int(floor(d / resampleStep)))
@@ -282,21 +317,75 @@ public final class LiveInkStrokeBuilder {
         }
     }
 
+    private func backfillInitialVelocityIfReady(currentPos: Vec2, currentTime: TimeInterval) {
+        guard !earlyBackfilled, !committedSamples.isEmpty else { return }
+        let z = safeZoom
+        let start = committedSamples[0]
+        var arc = 0.0
+        for i in 1..<committedSamples.count {
+            arc += committedSamples[i - 1].position.distance(to: committedSamples[i].position)
+        }
+        arc += (committedSamples.last?.position.distance(to: currentPos) ?? 0.0)
+        guard arc >= max(1.8 / z, 1.5 * resampleStep) else { return }
+
+        earlyBackfilled = true
+        let elapsed = max(currentTime - start.timestamp, 0.004)
+        let entryScreenSpeed = min((arc / elapsed) * z, 1500.0)
+        guard tool == .fountain || tool == .calligraphy else { return }
+
+        velocitySmoother.reset()
+        for i in 0..<committedSamples.count {
+            let s = committedSamples[i]
+            let segAngle: Double
+            if i + 1 < committedSamples.count {
+                let d = committedSamples[i + 1].position - s.position
+                segAngle = d.lengthSquared > 1e-8 ? atan2(d.y, d.x) : nibAngle
+            } else {
+                let d = currentPos - s.position
+                segAngle = d.lengthSquared > 1e-8 ? atan2(d.y, d.x) : nibAngle
+            }
+            let rw = InkWidthPhysics.computeWidth(
+                tool: tool,
+                baseWidth: baseWidth,
+                velocity: entryScreenSpeed,
+                force: s.force,
+                altitude: s.altitude,
+                azimuth: s.azimuth,
+                tangentAngle: segAngle,
+                nibAngle: nibAngle,
+                preset: preset
+            )
+            committedWidths[i] = tool == .fountain
+                ? velocitySmoother.smooth(multiplier: rw, screenSpeed: entryScreenSpeed, allowFreeze: false)
+                : rw
+        }
+        if let staged = pendingTip {
+            pendingTip = (staged.sample, committedWidths.last ?? staged.width)
+        }
+        lastFilteredSample = (committedSamples.last!, committedWidths.last!)
+    }
+
     public func appendCoalesced(_ samples: [StrokeInputSample]) {
         pointFilter.updateParameters(
             minCutoff: preset.oneEuroMinCutoff,
             beta: preset.oneEuroBeta,
             dCutoff: preset.oneEuroDerivativeCutoff
         )
+        let z = safeZoom
+        let microSkipDist = max(0.025, min(0.35, 0.15 / z))
+        let cornerMinSq = max(0.004, 0.25 / (z * z))
+        let cornerAnchorMinDist = max(0.08, min(0.90, 0.45 / z))
 
         for raw in samples {
-            let filtered = pointFilter.filter(sample: raw, stabilizationStrength: preset.stabilizationStrength)
+            let filtered = pointFilter.filter(sample: raw, stabilizationStrength: preset.stabilizationStrength, zoomScale: z)
 
             guard let prevFiltered = lastFilteredSample else {
+                // Seed initial width from mid-writing speed (not 0) until the first real segment arrives
+                let seedSpeed = preset.velocityReferenceCeiling * 0.45
                 let initialW = InkWidthPhysics.computeWidth(
                     tool: tool,
                     baseWidth: baseWidth,
-                    velocity: 0,
+                    velocity: seedSpeed,
                     force: filtered.force,
                     altitude: filtered.altitude,
                     azimuth: filtered.azimuth,
@@ -304,7 +393,9 @@ public final class LiveInkStrokeBuilder {
                     nibAngle: nibAngle,
                     preset: preset
                 )
-                let w = tool == .fountain ? velocitySmoother.smooth(multiplier: initialW) : initialW
+                let w = tool == .fountain
+                    ? velocitySmoother.smooth(multiplier: initialW, screenSpeed: seedSpeed, allowFreeze: false)
+                    : initialW
                 lastFilteredSample = (filtered, w)
                 appendResampledKnot(sample: filtered, width: w, forceAnchor: true)
                 pendingTip = nil
@@ -314,17 +405,20 @@ public final class LiveInkStrokeBuilder {
             let tipRef = pendingTip?.sample ?? prevFiltered.sample
             let stepDist = filtered.position.distance(to: tipRef.position)
             let dt = max(filtered.timestamp - tipRef.timestamp, 0.002)
-            if stepDist < 0.15 && dt < 0.012 {
+            if stepDist < microSkipDist && dt < 0.012 {
                 continue
             }
 
-            let speed = min(stepDist / dt, 1200.0)
+            backfillInitialVelocityIfReady(currentPos: filtered.position, currentTime: filtered.timestamp)
+
+            // Always evaluate width thinning in screen/view space (canvas speed * zoomScale)
+            let screenSpeed = min((stepDist / dt) * z, 1500.0)
             let delta = filtered.position - tipRef.position
             let angle = delta.lengthSquared > 1e-8 ? atan2(delta.y, delta.x) : nibAngle
             let rawWidth = InkWidthPhysics.computeWidth(
                 tool: tool,
                 baseWidth: baseWidth,
-                velocity: speed,
+                velocity: screenSpeed,
                 force: filtered.force,
                 altitude: filtered.altitude,
                 azimuth: filtered.azimuth,
@@ -332,14 +426,17 @@ public final class LiveInkStrokeBuilder {
                 nibAngle: nibAngle,
                 preset: preset
             )
-            let w = tool == .fountain ? velocitySmoother.smooth(multiplier: rawWidth) : rawWidth
+            // Freeze width cleanly as pen slows toward a stop right before lift-off
+            let w = tool == .fountain
+                ? velocitySmoother.smooth(multiplier: rawWidth, screenSpeed: screenSpeed, allowFreeze: earlyBackfilled)
+                : rawWidth
 
             // Detect sharp corner at staged tip before inserting smoothed tail so M/N/W/7/Z vertices lock cleanly
             var isSharpCorner = false
             if committedSamples.count >= 2, let staged = pendingTip {
                 let d0 = staged.sample.position - committedSamples[committedSamples.count - 2].position
                 let d1 = filtered.position - staged.sample.position
-                if d0.lengthSquared > 0.25 && d1.lengthSquared > 0.25 {
+                if d0.lengthSquared > cornerMinSq && d1.lengthSquared > cornerMinSq {
                     let u0 = d0.normalized()
                     let u1 = d1.normalized()
                     if (u0.x * u1.x + u0.y * u1.y) < 0.58 {
@@ -351,7 +448,7 @@ public final class LiveInkStrokeBuilder {
             let anchorDist = committedSamples.last.map { filtered.position.distance(to: $0.position) } ?? 0
             if isSharpCorner, let staged = pendingTip,
                let anchorPos = committedSamples.last?.position,
-               staged.sample.position.distance(to: anchorPos) >= 0.45 {
+               staged.sample.position.distance(to: anchorPos) >= cornerAnchorMinDist {
                 appendResampledKnot(sample: staged.sample, width: staged.width, forceAnchor: true)
                 lastFilteredSample = (staged.sample, staged.width)
                 pendingTip = (filtered, w)
@@ -376,20 +473,109 @@ public final class LiveInkStrokeBuilder {
         rebuildPredictedSuffix()
     }
 
+    /// Converts very short strokes (< ~1.5x baseWidth, such as 'i'/'j' dots and taps) into one uniform disc or straight pill without notches.
+    private func collapsedShortSegmentsIfNeeded(samples: [StrokeInputSample], widths: [Double]) -> [CubicInkSegment]? {
+        guard let first = samples.first, let last = samples.last else { return nil }
+        let z = safeZoom
+        if samples.count == 1 {
+            let w = (tool == .pen || tool == .highlighter) ? baseWidth : (widths.first ?? baseWidth)
+            return [CubicInkSegment(
+                p0: first.position,
+                cp1: first.position,
+                cp2: first.position,
+                p1: Vec2(first.position.x + (0.04 / z), first.position.y),
+                width0: w,
+                width1: w,
+                force0: first.force,
+                force1: first.force,
+                altitude0: first.altitude,
+                altitude1: first.altitude,
+                azimuth0: first.azimuth,
+                azimuth1: first.azimuth
+            )]
+        }
+
+        var totalArc = 0.0
+        for i in 1..<samples.count {
+            totalArc += samples[i - 1].position.distance(to: samples[i].position)
+        }
+        let shortLimit = max(baseWidth * 1.5, 4.0 / z)
+        guard totalArc <= shortLimit else { return nil }
+
+        let consistentW: Double
+        if tool == .pen || tool == .highlighter {
+            consistentW = baseWidth
+        } else if !widths.isEmpty {
+            let sorted = widths.sorted()
+            consistentW = sorted[sorted.count / 2]
+        } else {
+            consistentW = baseWidth
+        }
+
+        let span = first.position.distance(to: last.position)
+        if span <= max(baseWidth * 0.25, 0.8 / z) {
+            let center = (first.position + last.position) * 0.5
+            return [CubicInkSegment(
+                p0: center,
+                cp1: center,
+                cp2: center,
+                p1: Vec2(center.x + (0.04 / z), center.y),
+                width0: consistentW,
+                width1: consistentW,
+                force0: first.force,
+                force1: last.force,
+                altitude0: first.altitude,
+                altitude1: last.altitude,
+                azimuth0: first.azimuth,
+                azimuth1: last.azimuth
+            )]
+        }
+
+        let delta = last.position - first.position
+        return [CubicInkSegment(
+            p0: first.position,
+            cp1: first.position + delta * 0.333,
+            cp2: last.position - delta * 0.333,
+            p1: last.position,
+            width0: consistentW,
+            width1: consistentW,
+            force0: first.force,
+            force1: last.force,
+            altitude0: first.altitude,
+            altitude1: last.altitude,
+            azimuth0: first.azimuth,
+            azimuth1: last.azimuth
+        )]
+    }
+
     public func currentCommittedSegments() -> [CubicInkSegment] {
+        var liveSamples = committedSamples
+        var liveWidths = committedWidths
+        if let staged = pendingTip {
+            let tipRef = liveSamples.last
+            if tipRef == nil || staged.sample.position.distance(to: tipRef!.position) >= max(0.04, 0.20 / safeZoom) {
+                liveSamples.append(staged.sample)
+                liveWidths.append(staged.width)
+            }
+        }
+        if let short = collapsedShortSegmentsIfNeeded(samples: liveSamples, widths: liveWidths) {
+            return short
+        }
+
         var result = finalizedSegments + speculativeSegments
         if let tail = buildPendingTipSegment() {
             result.append(tail)
         }
         if !result.isEmpty {
-            // Mirror start taper live so stroke starts never shift width on lift-off
+            // Mirror BOTH start & end taper live so ends match lift-off without popping
             InkWidthPhysics.applyTaper(
                 to: &result,
                 tool: tool,
                 startTaperLength: preset.taperStartLength,
                 endTaperLength: preset.taperEndLength,
                 applyStart: true,
-                applyEnd: false
+                applyEnd: true,
+                zoomScale: safeZoom
             )
         }
         return result
@@ -404,31 +590,15 @@ public final class LiveInkStrokeBuilder {
         predictedSegments.removeAll()
 
         if let staged = pendingTip, let prev = committedSamples.last {
-            if staged.sample.position.distance(to: prev.position) >= 0.35 {
+            if staged.sample.position.distance(to: prev.position) >= max(0.04, 0.35 / safeZoom) {
                 appendResampledKnot(sample: staged.sample, width: staged.width, forceAnchor: false)
             }
             pendingTip = nil
         }
 
-        // Single-tap dot becomes a tiny zero-length segment with rounded caps
         var all: [CubicInkSegment]
-        if committedSamples.count == 1, let only = committedSamples.first {
-            let w = committedWidths.first ?? baseWidth
-            let dot = CubicInkSegment(
-                p0: only.position,
-                cp1: only.position,
-                cp2: only.position,
-                p1: Vec2(only.position.x + 0.05, only.position.y),
-                width0: w,
-                width1: w,
-                force0: only.force,
-                force1: only.force,
-                altitude0: only.altitude,
-                altitude1: only.altitude,
-                azimuth0: only.azimuth,
-                azimuth1: only.azimuth
-            )
-            all = [dot]
+        if let short = collapsedShortSegmentsIfNeeded(samples: committedSamples, widths: committedWidths) {
+            all = short
         } else {
             rebuildTrailingCurves(finalizing: true)
             let anchors = detectAnchorsOnUnsmoothed().anchors
@@ -443,7 +613,10 @@ public final class LiveInkStrokeBuilder {
                 to: &all,
                 tool: tool,
                 startTaperLength: preset.taperStartLength,
-                endTaperLength: preset.taperEndLength
+                endTaperLength: preset.taperEndLength,
+                applyStart: true,
+                applyEnd: true,
+                zoomScale: safeZoom
             )
         }
 
@@ -472,7 +645,9 @@ public final class LiveInkStrokeBuilder {
 
         guard n >= 5 else { return (anchors, anchors.sorted(), arc) }
 
-        let chordWindow = 4.5
+        let z = safeZoom
+        let chordWindow = max(0.8, 4.5 / z)
+        let minVecSq = max(0.04, 4.0 / (z * z))
         let dotCutoff = 0.22
         var scores = [Double](repeating: 1.0, count: n)
         let startScan = max(1, frozenVertexCount)
@@ -484,7 +659,7 @@ public final class LiveInkStrokeBuilder {
             if l < i && i < r {
                 let v0 = committedSamples[i].position - committedSamples[l].position
                 let v1 = committedSamples[r].position - committedSamples[i].position
-                if v0.lengthSquared >= 4.0 && v1.lengthSquared >= 4.0 {
+                if v0.lengthSquared >= minVecSq && v1.lengthSquared >= minVecSq {
                     let u0 = v0.normalized()
                     let u1 = v1.normalized()
                     scores[i] = u0.x * u1.x + u0.y * u1.y
@@ -528,13 +703,14 @@ public final class LiveInkStrokeBuilder {
         let sNorm = min(max(strength, 0.0), 1.0)
         if sNorm <= 0.02 { return committedSamples }
 
+        let z = safeZoom
         let targetSigma = smoothingHalfWidth
         var sigmas = [Double](repeating: targetSigma, count: n)
-        let macroHalf = 7.0
-        let sigSmoothHalf = 6.0
+        let macroHalf = max(1.0, 7.0 / z)
+        let sigSmoothHalf = max(0.9, 6.0 / z)
+        let minSigma = max(0.35, 1.8 / z)
 
-        // Smooth sub-stroke scale envelope so large curves (R >= 53pt) get full targetSigma
-        // while small loops/circles (R = 8..30pt) smoothly cap sigma without point-to-point jumps or >2% shrinkage.
+        // Smooth sub-stroke scale envelope so large curves get full targetSigma while small loops/circles stay zoom-consistent.
         for segIdx in 0..<(sortedAnchors.count - 1) {
             let a0 = sortedAnchors[segIdx]
             let a1 = sortedAnchors[segIdx + 1]
@@ -553,11 +729,11 @@ public final class LiveInkStrokeBuilder {
                     let u0 = (committedSamples[i].position - committedSamples[l].position).normalized()
                     let u1 = (committedSamples[r].position - committedSamples[i].position).normalized()
                     let ang = acos(min(max(u0.x * u1.x + u0.y * u1.y, -1.0), 1.0))
-                    let rEst = max(0.5 * (dl + dr), 1.0) / max(ang, 1e-4)
-                    let cap = max(1.8, 0.32 * rEst)
-                    rawSig[idx] = min(targetSigma, cap, max(1.8, spanLen * 0.45))
+                    let rEst = max(0.5 * (dl + dr), 0.25 / z) / max(ang, 1e-4)
+                    let cap = max(minSigma, 0.32 * rEst)
+                    rawSig[idx] = min(targetSigma, cap, max(minSigma, spanLen * 0.45))
                 } else {
-                    rawSig[idx] = min(targetSigma, max(1.8, spanLen * 0.45))
+                    rawSig[idx] = min(targetSigma, max(minSigma, spanLen * 0.45))
                 }
             }
             for idx in 0..<countSpan {
@@ -641,7 +817,7 @@ public final class LiveInkStrokeBuilder {
     private func buildPendingTipSegment() -> CubicInkSegment? {
         guard let tip = pendingTip, let last = fairedSamples.last ?? committedSamples.last else { return nil }
         let dist = tip.sample.position.distance(to: last.position)
-        guard dist >= 0.20 else { return nil }
+        guard dist >= max(0.04, 0.20 / safeZoom) else { return nil }
         let lastW = committedWidths.last ?? baseWidth
         let delta = tip.sample.position - last.position
         return CubicInkSegment(
@@ -704,13 +880,14 @@ public final class LiveInkStrokeBuilder {
         let anchor: StrokeInputSample? = (pendingTail != nil ? pendingTip?.sample : nil) ?? fairedSamples.last ?? committedSamples.last
         guard !predictedSamples.isEmpty, let anchor else { return }
 
-        // Smooth predicted touches continuously from a copy of pointFilter so live pen-tip never kinks
+        // Smooth predicted touches continuously from a copy of pointFilter scaled by zoom
         var tempFilter = pointFilter
         var smoothedPred: [StrokeInputSample] = []
         smoothedPred.reserveCapacity(predictedSamples.count)
+        let predStepMin = max(0.20, 1.0 / safeZoom)
         for p in predictedSamples {
-            let f = tempFilter.filter(sample: p, stabilizationStrength: preset.stabilizationStrength)
-            if f.position.distance(to: smoothedPred.last?.position ?? anchor.position) >= 1.0 {
+            let f = tempFilter.filter(sample: p, stabilizationStrength: preset.stabilizationStrength, zoomScale: safeZoom)
+            if f.position.distance(to: smoothedPred.last?.position ?? anchor.position) >= predStepMin {
                 smoothedPred.append(f)
             }
         }
@@ -865,10 +1042,36 @@ public enum StrokeTessellator {
     ) -> [InkVertexData] {
         guard !segments.isEmpty else { return [] }
 
-        let targetStep = max(0.24, min(0.90, 0.85 / max(zoomScale, 0.25)))
+        let targetStep = max(0.08, min(0.90, 0.85 / max(zoomScale, 0.25)))
         let pxScale = max(zoomScale * max(screenScale, 1.0), 0.25)
         let feather = 1.0 / pxScale
-        let samples = flattenedSamples(from: segments, targetStep: targetStep)
+        if segments.count == 1,
+           let single = segments.first,
+           single.p0.distance(to: single.p1) <= max(0.35, 0.35 / max(zoomScale, 0.25)) {
+            let center = (single.p0 + single.p1) * 0.5
+            let radius = max((single.width0 + single.width1) * 0.25, 0.45)
+            let hw = Float(radius)
+            let outerRadius = radius + feather
+            let outerEdgeSign = Float(outerRadius / max(radius, 0.001))
+            let ringSteps = 32
+            var discVerts: [InkVertexData] = []
+            discVerts.reserveCapacity((ringSteps + 1) * 2)
+            for s in 0...ringSteps {
+                let th = (Double(s) / Double(ringSteps)) * (.pi * 2.0)
+                let edge = Vec2(center.x + cos(th) * outerRadius, center.y + sin(th) * outerRadius)
+                discVerts.append(InkVertexData(
+                    x: Float(center.x), y: Float(center.y), edgeSign: 0,
+                    arcLength: 0, halfWidth: hw, force: Float(single.force0), altitude: Float(single.altitude0), azimuth: Float(single.azimuth0)
+                ))
+                discVerts.append(InkVertexData(
+                    x: Float(edge.x), y: Float(edge.y), edgeSign: outerEdgeSign,
+                    arcLength: 0, halfWidth: hw, force: Float(single.force0), altitude: Float(single.altitude0), azimuth: Float(single.azimuth0)
+                ))
+            }
+            return discVerts
+        }
+
+        let samples = flattenedSamples(from: segments, targetStep: targetStep, zoomScale: zoomScale)
         let count = samples.count
         guard count >= 2 else { return [] }
 
@@ -1052,8 +1255,8 @@ public enum StrokeTessellator {
 
     /// Computes maximum start/end edge direction step in degrees between sample 0->1 and (N-2)->(N-1) for cap junction diagnostics.
     public static func capJunctionAngleDegrees(segments: [CubicInkSegment], zoomScale: Double = 1.0) -> (startDeg: Double, endDeg: Double) {
-        let targetStep = max(0.24, min(0.90, 0.85 / max(zoomScale, 0.25)))
-        let samples = flattenedSamples(from: segments, targetStep: targetStep)
+        let targetStep = max(0.08, min(0.90, 0.85 / max(zoomScale, 0.25)))
+        let samples = flattenedSamples(from: segments, targetStep: targetStep, zoomScale: zoomScale)
         guard samples.count >= 2 else { return (0, 0) }
         let tangents = continuousTangents(for: samples, segments: segments)
         let dStart = min(max(tangents[0].x * tangents[1].x + tangents[0].y * tangents[1].y, -1.0), 1.0)
@@ -1064,7 +1267,8 @@ public enum StrokeTessellator {
 
     private static func flattenedSamples(
         from segments: [CubicInkSegment],
-        targetStep: Double
+        targetStep: Double,
+        zoomScale: Double = 1.0
     ) -> [(pos: Vec2, width: Double, force: Double, alt: Double, az: Double, arc: Double)] {
         var rawSamples: [(pos: Vec2, width: Double, force: Double, alt: Double, az: Double)] = []
         for seg in segments {
@@ -1091,13 +1295,14 @@ public enum StrokeTessellator {
 
         var samples: [(pos: Vec2, width: Double, force: Double, alt: Double, az: Double, arc: Double)] = []
         samples.reserveCapacity(rawSamples.count)
+        let dedupMin = max(0.015, min(0.16, 0.08 / max(zoomScale, 0.25)))
         var totalArc: Double = 0
         for (idx, item) in rawSamples.enumerated() {
             if let prev = samples.last {
                 let d = prev.pos.distance(to: item.pos)
                 let isLast = (idx == rawSamples.count - 1)
-                if d < 0.08 && !isLast { continue }
-                if d < 0.08 && isLast && samples.count >= 2 {
+                if d < dedupMin && !isLast { continue }
+                if d < dedupMin && isLast && samples.count >= 2 {
                     samples[samples.count - 1].width = item.width
                     samples[samples.count - 1].force = item.force
                     samples[samples.count - 1].alt = item.alt
