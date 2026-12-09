@@ -54,6 +54,24 @@ final class InkPhysicsTests: XCTestCase {
         )
         XCTAssertGreaterThan(slowW, fastW)
         XCTAssertGreaterThan(fastW, 0.5)
+
+        // Size 12 (legacy 30pt -> 23.90625pt) must stay strictly within 0.60..1.00 and reach 0.60 by 700..900 pt/s
+        let size12 = InkCalibrationPreset.notabilityPenWidths[11]
+        let s12Slow = InkWidthPhysics.computeWidth(
+            tool: .fountain, baseWidth: size12, velocity: 0.0, force: 1.0,
+            altitude: .pi / 2, azimuth: 0, tangentAngle: 0, nibAngle: .pi / 4, preset: preset
+        )
+        let s12Fast = InkWidthPhysics.computeWidth(
+            tool: .fountain, baseWidth: size12, velocity: 780.0, force: 1.0,
+            altitude: .pi / 2, azimuth: 0, tangentAngle: 0, nibAngle: .pi / 4, preset: preset
+        )
+        let s12HardPress = InkWidthPhysics.computeWidth(
+            tool: .fountain, baseWidth: size12, velocity: 0.0, force: 2.2,
+            altitude: .pi / 2, azimuth: 0, tangentAngle: 0, nibAngle: .pi / 4, preset: preset
+        )
+        XCTAssertEqual(s12Slow / size12, 1.00, accuracy: 0.005)
+        XCTAssertEqual(s12Fast / size12, 0.60, accuracy: 0.005)
+        XCTAssertEqual(s12Slow, s12HardPress, accuracy: 0.001)
     }
 
     func testBallpointUniformAndLiftOffTaper() {

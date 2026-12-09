@@ -47,8 +47,11 @@ public struct InkCalibrationHUD: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
                     sliderRow("Pressure Exponent", value: $preset.pressureExponent, range: 0.4...3.0, format: "%.2f")
+                    sliderRow("Force Width Influence", value: $preset.forceWidthInfluence, range: 0.0...1.0, format: "%.2f")
                     sliderRow("Min Width Ratio", value: $preset.minWidthRatio, range: 0.15...0.95, format: "%.2f")
                     sliderRow("Max Width Ratio", value: $preset.maxWidthRatio, range: 1.00...2.00, format: "%.2f")
+                    sliderRow("Large-Nib Min Ratio", value: $preset.largeNibMinWidthRatio, range: 0.30...1.00, format: "%.2f")
+                    sliderRow("Large-Nib Max Ratio", value: $preset.largeNibMaxWidthRatio, range: 0.70...1.30, format: "%.2f")
                     sliderRow("Velocity Weight", value: $preset.velocityInfluenceWeight, range: 0.0...1.0, format: "%.2f")
                     sliderRow("Velocity Ceiling (pt/s)", value: $preset.velocityReferenceCeiling, range: 300...1200, format: "%.0f")
                     sliderRow("One-Euro minCutoff (Hz)", value: $preset.oneEuroMinCutoff, range: 0.5...10.0, format: "%.2f")

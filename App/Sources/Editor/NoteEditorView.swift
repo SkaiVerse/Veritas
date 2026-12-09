@@ -268,11 +268,15 @@ public struct NoteEditorView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             if let secondaryBinding = secondaryDocumentBinding {
                 Divider().overlay(palette.accentBlue)
+                let primaryPenTool: ActiveEditorTool = styleState.penStyle == .calligraphy ? .calligraphy : (styleState.penStyle == .pen ? .pen : .fountain)
                 SecondarySplitPaneView(
                     document: secondaryBinding,
                     palette: palette,
                     contentMatchesTheme: settings.contentMatchesTheme,
                     assetDirectory: store.assetDirectory(for: secondaryBinding.wrappedValue.id),
+                    primaryPenTool: primaryPenTool,
+                    primaryPenWidth: styleState.penWidth,
+                    calibrationPreset: calibrationPreset,
                     onSwapWithPrimary: {
                         guard let currentSec = secondaryDocument else { return }
                         let currentPri = document
@@ -6434,13 +6438,41 @@ private struct SecondarySplitPaneView: View {
     let palette: VeritasThemePalette
     let contentMatchesTheme: Bool
     let assetDirectory: URL
+    let primaryPenTool: ActiveEditorTool
+    let primaryPenWidth: Double
+    let calibrationPreset: InkCalibrationPreset
     let onSwapWithPrimary: () -> Void
     let onClose: () -> Void
     var onToast: (String) -> Void = { _ in }
 
     @State private var viewport = CanvasViewportTransform(offset: CGPoint(x: 40, y: 70), zoom: 0.72)
     @State private var spatialIndex = SpatialStrokeIndex()
-    @State private var splitTool: ActiveEditorTool = .pen
+    @State private var splitTool: ActiveEditorTool
+
+    init(
+        document: Binding<VeritasDocument>,
+        palette: VeritasThemePalette,
+        contentMatchesTheme: Bool,
+        assetDirectory: URL,
+        primaryPenTool: ActiveEditorTool = .fountain,
+        primaryPenWidth: Double = 3.1875,
+        calibrationPreset: InkCalibrationPreset = .notabilityDefault,
+        onSwapWithPrimary: @escaping () -> Void,
+        onClose: @escaping () -> Void,
+        onToast: @escaping (String) -> Void = { _ in }
+    ) {
+        self._document = document
+        self.palette = palette
+        self.contentMatchesTheme = contentMatchesTheme
+        self.assetDirectory = assetDirectory
+        self.primaryPenTool = primaryPenTool
+        self.primaryPenWidth = primaryPenWidth
+        self.calibrationPreset = calibrationPreset
+        self.onSwapWithPrimary = onSwapWithPrimary
+        self.onClose = onClose
+        self.onToast = onToast
+        self._splitTool = State(initialValue: primaryPenTool)
+    }
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
@@ -6470,7 +6502,7 @@ private struct SecondarySplitPaneView: View {
                 eraserMode: .partial,
                 eraserRadius: 14,
                 activeColor: splitTool == .highlighter ? ColorRGBA(hex: "#FFD60A").withAlpha(0.42) : palette.defaultInkColor,
-                activeBaseWidth: splitTool == .highlighter ? 18.0 : 3.1875,
+                activeBaseWidth: splitTool == .highlighter ? 18.0 : primaryPenWidth,
                 activeDashPattern: .solid,
                 activeNibAngle: .pi / 4.0,
                 activeShapeKind: .rectangle,
@@ -6490,7 +6522,7 @@ private struct SecondarySplitPaneView: View {
                 layoutMode: document.layoutMode,
                 basePageWidth: document.pages.first?.width ?? document.paperSize.pointSize.width,
                 activeRulerGeometry: nil,
-                calibrationPreset: .notabilityDefault,
+                calibrationPreset: calibrationPreset,
                 settings: VeritasSettings(),
                 palette: palette,
                 audioPlaybackHighlightTime: nil,
@@ -6585,10 +6617,11 @@ private struct SecondarySplitPaneView: View {
             )
 
             HStack(spacing: 8) {
-                Button { splitTool = .pen } label: {
+                let isSplitPen = splitTool == primaryPenTool || splitTool == .pen || splitTool == .fountain || splitTool == .calligraphy
+                Button { splitTool = primaryPenTool } label: {
                     Image(systemName: "pencil.tip")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(splitTool == .pen ? palette.accentBlue : palette.secondaryText)
+                        .foregroundStyle(isSplitPen ? palette.accentBlue : palette.secondaryText)
                 }
                 Button { splitTool = .highlighter } label: {
                     Image(systemName: "highlighter")

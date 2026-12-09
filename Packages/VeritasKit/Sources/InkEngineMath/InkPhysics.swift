@@ -26,32 +26,27 @@ public enum InkWidthPhysics {
             return baseWidth
 
         case .fountain:
-            // Matches Notability InkCurveBuilderClassic (sub_0x101041088) + optional force curve:
-            // t = clamp((baseWidth - 1) / 29, 0, 1)
+            // Interpolated velocity-driven Notability curve (at size 12 / legacy 30pt, range spans largeNibMin..Max = 0.60..1.00)
             let legacyWidth = baseWidth / max(preset.pageWidthScaleFactor, 0.2)
             let t = min(max((legacyWidth - 1.0) / 29.0, 0.0), 1.0)
 
-            // Default Notability bounds blend across preset overrides
-            let classicMinRatio = 0.27 + 0.33 * t
-            let classicMaxScale = 1.30 - 0.30 * t
-            let minR = classicMinRatio * (preset.minWidthRatio / 0.27)
-            let maxS = classicMaxScale * (preset.maxWidthRatio / 1.30)
+            let minR = preset.minWidthRatio + (preset.largeNibMinWidthRatio - preset.minWidthRatio) * t
+            let maxS = preset.maxWidthRatio + (preset.largeNibMaxWidthRatio - preset.maxWidthRatio) * t
 
-            let sens = preset.velocityInfluenceWeight
-            let denomFactor = legacyWidth <= 20.0 ? (sens * 0.5 + 0.5) : ((sens + 2.5) / 5.0)
-            let vNorm = min(max((velocity * denomFactor) / max(preset.velocityReferenceCeiling, 50.0), 0.0), 1.0)
-            let velocityMultiplier = maxS * ((1.0 - vNorm) + vNorm * minR)
+            // Normalize velocity directly so normal fast writing (700..900 pt/s) reaches the full [minR, maxS] range
+            let sens = min(max(preset.velocityInfluenceWeight, 0.0), 1.0)
+            let speedGain = sens <= 0.01 ? 0.0 : (0.55 + 0.45 * min(sens / 0.62, 1.0))
+            let vNorm = min(max((velocity * speedGain) / max(preset.velocityReferenceCeiling, 50.0), 0.0), 1.0)
+            let velocityMultiplier = maxS + (minR - maxS) * vNorm
 
-            // Non-linear Bezier/exponential force contribution from Apple Pencil
+            // Neutral pressure (force = 1.0) maps to 1.0x; optional pressure contribution scales smoothly via forceWidthInfluence
             let clampedForce = min(max(force, 0.05), 3.0)
-            let normalizedForce = min(max(clampedForce / 1.5, 0.05), 1.5)
-            let forceCurve = pow(normalizedForce, preset.pressureExponent)
-            let forceBlend = 0.72 + 0.38 * forceCurve
+            let normalizedForce = min(max(clampedForce, 0.45), 1.65)
+            let forceBlend = pow(normalizedForce, preset.pressureExponent)
+            let forceInfluence = min(max(preset.forceWidthInfluence, 0.0), 1.0)
+            let pressureMultiplier = 1.0 + (forceBlend - 1.0) * forceInfluence
 
-            // Combine velocity and force cleanly using calibration weight (keep minimum >= 0.40x so fast fountain strokes stay bold & solid)
-            let velWeight = min(max(sens, 0.0), 1.0)
-            let combined = velocityMultiplier * velWeight + (velocityMultiplier * forceBlend) * (1.0 - velWeight * 0.35)
-            return max(0.75, baseWidth * min(max(combined, 0.40), 1.70))
+            return max(0.55, baseWidth * velocityMultiplier * pressureMultiplier)
 
         case .pencil:
             // Sharp fine tip upright (53-90 deg) -> immediate dramatic jump to wide soft graphite shading when tilted (< 53 deg)
@@ -127,6 +122,27 @@ public enum InkWidthPhysics {
             segments[i].width0 *= min(sFactor0, eFactor0)
             segments[i].width1 *= min(sFactor1, eFactor1)
         }
+    }
+
+    /// Computes width multiplier statistics (min, mean, max relative to baseWidth) across a stroke for telemetry.
+    public static func widthMultiplierStats(for stroke: InkStroke) -> (min: Double, mean: Double, max: Double) {
+        let denom = max(stroke.baseWidth, 0.1)
+        guard !stroke.segments.isEmpty else { return (1.0, 1.0, 1.0) }
+        var minW = Double.infinity
+        var maxW = 0.0
+        var sumW = 0.0
+        var count = 0
+        for seg in stroke.segments {
+            for w in [seg.width0, seg.width1] {
+                let m = w / denom
+                if m < minW { minW = m }
+                if m > maxW { maxW = m }
+                sumW += m
+                count += 1
+            }
+        }
+        let meanW = count > 0 ? (sumW / Double(count)) : 1.0
+        return (minW.isFinite ? minW : 1.0, meanW, maxW > 0 ? maxW : 1.0)
     }
 }
 
@@ -225,7 +241,7 @@ public final class LiveInkStrokeBuilder {
                 continue
             }
 
-            let speed = min(stepDist / dt, 900.0)
+            let speed = min(stepDist / dt, 1200.0)
             let delta = filtered.position - tipRef.position
             let angle = delta.lengthSquared > 1e-8 ? atan2(delta.y, delta.x) : nibAngle
             let rawWidth = InkWidthPhysics.computeWidth(
