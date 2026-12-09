@@ -275,6 +275,10 @@ public final class LiveInkStrokeBuilder {
     private var velocitySmoother = VelocitySmoother()
     private var committedSamples: [StrokeInputSample] = []   // Unsmoothed fixed-step (~1.25pt) resampled knots
     private var committedWidths: [Double] = []
+    private var committedRawSpeeds: [Double] = []
+    private var earlyRawSamples: [StrokeInputSample] = []
+    private var recentRawSamples: [StrokeInputSample] = []
+    private var lastRawSample: StrokeInputSample?
     private var latchedAnchors: Set<Int> = [0]
     private var predictedSamples: [StrokeInputSample] = []
     private var lastFilteredSample: (sample: StrokeInputSample, width: Double)?
@@ -299,7 +303,7 @@ public final class LiveInkStrokeBuilder {
     private var finalizedSegments: [CubicInkSegment] = []
     private var speculativeSegments: [CubicInkSegment] = []
     private var predictedSegments: [CubicInkSegment] = []
-    private var pendingTip: (sample: StrokeInputSample, width: Double)?
+    private var pendingTip: (sample: StrokeInputSample, width: Double, rawSpeed: Double)?
     private var startSpeedResolved: Bool = false
 
     public init(
@@ -329,10 +333,13 @@ public final class LiveInkStrokeBuilder {
         )
     }
 
-    private func appendResampledKnot(sample: StrokeInputSample, width: Double, forceAnchor: Bool) {
-        guard let prev = committedSamples.last, let prevW = committedWidths.last else {
+    private func appendResampledKnot(sample: StrokeInputSample, width: Double, rawSpeed: Double, forceAnchor: Bool) {
+        guard let prev = committedSamples.last,
+              let prevW = committedWidths.last,
+              let prevRaw = committedRawSpeeds.last else {
             committedSamples.append(sample)
             committedWidths.append(width)
+            committedRawSpeeds.append(rawSpeed)
             latchedAnchors.insert(0)
             return
         }
@@ -360,12 +367,15 @@ public final class LiveInkStrokeBuilder {
                     estimationIndex: sample.estimationIndex
                 )
                 let iw = prevW + (width - prevW) * u
+                let ir = prevRaw + (rawSpeed - prevRaw) * u
                 committedSamples.append(interp)
                 committedWidths.append(iw)
+                committedRawSpeeds.append(ir)
             }
         }
         committedSamples.append(sample)
         committedWidths.append(width)
+        committedRawSpeeds.append(rawSpeed)
         if forceAnchor {
             latchedAnchors.insert(committedSamples.count - 1)
         }
@@ -375,16 +385,27 @@ public final class LiveInkStrokeBuilder {
         let count = committedSamples.count
         guard count >= 2 || (count == 1 && pendingTip != nil) else { return }
 
-        var totalDist = 0.0
-        for i in 1..<count {
-            totalDist += committedSamples[i - 1].position.distance(to: committedSamples[i].position)
+        // Estimate early stroke speed from raw touch positions so One-Euro startup damping never inflates start width
+        let earlySpeed: Double
+        if earlyRawSamples.count >= 2 {
+            var totalDist = 0.0
+            for i in 1..<earlyRawSamples.count {
+                totalDist += earlyRawSamples[i - 1].position.distance(to: earlyRawSamples[i].position)
+            }
+            let elapsed = max(earlyRawSamples.last!.timestamp - earlyRawSamples[0].timestamp, 0.004)
+            earlySpeed = min(totalDist / elapsed, 1200.0)
+        } else {
+            var totalDist = 0.0
+            for i in 1..<count {
+                totalDist += committedSamples[i - 1].position.distance(to: committedSamples[i].position)
+            }
+            if let tip = pendingTip, let last = committedSamples.last {
+                totalDist += last.position.distance(to: tip.sample.position)
+            }
+            let endTime = pendingTip?.sample.timestamp ?? committedSamples.last!.timestamp
+            let elapsed = max(endTime - committedSamples[0].timestamp, 0.004)
+            earlySpeed = min(totalDist / elapsed, 1200.0)
         }
-        if let tip = pendingTip, let last = committedSamples.last {
-            totalDist += last.position.distance(to: tip.sample.position)
-        }
-        let endTime = pendingTip?.sample.timestamp ?? committedSamples.last!.timestamp
-        let elapsed = max(endTime - committedSamples[0].timestamp, 0.004)
-        let earlySpeed = min(totalDist / elapsed, 1200.0)
 
         velocitySmoother.reset()
         for i in 0..<count {
@@ -403,15 +424,9 @@ public final class LiveInkStrokeBuilder {
                 angle = nibAngle
             }
 
-            let speed: Double
-            if i == 0 {
-                speed = earlySpeed
-            } else {
-                let segDist = committedSamples[i].position.distance(to: committedSamples[i - 1].position)
-                let segDt = max(committedSamples[i].timestamp - committedSamples[i - 1].timestamp, 1.0 / 240.0)
-                let vLocal = min(segDist / segDt, 1200.0)
-                speed = 0.45 * earlySpeed + 0.55 * vLocal
-            }
+            let speed = (i == 0 || i >= committedRawSpeeds.count)
+                ? earlySpeed
+                : (0.45 * earlySpeed + 0.55 * committedRawSpeeds[i])
 
             let rawW = InkWidthPhysics.computeWidth(
                 tool: tool,
@@ -428,15 +443,12 @@ public final class LiveInkStrokeBuilder {
         }
 
         if let tip = pendingTip, let lastSample = committedSamples.last {
-            let tipDist = tip.sample.position.distance(to: lastSample.position)
-            let tipDt = max(tip.sample.timestamp - lastSample.timestamp, 1.0 / 240.0)
-            let tipSpeed = min(tipDist / tipDt, 1200.0)
             let d = tip.sample.position - lastSample.position
             let angle = d.lengthSquared > 1e-8 ? atan2(d.y, d.x) : nibAngle
             let rawTipW = InkWidthPhysics.computeWidth(
                 tool: tool,
                 baseWidth: baseWidth,
-                velocity: 0.45 * earlySpeed + 0.55 * tipSpeed,
+                velocity: 0.45 * earlySpeed + 0.55 * tip.rawSpeed,
                 force: tip.sample.force,
                 altitude: tip.sample.altitude,
                 azimuth: tip.sample.azimuth,
@@ -445,7 +457,7 @@ public final class LiveInkStrokeBuilder {
                 preset: preset
             )
             let smoothedTipW = tool == .fountain ? velocitySmoother.smooth(multiplier: rawTipW) : rawTipW
-            pendingTip = (tip.sample, smoothedTipW)
+            pendingTip = (tip.sample, smoothedTipW, tip.rawSpeed)
             lastFilteredSample = (tip.sample, smoothedTipW)
         } else if let lastSample = committedSamples.last, let lastW = committedWidths.last {
             lastFilteredSample = (lastSample, lastW)
@@ -476,20 +488,36 @@ public final class LiveInkStrokeBuilder {
                     preset: preset
                 )
                 lastFilteredSample = (filtered, provisionalW)
-                appendResampledKnot(sample: filtered, width: provisionalW, forceAnchor: true)
+                lastRawSample = raw
+                earlyRawSamples = [raw]
+                recentRawSamples = [raw]
+                appendResampledKnot(sample: filtered, width: provisionalW, rawSpeed: 0.0, forceAnchor: true)
                 pendingTip = nil
                 startSpeedResolved = false
                 continue
             }
 
+            let rawPrev = lastRawSample ?? prevFiltered.sample
+            let rawDist = raw.position.distance(to: rawPrev.position)
+            let rawDt = max(raw.timestamp - rawPrev.timestamp, 0.002)
             let tipRef = pendingTip?.sample ?? prevFiltered.sample
             let stepDist = filtered.position.distance(to: tipRef.position)
             let dt = max(filtered.timestamp - tipRef.timestamp, 0.002)
-            if stepDist < 0.15 && dt < 0.012 {
+            if max(stepDist, rawDist) < 0.15 && max(dt, rawDt) < 0.012 {
                 continue
             }
 
-            let speed = min(stepDist / dt, 1200.0)
+            lastRawSample = raw
+            if !startSpeedResolved {
+                earlyRawSamples.append(raw)
+            }
+            recentRawSamples.append(raw)
+            if recentRawSamples.count > 40 {
+                recentRawSamples.removeFirst(recentRawSamples.count - 40)
+            }
+
+            // Compute stylus speed from raw touch coordinates so One-Euro startup filtering does not create slow-start/flick width inflation
+            let speed = min(rawDist / rawDt, 1200.0)
             let delta = filtered.position - tipRef.position
             let angle = delta.lengthSquared > 1e-8 ? atan2(delta.y, delta.x) : nibAngle
             let rawWidth = InkWidthPhysics.computeWidth(
@@ -523,22 +551,22 @@ public final class LiveInkStrokeBuilder {
             if isSharpCorner, let staged = pendingTip,
                let anchorPos = committedSamples.last?.position,
                staged.sample.position.distance(to: anchorPos) >= 0.45 {
-                appendResampledKnot(sample: staged.sample, width: staged.width, forceAnchor: true)
+                appendResampledKnot(sample: staged.sample, width: staged.width, rawSpeed: staged.rawSpeed, forceAnchor: true)
                 lastFilteredSample = (staged.sample, staged.width)
-                pendingTip = (filtered, w)
+                pendingTip = (filtered, w, speed)
             } else if anchorDist >= resampleStep {
-                appendResampledKnot(sample: filtered, width: w, forceAnchor: false)
+                appendResampledKnot(sample: filtered, width: w, rawSpeed: speed, forceAnchor: false)
                 lastFilteredSample = (filtered, w)
                 pendingTip = nil
             } else {
-                pendingTip = (filtered, w)
+                pendingTip = (filtered, w, speed)
             }
 
             if !startSpeedResolved {
                 backfillEarlyWidths()
-                let endT = pendingTip?.sample.timestamp ?? committedSamples.last?.timestamp ?? filtered.timestamp
-                let elapsed = endT - committedSamples[0].timestamp
-                if (committedSamples.count >= 4 && elapsed >= 0.012) || (committedSamples.count >= 2 && elapsed >= 0.025) {
+                let endT = earlyRawSamples.last?.timestamp ?? filtered.timestamp
+                let elapsed = endT - (earlyRawSamples.first?.timestamp ?? committedSamples[0].timestamp)
+                if (committedSamples.count >= 3 && elapsed >= 0.020) || (committedSamples.count >= 2 && elapsed >= 0.025) {
                     startSpeedResolved = true
                 }
             }
@@ -582,19 +610,20 @@ public final class LiveInkStrokeBuilder {
     }
 
     private func measureEndWindow(seconds: Double) -> (arc: Double, speed: Double) {
-        let count = committedSamples.count
+        let source = recentRawSamples.count >= 2 ? recentRawSamples : committedSamples
+        let count = source.count
         guard count >= 2 else { return (0.0, 0.0) }
-        let endTime = committedSamples[count - 1].timestamp
+        let endTime = source[count - 1].timestamp
         var dist = 0.0
         var startIdx = count - 1
         for i in stride(from: count - 1, through: 1, by: -1) {
-            dist += committedSamples[i - 1].position.distance(to: committedSamples[i].position)
+            dist += source[i - 1].position.distance(to: source[i].position)
             startIdx = i - 1
-            if (endTime - committedSamples[startIdx].timestamp) >= seconds {
+            if (endTime - source[startIdx].timestamp) >= seconds {
                 break
             }
         }
-        let dt = max(endTime - committedSamples[startIdx].timestamp, 1.0 / 240.0)
+        let dt = max(endTime - source[startIdx].timestamp, 1.0 / 240.0)
         return (dist, min(dist / dt, 1200.0))
     }
 
@@ -604,7 +633,7 @@ public final class LiveInkStrokeBuilder {
 
         if let staged = pendingTip, let prev = committedSamples.last {
             if staged.sample.position.distance(to: prev.position) >= 0.35 {
-                appendResampledKnot(sample: staged.sample, width: staged.width, forceAnchor: false)
+                appendResampledKnot(sample: staged.sample, width: staged.width, rawSpeed: staged.rawSpeed, forceAnchor: false)
             }
             pendingTip = nil
         }

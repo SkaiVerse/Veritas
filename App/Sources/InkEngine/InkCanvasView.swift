@@ -707,6 +707,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
             if activeAudioOffsetProvider?() == nil,
                finished.bounds.width < 12 && finished.bounds.height < 12,
                let audioTime = findTappedAudioOffset(near: samples.last?.position ?? finished.segments.first?.p0, radius: 16.0) {
+                mtkView.setNeedsDisplay()
                 interactionDelegate?.canvasDidTapStrokeWithAudio(offsetSeconds: audioTime)
                 return
             }
@@ -723,6 +724,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
                        capDeg.startDeg, capDeg.endDeg, finished.segments.count)
             )
             interactionDelegate?.canvasDidCommitStroke(finished)
+            mtkView.setNeedsDisplay()
 
         case .shapes:
             shapePreviewLayer.path = nil
