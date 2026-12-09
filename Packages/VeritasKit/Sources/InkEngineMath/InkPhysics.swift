@@ -215,6 +215,9 @@ public final class LiveInkStrokeBuilder {
     private var latchedAnchors: Set<Int> = [0]
     private var predictedSamples: [StrokeInputSample] = []
     private var lastFilteredSample: (sample: StrokeInputSample, width: Double)?
+    private var lastRawSampleForSpeed: StrokeInputSample?
+    private var rawStartTimestamp: TimeInterval?
+    private var rawEntryArc: Double = 0.0
     private var earlyBackfilled = false
 
     private var safeZoom: Double { max(zoomScale, 0.25) }
@@ -317,20 +320,14 @@ public final class LiveInkStrokeBuilder {
         }
     }
 
-    private func backfillInitialVelocityIfReady(currentPos: Vec2, currentTime: TimeInterval) {
+    private func backfillInitialVelocityIfReady(currentTime: TimeInterval) {
         guard !earlyBackfilled, !committedSamples.isEmpty else { return }
         let z = safeZoom
-        let start = committedSamples[0]
-        var arc = 0.0
-        for i in 1..<committedSamples.count {
-            arc += committedSamples[i - 1].position.distance(to: committedSamples[i].position)
-        }
-        arc += (committedSamples.last?.position.distance(to: currentPos) ?? 0.0)
-        guard arc >= max(1.8 / z, 1.5 * resampleStep) else { return }
+        guard rawEntryArc >= max(2.2 / z, 1.8 * resampleStep) else { return }
 
         earlyBackfilled = true
-        let elapsed = max(currentTime - start.timestamp, 0.004)
-        let entryScreenSpeed = min((arc / elapsed) * z, 1500.0)
+        let elapsed = max(currentTime - (rawStartTimestamp ?? committedSamples[0].timestamp), 0.004)
+        let entryScreenSpeed = min((rawEntryArc / elapsed) * z, 1500.0)
         guard tool == .fountain || tool == .calligraphy else { return }
 
         velocitySmoother.reset()
@@ -340,9 +337,11 @@ public final class LiveInkStrokeBuilder {
             if i + 1 < committedSamples.count {
                 let d = committedSamples[i + 1].position - s.position
                 segAngle = d.lengthSquared > 1e-8 ? atan2(d.y, d.x) : nibAngle
-            } else {
-                let d = currentPos - s.position
+            } else if let tipRaw = lastRawSampleForSpeed {
+                let d = tipRaw.position - s.position
                 segAngle = d.lengthSquared > 1e-8 ? atan2(d.y, d.x) : nibAngle
+            } else {
+                segAngle = nibAngle
             }
             let rw = InkWidthPhysics.computeWidth(
                 tool: tool,
@@ -405,6 +404,9 @@ public final class LiveInkStrokeBuilder {
                     ? velocitySmoother.smooth(multiplier: initialW, screenSpeed: seedSpeed, allowFreeze: false)
                     : initialW
                 lastFilteredSample = (filtered, w)
+                lastRawSampleForSpeed = raw
+                rawStartTimestamp = raw.timestamp
+                rawEntryArc = 0.0
                 appendResampledKnot(sample: filtered, width: w, forceAnchor: true)
                 pendingTip = nil
                 continue
@@ -417,10 +419,19 @@ public final class LiveInkStrokeBuilder {
                 continue
             }
 
-            backfillInitialVelocityIfReady(currentPos: filtered.position, currentTime: filtered.timestamp)
+            let prevRaw = lastRawSampleForSpeed ?? raw
+            let rawStepDist = raw.position.distance(to: prevRaw.position)
+            let rawDt = max(raw.timestamp - prevRaw.timestamp, 0.002)
+            if rawEntryArc < (0.05 / z) && rawStepDist < (0.02 / z) {
+                rawStartTimestamp = raw.timestamp
+            }
+            rawEntryArc += rawStepDist
+            lastRawSampleForSpeed = raw
 
-            // Always evaluate width thinning in screen/view space (canvas speed * zoomScale)
-            let screenSpeed = min((stepDist / dt) * z, 1500.0)
+            backfillInitialVelocityIfReady(currentTime: raw.timestamp)
+
+            // Evaluate velocity thinning in screen/view space from raw touch speed (avoids One-Euro startup lag bubble)
+            let screenSpeed = min((rawStepDist / rawDt) * z, 1500.0)
             let delta = filtered.position - tipRef.position
             let angle = delta.lengthSquared > 1e-8 ? atan2(delta.y, delta.x) : nibAngle
             let rawWidth = InkWidthPhysics.computeWidth(
