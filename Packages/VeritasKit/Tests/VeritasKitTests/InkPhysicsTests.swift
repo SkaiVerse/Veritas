@@ -483,6 +483,43 @@ final class InkPhysicsTests: XCTestCase {
         XCTAssertGreaterThan(withCaps.count, withoutStartCap.count + 30)
         let expectedEdgeScale = Float(((w * 0.5) + 0.5) / (w * 0.5))
         XCTAssertEqual(abs(withoutStartCap[0].edgeSign), expectedEdgeScale, accuracy: 0.001)
+
+        // Verify R = 45pt curved start edge direction (< 3 deg) and tapered cap radius for BOTH Ballpoint (.pen) and Fountain (.fountain)
+        for tool in [InkToolKind.pen, InkToolKind.fountain] {
+            var preset = InkCalibrationPreset.notabilityDefault
+            preset.stabilizationStrength = 1.0
+            let builder = LiveInkStrokeBuilder(tool: tool, color: .black, baseWidth: w, preset: preset)
+            var samples: [StrokeInputSample] = []
+            for k in 0..<60 {
+                let a = Double(k) * 0.035 // ~1.575pt step along R=45pt circle
+                samples.append(StrokeInputSample(
+                    position: Vec2(100.0 + R * cos(a), 100.0 + R * sin(a)),
+                    timestamp: Double(k) * (1.0 / 240.0),
+                    force: 1.0
+                ))
+            }
+            // Add tiny 0.45pt off-axis lift tremor to confirm end cap tangent resists sub-millimeter lift jitter
+            let lastPos = samples.last!.position
+            let lastAngle = 59.0 * 0.035
+            let radial = Vec2(cos(lastAngle), sin(lastAngle))
+            let fwd = Vec2(-sin(lastAngle), cos(lastAngle))
+            samples.append(StrokeInputSample(
+                position: lastPos + fwd * 0.35 + radial * 0.28,
+                timestamp: 60.0 * (1.0 / 240.0),
+                force: 0.8
+            ))
+            builder.appendCoalesced(samples)
+            let builtStroke = builder.finalizeStroke()
+
+            let builderAngles = StrokeTessellator.capJunctionAngleDegrees(segments: builtStroke.segments, zoomScale: 1.0)
+            XCTAssertLessThan(builderAngles.startDeg, 3.0)
+            XCTAssertLessThan(builderAngles.endDeg, 10.0)
+
+            let builtVerts = StrokeTessellator.tessellateRibbon(segments: builtStroke.segments, zoomScale: 1.0, screenScale: 2.0)
+            let expectedTipHalfW = Float(builtStroke.segments.last!.width1 * 0.5)
+            XCTAssertLessThan(Double(expectedTipHalfW), w * 0.5 * 0.90)
+            XCTAssertEqual(builtVerts.last!.halfWidth, expectedTipHalfW, accuracy: 0.01)
+        }
     }
 
     func testFinalizeStrokeReusesFrozenSegmentsWithinTolerance() {

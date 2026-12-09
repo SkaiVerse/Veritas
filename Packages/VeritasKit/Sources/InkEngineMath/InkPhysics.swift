@@ -1344,40 +1344,38 @@ public enum StrokeTessellator {
             tangents[i] = avg.lengthSquared > 1e-10 ? avg.normalized() : dNext
         }
 
-        // Endpoint tangents use the exact spline derivative (falling back to Lagrange quadratic derivative / short 3pt chord)
-        // so cap orientation matches the neighboring spine tangent cleanly (< 3 deg step) on curves.
-        if let sFirst = segments.first, (sFirst.cp1 - sFirst.p0).lengthSquared > 1e-6 {
+        // Endpoint tangents use the exact spline derivative when segments >= 2.0pt, or a short ~2.8pt one-sided chord
+        // so sub-millimeter lift/start tremors never tilt end caps while curves stay tangent-continuous (< 3 deg step).
+        let shortChordSpan = 2.8
+        let totalArc = samples[count - 1].arc
+
+        if let sFirst = segments.first,
+           sFirst.p0.distance(to: sFirst.p1) >= 2.0,
+           (sFirst.cp1 - sFirst.p0).lengthSquared > 1e-6 {
             tangents[0] = (sFirst.cp1 - sFirst.p0).normalized()
-        } else if count >= 3, samples[1].arc > 1e-4, (samples[2].arc - samples[1].arc) > 1e-4 {
-            let s1 = samples[1].arc
-            let s2 = samples[2].arc
-            let d1 = samples[1].pos - samples[0].pos
-            let d2 = samples[2].pos - samples[0].pos
-            let deriv = (d1 * (s2 * s2) - d2 * (s1 * s1)) * (1.0 / max(s1 * s2 * (s2 - s1), 1e-6))
-            tangents[0] = deriv.lengthSquared > 1e-10 ? deriv.normalized() : (samples[1].pos - samples[0].pos).normalized()
         } else {
-            let d = samples[1].pos - samples[0].pos
-            tangents[0] = d.lengthSquared > 1e-10 ? d.normalized() : Vec2(1, 0)
+            var targetIdx = count - 1
+            for k in 1..<count where samples[k].arc >= shortChordSpan {
+                targetIdx = k
+                break
+            }
+            let d = samples[targetIdx].pos - samples[0].pos
+            tangents[0] = d.lengthSquared > 1e-10 ? d.normalized() : (samples[1].pos - samples[0].pos).normalized()
         }
 
         let lastIdx = count - 1
-        if let sLast = segments.last, (sLast.p1 - sLast.cp2).lengthSquared > 1e-6 {
+        if let sLast = segments.last,
+           sLast.p0.distance(to: sLast.p1) >= 2.0,
+           (sLast.p1 - sLast.cp2).lengthSquared > 1e-6 {
             tangents[lastIdx] = (sLast.p1 - sLast.cp2).normalized()
-        } else if count >= 3 {
-            let e0 = samples[lastIdx].arc - samples[lastIdx - 1].arc
-            let e1 = samples[lastIdx].arc - samples[lastIdx - 2].arc
-            if e0 > 1e-4 && (e1 - e0) > 1e-4 {
-                let d0 = samples[lastIdx].pos - samples[lastIdx - 1].pos
-                let d1 = samples[lastIdx].pos - samples[lastIdx - 2].pos
-                let deriv = (d0 * (e1 * e1) - d1 * (e0 * e0)) * (1.0 / max(e0 * e1 * (e1 - e0), 1e-6))
-                tangents[lastIdx] = deriv.lengthSquared > 1e-10 ? deriv.normalized() : (samples[lastIdx].pos - samples[lastIdx - 1].pos).normalized()
-            } else {
-                let d = samples[lastIdx].pos - samples[lastIdx - 1].pos
-                tangents[lastIdx] = d.lengthSquared > 1e-10 ? d.normalized() : tangents[lastIdx - 1]
-            }
         } else {
-            let d = samples[lastIdx].pos - samples[lastIdx - 1].pos
-            tangents[lastIdx] = d.lengthSquared > 1e-10 ? d.normalized() : tangents[0]
+            var baseIdx = 0
+            for k in stride(from: lastIdx - 1, through: 0, by: -1) where (totalArc - samples[k].arc) >= shortChordSpan {
+                baseIdx = k
+                break
+            }
+            let d = samples[lastIdx].pos - samples[baseIdx].pos
+            tangents[lastIdx] = d.lengthSquared > 1e-10 ? d.normalized() : tangents[max(0, lastIdx - 1)]
         }
 
         return tangents
