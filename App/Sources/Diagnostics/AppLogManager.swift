@@ -68,7 +68,6 @@ public final class AppLogManager: @unchecked Sendable {
     private var handlersInstalled = false
     public private(set) var hasPreviousCrashReport = false
     public private(set) var previousCrashSummary: String?
-    private var cachedPresetSummary: String?
 
     private let maxLogBytes = 1_500_000
 
@@ -166,12 +165,6 @@ public final class AppLogManager: @unchecked Sendable {
         }
     }
 
-    public func updateCalibrationPresetSummary(_ summary: String) {
-        queue.async { [weak self] in
-            self?.cachedPresetSummary = summary
-        }
-    }
-
     public func exportCombinedReportFile() -> URL? {
         queue.sync {
             let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
@@ -185,11 +178,6 @@ public final class AppLogManager: @unchecked Sendable {
             parts.append("App Version: \(version) (\(buildNum))")
             parts.append("Device Model: \(machine)")
             parts.append("OS Version: \(osVersion)")
-            if let presetSummary = cachedPresetSummary, !presetSummary.isEmpty {
-                parts.append("")
-                parts.append("=== ACTIVE INK CALIBRATION PRESET ===")
-                parts.append(presetSummary)
-            }
             parts.append("")
 
             if let crash = previousCrashSummary, !crash.isEmpty {

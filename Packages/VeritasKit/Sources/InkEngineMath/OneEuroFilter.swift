@@ -84,7 +84,6 @@ public struct StrokePointFilter2D: Sendable {
     private var dxFilter = LowPassFilter()
     private var dyFilter = LowPassFilter()
     private var lastPosTime: TimeInterval?
-    private var hasVelocitySample = false
     private var fFilter: OneEuroScalarFilter
     private var aFilter: OneEuroScalarFilter
     private var recentPositions: [(pos: Vec2, timestamp: TimeInterval)] = []
@@ -92,7 +91,7 @@ public struct StrokePointFilter2D: Sendable {
     /// Notability DataProviderSmooth 8ms rolling average window.
     private let smoothWindowSeconds: TimeInterval = 0.008
 
-    public init(minCutoff: Double = 5.5, beta: Double = 0.006, dCutoff: Double = 1.6) {
+    public init(minCutoff: Double = 3.2, beta: Double = 0.025, dCutoff: Double = 1.0) {
         self.minCutoff = minCutoff
         self.beta = beta
         self.dCutoff = dCutoff
@@ -112,26 +111,16 @@ public struct StrokePointFilter2D: Sendable {
     }
 
     public mutating func filter(sample: StrokeInputSample, stabilizationStrength: Double) -> StrokeInputSample {
-        // 1. Isotropic 2D One-Euro cutoff strongly scaled by stabilization: ~5.5 Hz at 0% -> ~2.75 Hz at 100%.
+        // 1. Isotropic 2D One-Euro cutoff (single scalar 2D speed avoids axis-dependent squaring on circles/loops)
         let s = min(max(stabilizationStrength, 0.0), 1.0)
-        let adaptiveCutoff = max(1.5, minCutoff * (1.0 - s * 0.50))
+        let adaptiveCutoff = max(4.5, minCutoff * (1.68 - s * 0.06))
         let euroPoint: Vec2
         if let prevTime = lastPosTime {
             let dt = max(sample.timestamp - prevTime, 1.0 / 240.0)
             lastPosTime = sample.timestamp
-            let vx = (sample.position.x - xRawFilter.rawValue) / dt
-            let vy = (sample.position.y - yRawFilter.rawValue) / dt
-            let edx: Double
-            let edy: Double
-            if !hasVelocitySample {
-                hasVelocitySample = true
-                edx = dxFilter.filter(vx, alpha: 1.0)
-                edy = dyFilter.filter(vy, alpha: 1.0)
-            } else {
-                let dAlpha = Self.smoothingAlpha(cutoff: dCutoff, dt: dt)
-                edx = dxFilter.filter(vx, alpha: dAlpha)
-                edy = dyFilter.filter(vy, alpha: dAlpha)
-            }
+            let dAlpha = Self.smoothingAlpha(cutoff: dCutoff, dt: dt)
+            let edx = dxFilter.filter((sample.position.x - xRawFilter.rawValue) / dt, alpha: dAlpha)
+            let edy = dyFilter.filter((sample.position.y - yRawFilter.rawValue) / dt, alpha: dAlpha)
             let speed2D = hypot(edx, edy)
             let cutoff = adaptiveCutoff + beta * speed2D
             let alpha = Self.smoothingAlpha(cutoff: cutoff, dt: dt)
@@ -140,7 +129,6 @@ public struct StrokePointFilter2D: Sendable {
             euroPoint = Vec2(fx, fy)
         } else {
             lastPosTime = sample.timestamp
-            hasVelocitySample = false
             let fx = xRawFilter.filter(sample.position.x, alpha: 1.0)
             let fy = yRawFilter.filter(sample.position.y, alpha: 1.0)
             _ = dxFilter.filter(0.0, alpha: 1.0)
@@ -205,7 +193,6 @@ public struct StrokePointFilter2D: Sendable {
 
     public mutating func reset() {
         lastPosTime = nil
-        hasVelocitySample = false
         xRawFilter.reset()
         yRawFilter.reset()
         dxFilter.reset()

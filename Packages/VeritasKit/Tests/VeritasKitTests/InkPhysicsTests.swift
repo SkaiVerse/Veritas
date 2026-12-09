@@ -88,37 +88,17 @@ final class InkPhysicsTests: XCTestCase {
             t += 1.0 / 240.0
         }
         builder.appendCoalesced(samples)
-        let liveStartW = builder.currentCommittedSegments().first!.width0
         let stroke = builder.finalizeStroke()
 
         XCTAssertGreaterThan(stroke.segments.count, 5)
-        // Ballpoint stays uniform mid-stroke while tapering smoothly at start (~0.85) and end (~0.75) over 0.5x/1.0x width
-        let startW = stroke.segments.first!.width0
+        // Pen stays blunt & rounded at ends (no needle-sharp tip), while maintaining mid width
         let midW = stroke.segments[stroke.segments.count / 2].width0
         let endW = stroke.segments.last!.width1
         XCTAssertEqual(midW, 3.1875, accuracy: 0.05)
-        XCTAssertEqual(startW, midW * 0.85, accuracy: 0.06)
-        XCTAssertEqual(liveStartW, startW, accuracy: 0.001)
-        XCTAssertGreaterThanOrEqual(endW, midW * 0.74)
-        XCTAssertLessThan(endW, midW * 0.80)
+        XCTAssertGreaterThanOrEqual(endW, midW * 0.85)
+        XCTAssertLessThanOrEqual(endW, midW)
 
-        // Size 12 Ballpoint tapers gradually over 1.0x width (~24pt) instead of a 1pt step
-        let size12 = InkCalibrationPreset.notabilityPenWidths[11]
-        let s12Builder = LiveInkStrokeBuilder(tool: .pen, color: .black, baseWidth: size12, preset: .notabilityDefault)
-        var s12Samples: [StrokeInputSample] = []
-        for i in 0..<40 {
-            s12Samples.append(StrokeInputSample(position: Vec2(Double(i) * 3.0, 20.0), timestamp: Double(i) / 240.0, force: 1.0))
-        }
-        s12Builder.appendCoalesced(s12Samples)
-        let s12Stroke = s12Builder.finalizeStroke()
-        let s12Mid = s12Stroke.segments[s12Stroke.segments.count / 2].width0
-        XCTAssertEqual(s12Mid, size12, accuracy: 0.05)
-        XCTAssertEqual(s12Stroke.segments.first!.width0 / s12Mid, 0.85, accuracy: 0.03)
-        XCTAssertEqual(s12Stroke.segments.last!.width1 / s12Mid, 0.75, accuracy: 0.03)
-        // Verify gradual transition 6pt before tip (not 1.0 -> 0.75 in one final segment)
-        XCTAssertLessThan(s12Stroke.segments[s12Stroke.segments.count - 5].width0, s12Mid * 0.96)
-
-        // Fountain pen uses speed-sensitive lift-off taper (floor ~0.65 at fast flick, ~0.85 slow stop)
+        // Fountain pen keeps a stronger gentle lift-off taper (floor ~0.78)
         let fountainBuilder = LiveInkStrokeBuilder(
             tool: .fountain,
             color: .black,
@@ -130,7 +110,7 @@ final class InkPhysicsTests: XCTestCase {
         let fMidW = fountainStroke.segments[fountainStroke.segments.count / 2].width0
         let fEndW = fountainStroke.segments.last!.width1
         XCTAssertLessThan(fEndW, fMidW * 0.88)
-        XCTAssertGreaterThanOrEqual(fEndW, fMidW * 0.62)
+        XCTAssertGreaterThanOrEqual(fEndW, fMidW * 0.70)
     }
 
     func testQuadTreePartialEraserSplitsStroke() {
@@ -271,11 +251,9 @@ final class InkPhysicsTests: XCTestCase {
                 width1: 4.0
             ))
         }
-        InkWidthPhysics.applyTaper(to: &segs, tool: .pen, startTaperLength: 0.5, endTaperLength: 1.0)
-        XCTAssertGreaterThanOrEqual(segs.first!.width0, 4.0 * 0.85 - 0.01)
-        XCTAssertGreaterThanOrEqual(segs.last!.width1, 4.0 * 0.75 - 0.01)
-        XCTAssertLessThan(segs.first!.width0, 3.55)
-        XCTAssertLessThan(segs.last!.width1, 3.15)
+        InkWidthPhysics.applyTaper(to: &segs, tool: .pen, startTaperLength: 2.0, endTaperLength: 4.2)
+        XCTAssertGreaterThanOrEqual(segs.first!.width0, 3.5)
+        XCTAssertGreaterThanOrEqual(segs.last!.width1, 3.5)
     }
 
     func testVeritasDocumentExtendedCodableDefaults() throws {
@@ -483,43 +461,6 @@ final class InkPhysicsTests: XCTestCase {
         XCTAssertGreaterThan(withCaps.count, withoutStartCap.count + 30)
         let expectedEdgeScale = Float(((w * 0.5) + 0.5) / (w * 0.5))
         XCTAssertEqual(abs(withoutStartCap[0].edgeSign), expectedEdgeScale, accuracy: 0.001)
-
-        // Verify R = 45pt curved start edge direction (< 3 deg) and tapered cap radius for BOTH Ballpoint (.pen) and Fountain (.fountain)
-        for tool in [InkToolKind.pen, InkToolKind.fountain] {
-            var preset = InkCalibrationPreset.notabilityDefault
-            preset.stabilizationStrength = 1.0
-            let builder = LiveInkStrokeBuilder(tool: tool, color: .black, baseWidth: w, preset: preset)
-            var samples: [StrokeInputSample] = []
-            for k in 0..<60 {
-                let a = Double(k) * 0.035 // ~1.575pt step along R=45pt circle
-                samples.append(StrokeInputSample(
-                    position: Vec2(100.0 + R * cos(a), 100.0 + R * sin(a)),
-                    timestamp: Double(k) * (1.0 / 240.0),
-                    force: 1.0
-                ))
-            }
-            // Add tiny 0.45pt off-axis lift tremor to confirm end cap tangent resists sub-millimeter lift jitter
-            let lastPos = samples.last!.position
-            let lastAngle = 59.0 * 0.035
-            let radial = Vec2(cos(lastAngle), sin(lastAngle))
-            let fwd = Vec2(-sin(lastAngle), cos(lastAngle))
-            samples.append(StrokeInputSample(
-                position: lastPos + fwd * 0.35 + radial * 0.28,
-                timestamp: 60.0 * (1.0 / 240.0),
-                force: 0.8
-            ))
-            builder.appendCoalesced(samples)
-            let builtStroke = builder.finalizeStroke()
-
-            let builderAngles = StrokeTessellator.capJunctionAngleDegrees(segments: builtStroke.segments, zoomScale: 1.0)
-            XCTAssertLessThan(builderAngles.startDeg, 3.0)
-            XCTAssertLessThan(builderAngles.endDeg, 10.0)
-
-            let builtVerts = StrokeTessellator.tessellateRibbon(segments: builtStroke.segments, zoomScale: 1.0, screenScale: 2.0)
-            let expectedTipHalfW = Float(builtStroke.segments.last!.width1 * 0.5)
-            XCTAssertLessThan(Double(expectedTipHalfW), w * 0.5 * 0.90)
-            XCTAssertEqual(builtVerts.last!.halfWidth, expectedTipHalfW, accuracy: 0.01)
-        }
     }
 
     func testFinalizeStrokeReusesFrozenSegmentsWithinTolerance() {
@@ -669,379 +610,5 @@ final class InkPhysicsTests: XCTestCase {
             let minX = outerVerts.map { Double($0.x) }.min() ?? 0
             XCTAssertEqual(minX, -(5.0 + expectedFeather), accuracy: 0.02)
         }
-    }
-
-    func testStartBackfillMonotonicClampAndLiveMatch() {
-        var preset = InkCalibrationPreset.notabilityDefault
-        preset.stabilizationStrength = 1.0
-        let size12 = InkCalibrationPreset.notabilityPenWidths[11]
-        let builder = LiveInkStrokeBuilder(tool: .fountain, color: .black, baseWidth: size12, preset: preset)
-
-        // Simulate fast horizontal stroke (720 pt/s, 3pt per 1/240s) streamed frame by frame
-        var samples: [StrokeInputSample] = []
-        for i in 0..<40 {
-            samples.append(StrokeInputSample(
-                position: Vec2(Double(i) * 3.0, 100.0),
-                timestamp: Double(i) * (1.0 / 240.0),
-                force: 1.0
-            ))
-        }
-        for start in stride(from: 0, to: samples.count, by: 3) {
-            builder.appendCoalesced(Array(samples[start..<min(start + 3, samples.count)]))
-        }
-
-        let live = builder.currentCommittedSegments()
-        let finalStroke = builder.finalizeStroke()
-        XCTAssertGreaterThan(live.count, 10)
-
-        // No velocity=0 full-width bubble at start (must start thinner than full baseWidth * 0.72)
-        let startTip = live.first!.width0
-        let midW = live[live.count / 2].width0
-        XCTAssertLessThan(startTip, size12 * 0.72)
-        XCTAssertEqual(startTip / midW, preset.fountainStartTaperFloor, accuracy: 0.05)
-
-        // Monotonic non-decreasing widths over first ~0.5x width (12pt)
-        var arc = 0.0
-        var prevW = live[0].width0
-        for seg in live {
-            if arc > size12 * 0.5 { break }
-            XCTAssertLessThanOrEqual(prevW, seg.width0 + 0.02)
-            XCTAssertLessThanOrEqual(seg.width0, seg.width1 + 0.02)
-            prevW = seg.width1
-            arc += seg.p0.distance(to: seg.p1)
-        }
-
-        // Live start width matches final stroke start width identically
-        XCTAssertEqual(live.first!.width0, finalStroke.segments.first!.width0, accuracy: 0.001)
-
-        // Single-tap dot retains full baseWidth
-        let dotBuilder = LiveInkStrokeBuilder(tool: .fountain, color: .black, baseWidth: size12, preset: preset)
-        dotBuilder.appendCoalesced([StrokeInputSample(position: Vec2(50, 50), timestamp: 0.0, force: 1.0)])
-        let dotStroke = dotBuilder.finalizeStroke()
-        XCTAssertEqual(dotStroke.segments.count, 1)
-        XCTAssertEqual(dotStroke.segments[0].width0, size12, accuracy: 0.01)
-    }
-
-    func testEndMonotonicClampAndSpeedBasedLiftOffTaper() {
-        let size12 = InkCalibrationPreset.notabilityPenWidths[11]
-        var preset = InkCalibrationPreset.notabilityDefault
-        preset.stabilizationStrength = 0.0
-
-        // 1. Fast body (700 pt/s) decelerating abruptly at lift-off must never re-thicken, and lifts at slow floor (~0.84)
-        let decelBuilder = LiveInkStrokeBuilder(tool: .fountain, color: .black, baseWidth: size12, preset: preset)
-        var t = 0.0
-        var x = 0.0
-        var decelSamples: [StrokeInputSample] = []
-        for _ in 0..<30 {
-            decelSamples.append(StrokeInputSample(position: Vec2(x, 100.0), timestamp: t, force: 1.0))
-            x += 700.0 * (1.0 / 240.0)
-            t += 1.0 / 240.0
-        }
-        // Decelerate to ~24 pt/s over final 70ms (17 samples)
-        for k in 1...17 {
-            let speed = 700.0 * max(0.03, 1.0 - Double(k) / 15.0)
-            x += speed * (1.0 / 240.0)
-            t += 1.0 / 240.0
-            decelSamples.append(StrokeInputSample(position: Vec2(x, 100.0), timestamp: t, force: 1.0))
-        }
-        decelBuilder.appendCoalesced(decelSamples)
-        let decelStroke = decelBuilder.finalizeStroke()
-        let decelBodyW = decelStroke.segments[decelStroke.segments.count / 2].width0
-        let decelEndW = decelStroke.segments.last!.width1
-        // No bubble re-thickening near end
-        for seg in decelStroke.segments.suffix(12) {
-            XCTAssertLessThanOrEqual(seg.width1, seg.width0 + 0.02)
-            XCTAssertLessThanOrEqual(seg.width0, decelBodyW + 0.05)
-        }
-        XCTAssertEqual(decelEndW / decelBodyW, 0.84, accuracy: 0.04)
-
-        // 2. Fast constant-speed flick (780 pt/s) reaches fast Notability floor ~0.65
-        let flickBuilder = LiveInkStrokeBuilder(tool: .fountain, color: .black, baseWidth: size12, preset: preset)
-        var flickSamples: [StrokeInputSample] = []
-        for i in 0..<40 {
-            flickSamples.append(StrokeInputSample(
-                position: Vec2(Double(i) * (780.0 / 240.0), 100.0),
-                timestamp: Double(i) * (1.0 / 240.0),
-                force: 1.0
-            ))
-        }
-        flickBuilder.appendCoalesced(flickSamples)
-        let flickStroke = flickBuilder.finalizeStroke()
-        let flickBodyW = flickStroke.segments[flickStroke.segments.count / 2].width0
-        XCTAssertEqual(flickStroke.segments.last!.width1 / flickBodyW, 0.65, accuracy: 0.03)
-
-        // 3. Pushing endTaperSpeedGain = 2.5 narrows fast flick down toward ProDraft ~0.35 fine point
-        var proDraftPreset = preset
-        proDraftPreset.endTaperSpeedGain = 2.5
-        let proDraftBuilder = LiveInkStrokeBuilder(tool: .fountain, color: .black, baseWidth: size12, preset: proDraftPreset)
-        proDraftBuilder.appendCoalesced(flickSamples)
-        let proDraftStroke = proDraftBuilder.finalizeStroke()
-        let pdBodyW = proDraftStroke.segments[proDraftStroke.segments.count / 2].width0
-        XCTAssertEqual(proDraftStroke.segments.last!.width1 / pdBodyW, 0.35, accuracy: 0.03)
-    }
-
-    func testTwentyStrokeAcceptanceCriteriaAndLiveHandoff() {
-        let size12 = InkCalibrationPreset.notabilityPenWidths[11]
-        var defaultPreset = InkCalibrationPreset.notabilityDefault
-        defaultPreset.stabilizationStrength = 1.0
-        var proDraftPreset = defaultPreset
-        proDraftPreset.endTaperSpeedGain = 2.5
-
-        func makeSCurve(lengthScale: Double = 1.0, speed: Double = 420.0, decelEnd: Bool = false) -> [StrokeInputSample] {
-            var out: [StrokeInputSample] = []
-            var t = 0.0
-            let steps = 54
-            var prevPos: Vec2? = nil
-            for i in 0...steps {
-                let u = Double(i) / Double(steps)
-                let pos = Vec2((40.0 + sin(u * .pi * 2.0) * 18.0) * lengthScale, u * 90.0 * lengthScale)
-                if let p = prevPos {
-                    let v = decelEnd && u > 0.72 ? max(30.0, speed * (1.0 - (u - 0.72) / 0.30)) : speed
-                    t += max(1.0 / 240.0, p.distance(to: pos) / v)
-                }
-                out.append(StrokeInputSample(position: pos, timestamp: t, force: 1.0))
-                prevPos = pos
-            }
-            return out
-        }
-
-        func makeCircleO(radius: Double = 28.0, speed: Double = 400.0) -> [StrokeInputSample] {
-            var out: [StrokeInputSample] = []
-            let n = 60
-            let stepArc = (2.0 * .pi * radius) / Double(n)
-            let dt = max(1.0 / 240.0, stepArc / speed)
-            for i in 0...n {
-                let a = (Double(i) / Double(n)) * 2.0 * .pi
-                out.append(StrokeInputSample(
-                    position: Vec2(100.0 + radius * cos(a), 100.0 + radius * sin(a)),
-                    timestamp: Double(i) * dt,
-                    force: 1.0
-                ))
-            }
-            return out
-        }
-
-        func makeAngularM(speed: Double = 420.0) -> [StrokeInputSample] {
-            let vertices = [Vec2(10, 90), Vec2(25, 20), Vec2(45, 75), Vec2(65, 20), Vec2(80, 90)]
-            var out: [StrokeInputSample] = []
-            var t = 0.0
-            for idx in 0..<(vertices.count - 1) {
-                let a = vertices[idx]
-                let b = vertices[idx + 1]
-                let dist = a.distance(to: b)
-                let steps = max(8, Int(dist / 2.0))
-                let dt = max(1.0 / 240.0, (dist / Double(steps)) / speed)
-                for s in 0..<steps {
-                    let u = Double(s) / Double(steps)
-                    out.append(StrokeInputSample(
-                        position: Vec2(a.x + (b.x - a.x) * u, a.y + (b.y - a.y) * u),
-                        timestamp: t,
-                        force: 1.0
-                    ))
-                    t += dt
-                }
-            }
-            out.append(StrokeInputSample(position: vertices.last!, timestamp: t, force: 1.0))
-            return out
-        }
-
-        func makeLine(_ len: Double, speed: Double, decelTail: Bool = false) -> [StrokeInputSample] {
-            let minStep = max(2.2, speed / 240.0)
-            let steps = max(4, Int(len / minStep))
-            var out: [StrokeInputSample] = []
-            var t = 0.0
-            for i in 0...steps {
-                let u = Double(i) / Double(steps)
-                let v = (decelTail && u > 0.72) ? max(28.0, speed * (1.0 - (u - 0.72) / 0.30)) : speed
-                out.append(StrokeInputSample(position: Vec2(20.0 + u * len, 40.0), timestamp: t, force: 1.0))
-                t += max(1.0 / 240.0, (len / Double(steps)) / v)
-            }
-            return out
-        }
-
-        enum StrokeKindSpec {
-            case full(tool: InkToolKind, preset: InkCalibrationPreset, samples: [StrokeInputSample], fastFlick: Bool)
-            case dash(tool: InkToolKind, preset: InkCalibrationPreset, samples: [StrokeInputSample])
-            case dot(tool: InkToolKind, preset: InkCalibrationPreset)
-        }
-
-        let specs: [StrokeKindSpec] = [
-            .full(tool: .pen, preset: defaultPreset, samples: makeSCurve(), fastFlick: false),
-            .full(tool: .pen, preset: defaultPreset, samples: makeSCurve(decelEnd: true), fastFlick: false),
-            .full(tool: .pen, preset: defaultPreset, samples: makeCircleO(), fastFlick: false),
-            .full(tool: .pen, preset: defaultPreset, samples: makeCircleO(radius: 36.0), fastFlick: false),
-            .full(tool: .pen, preset: defaultPreset, samples: makeLine(95.0, speed: 460.0), fastFlick: false),
-            .full(tool: .pen, preset: defaultPreset, samples: makeAngularM(), fastFlick: false),
-            .dash(tool: .pen, preset: defaultPreset, samples: makeLine(18.0, speed: 320.0)),
-            .dash(tool: .pen, preset: defaultPreset, samples: makeLine(28.0, speed: 360.0)),
-            .full(tool: .pen, preset: defaultPreset, samples: makeLine(110.0, speed: 780.0), fastFlick: false),
-            .dot(tool: .pen, preset: defaultPreset),
-
-            .full(tool: .fountain, preset: defaultPreset, samples: makeSCurve(), fastFlick: false),
-            .full(tool: .fountain, preset: defaultPreset, samples: makeSCurve(speed: 240.0, decelEnd: true), fastFlick: false),
-            .full(tool: .fountain, preset: defaultPreset, samples: makeCircleO(), fastFlick: false),
-            .full(tool: .fountain, preset: defaultPreset, samples: makeCircleO(speed: 520.0), fastFlick: false),
-            .full(tool: .fountain, preset: defaultPreset, samples: makeLine(100.0, speed: 620.0, decelTail: true), fastFlick: false),
-            .full(tool: .fountain, preset: defaultPreset, samples: makeAngularM(), fastFlick: false),
-            .dash(tool: .fountain, preset: defaultPreset, samples: makeLine(22.0, speed: 340.0)),
-            .full(tool: .fountain, preset: defaultPreset, samples: makeLine(115.0, speed: 780.0), fastFlick: true),
-            .full(tool: .fountain, preset: proDraftPreset, samples: makeLine(115.0, speed: 780.0), fastFlick: true),
-            .dot(tool: .fountain, preset: defaultPreset)
-        ]
-
-        XCTAssertEqual(specs.count, 20)
-
-        for spec in specs {
-            switch spec {
-            case .dot(let tool, let preset):
-                let b = LiveInkStrokeBuilder(tool: tool, color: .black, baseWidth: size12, preset: preset)
-                b.appendCoalesced([StrokeInputSample(position: Vec2(50, 50), timestamp: 0.0, force: 1.0)])
-                let stroke = b.finalizeStroke()
-                XCTAssertEqual(stroke.segments.count, 1)
-                XCTAssertEqual(stroke.segments[0].width0, size12, accuracy: 0.01)
-                XCTAssertEqual(stroke.segments[0].width1, size12, accuracy: 0.01)
-                let verts = StrokeTessellator.tessellateRibbon(segments: stroke.segments, zoomScale: 1.0, screenScale: 2.0)
-                XCTAssertGreaterThan(verts.count, 30)
-                XCTAssertFalse(verts.contains { $0.x.isNaN || $0.y.isNaN })
-
-            case .dash(let tool, let preset, let samples):
-                let b = LiveInkStrokeBuilder(tool: tool, color: .black, baseWidth: size12, preset: preset)
-                b.appendCoalesced(samples)
-                let liveStart = b.currentCommittedSegments().first!.width0
-                let stroke = b.finalizeStroke()
-                XCTAssertGreaterThan(stroke.segments.count, 4)
-                XCTAssertEqual(liveStart, stroke.segments.first!.width0, accuracy: 0.001)
-                let capDeg = StrokeTessellator.capJunctionAngleDegrees(segments: stroke.segments, zoomScale: 1.0)
-                XCTAssertLessThan(capDeg.startDeg, 3.0)
-                XCTAssertLessThan(capDeg.endDeg, 3.0)
-
-            case .full(let tool, let preset, let samples, let fastFlick):
-                let b = LiveInkStrokeBuilder(tool: tool, color: .black, baseWidth: size12, preset: preset)
-                for i in stride(from: 0, to: samples.count, by: 3) {
-                    b.appendCoalesced(Array(samples[i..<min(i + 3, samples.count)]))
-                }
-                let liveStart = b.currentCommittedSegments().first!.width0
-                let stroke = b.finalizeStroke()
-                XCTAssertGreaterThan(stroke.segments.count, 10)
-                XCTAssertEqual(liveStart, stroke.segments.first!.width0, accuracy: 0.001)
-
-                let stats = InkWidthPhysics.widthMultiplierStats(for: stroke)
-                let startRatio = stats.startTip / stats.median
-                let endRatio = stats.endTip / stats.median
-                XCTAssertGreaterThanOrEqual(startRatio, 0.78)
-                XCTAssertLessThanOrEqual(startRatio, 0.91)
-
-                if fastFlick && preset.endTaperSpeedGain > 2.0 {
-                    XCTAssertLessThanOrEqual(endRatio, 0.42)
-                } else if fastFlick {
-                    XCTAssertLessThanOrEqual(endRatio, 0.70)
-                } else if tool == .pen {
-                    XCTAssertGreaterThanOrEqual(endRatio, 0.73)
-                    XCTAssertLessThanOrEqual(endRatio, 0.78)
-                } else {
-                    XCTAssertGreaterThanOrEqual(endRatio, 0.68)
-                    XCTAssertLessThanOrEqual(endRatio, 0.90)
-                }
-
-                let capDeg = StrokeTessellator.capJunctionAngleDegrees(segments: stroke.segments, zoomScale: 1.0)
-                XCTAssertLessThan(capDeg.startDeg, 3.0)
-                XCTAssertLessThan(capDeg.endDeg, 3.0)
-            }
-        }
-    }
-
-    func testSynthetic10HzTremorWobbleAndSmallCircleRetention() {
-        var preset = InkCalibrationPreset.notabilityDefault
-        // Verify One-Euro cutoff progression (~5-6 Hz at 0% -> ~2.5-3 Hz at 100%, beta in 0.005..0.01)
-        preset.stabilizationStrength = 0.0
-        XCTAssertGreaterThanOrEqual(preset.effectiveOneEuroMinCutoff, 5.0)
-        XCTAssertLessThanOrEqual(preset.effectiveOneEuroMinCutoff, 6.0)
-        preset.stabilizationStrength = 1.0
-        XCTAssertGreaterThanOrEqual(preset.effectiveOneEuroMinCutoff, 2.5)
-        XCTAssertLessThanOrEqual(preset.effectiveOneEuroMinCutoff, 3.0)
-        XCTAssertGreaterThanOrEqual(preset.oneEuroBeta, 0.005)
-        XCTAssertLessThanOrEqual(preset.oneEuroBeta, 0.01)
-
-        // 1. Circle R = 14pt with synthetic 10 Hz tremor of 0.9pt -> wobble < 0.25pt, shrink < 5%, 0 corners
-        let r14 = 14.0
-        let arc14 = r14 * Double.pi * 1.9
-        let n14 = Int(round((arc14 / 150.0) * 240.0))
-        let c14 = Vec2(160.0, 160.0)
-        var s14: [StrokeInputSample] = []
-        for i in 0...n14 {
-            let t = Double(i) * (1.0 / 240.0)
-            let th = (Double(i) / Double(n14)) * (Double.pi * 1.9)
-            let tremor = 0.9 * sin(2.0 * Double.pi * 10.0 * t)
-            let rad = r14 + tremor
-            s14.append(StrokeInputSample(
-                position: Vec2(c14.x + rad * cos(th), c14.y + rad * sin(th)),
-                timestamp: t,
-                force: 1.0
-            ))
-        }
-        let b14 = LiveInkStrokeBuilder(tool: .fountain, color: .black, baseWidth: 3.1875, preset: preset)
-        for i in stride(from: 0, to: s14.count, by: 3) {
-            b14.appendCoalesced(Array(s14[i..<min(i + 3, s14.count)]))
-        }
-        let stroke14 = b14.finalizeStroke()
-        let stats14 = b14.wobbleStats()
-        let lo14 = stroke14.segments.count / 6
-        let hi14 = (stroke14.segments.count * 5) / 6
-        let radii14 = stroke14.segments[lo14..<hi14].map { $0.p0.distance(to: c14) }
-        let meanR14 = radii14.reduce(0.0, +) / Double(max(1, radii14.count))
-        let maxWobble14 = radii14.map { abs($0 - meanR14) }.max() ?? 99.0
-        let shrink14 = abs(r14 - meanR14) / r14 * 100.0
-        XCTAssertLessThan(shrink14, 5.0)
-        XCTAssertLessThan(maxWobble14, 0.25)
-        XCTAssertEqual(stats14.cornerAnchorCount, 0)
-        XCTAssertLessThan(stats14.finalWobbleMax, 0.25)
-
-        // 2. Curve R = 120pt with synthetic 10 Hz tremor of 0.9pt -> wobble < 0.25pt, shrink < 2%, 0 corners
-        let r120 = 120.0
-        let arc120 = 200.0
-        let n120 = Int(round((arc120 / 260.0) * 240.0))
-        let c120 = Vec2(200.0, 260.0)
-        var s120: [StrokeInputSample] = []
-        for i in 0...n120 {
-            let t = Double(i) * (1.0 / 240.0)
-            let th = (Double(i) / Double(n120)) * (arc120 / r120)
-            let tremor = 0.9 * sin(2.0 * Double.pi * 10.0 * t)
-            let rad = r120 + tremor
-            s120.append(StrokeInputSample(
-                position: Vec2(c120.x + rad * cos(th), c120.y + rad * sin(th)),
-                timestamp: t,
-                force: 1.0
-            ))
-        }
-        let b120 = LiveInkStrokeBuilder(tool: .fountain, color: .black, baseWidth: 3.1875, preset: preset)
-        for i in stride(from: 0, to: s120.count, by: 3) {
-            b120.appendCoalesced(Array(s120[i..<min(i + 3, s120.count)]))
-        }
-        let stroke120 = b120.finalizeStroke()
-        let stats120 = b120.wobbleStats()
-        let lo120 = stroke120.segments.count / 6
-        let hi120 = (stroke120.segments.count * 5) / 6
-        let radii120 = stroke120.segments[lo120..<hi120].map { $0.p0.distance(to: c120) }
-        let meanR120 = radii120.reduce(0.0, +) / Double(max(1, radii120.count))
-        let maxWobble120 = radii120.map { abs($0 - meanR120) }.max() ?? 99.0
-        let shrink120 = abs(r120 - meanR120) / r120 * 100.0
-        XCTAssertLessThan(shrink120, 2.0)
-        XCTAssertLessThan(maxWobble120, 0.25)
-        XCTAssertEqual(stats120.cornerAnchorCount, 0)
-        XCTAssertLessThan(stats120.finalWobbleMax, 0.25)
-
-        // 3. Cursive loops (e/l/hairpin) must never be fragmented by corner anchors
-        let loopBuilder = LiveInkStrokeBuilder(tool: .pen, color: .black, baseWidth: 3.1875, preset: preset)
-        var loopSamples: [StrokeInputSample] = []
-        for i in 0..<96 {
-            let u = Double(i) / 95.0
-            let t = Double(i) * (1.0 / 240.0)
-            let x = 50.0 + 7.5 * u - 4.2 * sin(u * 2.0 * Double.pi)
-            let y = 80.0 - 22.0 * (0.5 - 0.5 * cos(u * 2.0 * Double.pi))
-            loopSamples.append(StrokeInputSample(position: Vec2(x, y), timestamp: t, force: 1.0))
-        }
-        loopBuilder.appendCoalesced(loopSamples)
-        _ = loopBuilder.finalizeStroke()
-        XCTAssertEqual(loopBuilder.wobbleStats().cornerAnchorCount, 0)
     }
 }
