@@ -461,4 +461,115 @@ final class InkPhysicsTests: XCTestCase {
         XCTAssertGreaterThan(withCaps.count, withoutStartCap.count + 30)
         XCTAssertEqual(abs(withoutStartCap[0].edgeSign), 1.0, accuracy: 0.001)
     }
+
+    func testFinalizeStrokeReusesFrozenSegmentsWithinTolerance() {
+        var preset = InkCalibrationPreset.notabilityDefault
+        preset.stabilizationStrength = 1.0
+        let builder = LiveInkStrokeBuilder(
+            tool: .fountain,
+            color: .black,
+            baseWidth: InkCalibrationPreset.notabilityPenWidths[11],
+            preset: preset
+        )
+
+        var rawSamples: [StrokeInputSample] = []
+        let radius = 55.0
+        let count = 180
+        for i in 0...count {
+            let theta = (Double(i) / Double(count)) * (Double.pi * 1.9)
+            let jitter = ((i % 2 == 0) ? 0.05 : -0.05)
+            rawSamples.append(StrokeInputSample(
+                position: Vec2(200.0 + (radius + jitter) * cos(theta), 200.0 + (radius + jitter) * sin(theta)),
+                timestamp: Double(i) * (1.0 / 240.0),
+                force: 1.0
+            ))
+        }
+
+        // Stream 3 coalesced samples per frame just like 120/240Hz Apple Pencil input
+        for start in stride(from: 0, to: rawSamples.count, by: 3) {
+            let end = min(start + 3, rawSamples.count)
+            builder.appendCoalesced(Array(rawSamples[start..<end]))
+        }
+
+        let liveCommitted = builder.currentCommittedSegments()
+        let lookahead = builder.currentLookaheadCount
+        XCTAssertGreaterThanOrEqual(lookahead, 14) // smoothing half-width 16pt + resample 1.25pt
+
+        let finalStroke = builder.finalizeStroke()
+        let frozenCompareCount = max(0, liveCommitted.count - (lookahead + 3))
+        XCTAssertGreaterThan(frozenCompareCount, 20)
+        XCTAssertLessThanOrEqual(frozenCompareCount, finalStroke.segments.count)
+
+        // Every frozen segment must match live geometry within 0.1 pt (actually 0.000 pt)
+        for i in 0..<frozenCompareCount {
+            let a = liveCommitted[i]
+            let b = finalStroke.segments[i]
+            XCTAssertLessThan(a.p0.distance(to: b.p0), 0.1)
+            XCTAssertLessThan(a.cp1.distance(to: b.cp1), 0.1)
+            XCTAssertLessThan(a.cp2.distance(to: b.cp2), 0.1)
+            XCTAssertLessThan(a.p1.distance(to: b.p1), 0.1)
+        }
+
+        // Join into unfrozen tail must be C1 continuous
+        if frozenCompareCount > 0 && frozenCompareCount < finalStroke.segments.count {
+            let lastFrozen = finalStroke.segments[frozenCompareCount - 1]
+            let firstTail = finalStroke.segments[frozenCompareCount]
+            XCTAssertLessThan(lastFrozen.p1.distance(to: firstTail.p0), 0.001)
+            let t0 = (lastFrozen.p1 - lastFrozen.cp2).normalized()
+            let t1 = (firstTail.cp1 - firstTail.p0).normalized()
+            let cosAngle = min(max(t0.x * t1.x + t0.y * t1.y, -1.0), 1.0)
+            XCTAssertLessThan(acos(cosAngle) * 180.0 / .pi, 2.0)
+        }
+
+        // Final circle shrinkage stays well under 2%
+        let midLo = finalStroke.segments.count / 6
+        let midHi = (finalStroke.segments.count * 5) / 6
+        let radii = finalStroke.segments[midLo..<midHi].map { $0.p0.distance(to: Vec2(200.0, 200.0)) }
+        let meanR = radii.reduce(0.0, +) / Double(max(radii.count, 1))
+        let shrinkPct = abs(radius - meanR) / radius * 100.0
+        XCTAssertLessThan(shrinkPct, 2.0)
+    }
+
+    func testSmallCircleR15ShrinkageUnderTwoPercentAndSharpCornersPreserved() {
+        var preset = InkCalibrationPreset.notabilityDefault
+        preset.stabilizationStrength = 1.0
+
+        // Small circle R=15pt must stay under 2% shrinkage
+        let r15 = 15.0
+        let builder = LiveInkStrokeBuilder(tool: .fountain, color: .black, baseWidth: 3.1875, preset: preset)
+        var s15: [StrokeInputSample] = []
+        for i in 0...140 {
+            let th = (Double(i) / 140.0) * (Double.pi * 1.9)
+            s15.append(StrokeInputSample(
+                position: Vec2(100.0 + r15 * cos(th), 100.0 + r15 * sin(th)),
+                timestamp: Double(i) * (1.0 / 240.0),
+                force: 1.0
+            ))
+        }
+        builder.appendCoalesced(s15)
+        let stroke15 = builder.finalizeStroke()
+        let lo = stroke15.segments.count / 6
+        let hi = (stroke15.segments.count * 5) / 6
+        let meanR15 = stroke15.segments[lo..<hi].map { $0.p0.distance(to: Vec2(100.0, 100.0)) }.reduce(0.0, +) / Double(hi - lo)
+        let shrink15 = (r15 - meanR15) / r15 * 100.0
+        XCTAssertLessThan(shrink15, 2.0)
+
+        // Sharp '7' corner must remain crisp (anchor apex near (20, 0))
+        let b7 = LiveInkStrokeBuilder(tool: .fountain, color: .black, baseWidth: 3.1875, preset: preset)
+        var s7: [StrokeInputSample] = []
+        var t = 0.0
+        for i in 0..<24 {
+            s7.append(StrokeInputSample(position: Vec2(Double(i) * (20.0 / 24.0), 0.0), timestamp: t, force: 1.0))
+            t += 1.0 / 240.0
+        }
+        for i in 0...32 {
+            let u = Double(i) / 32.0
+            s7.append(StrokeInputSample(position: Vec2(20.0 - 14.0 * u, 28.0 * u), timestamp: t, force: 1.0))
+            t += 1.0 / 240.0
+        }
+        b7.appendCoalesced(s7)
+        let stroke7 = b7.finalizeStroke()
+        let minTipDist = stroke7.segments.map { $0.p0.distance(to: Vec2(20.0, 0.0)) }.min() ?? 99.0
+        XCTAssertLessThan(minTipDist, 2.5)
+    }
 }
