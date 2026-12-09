@@ -98,7 +98,7 @@ final class InkPhysicsTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(endW, midW * 0.85)
         XCTAssertLessThanOrEqual(endW, midW)
 
-        // Fountain pen keeps a stronger gentle lift-off taper (floor ~0.78)
+        // Fountain pen uses speed-sensitive lift-off taper (floor ~0.65 at fast flick, ~0.85 slow stop)
         let fountainBuilder = LiveInkStrokeBuilder(
             tool: .fountain,
             color: .black,
@@ -110,7 +110,7 @@ final class InkPhysicsTests: XCTestCase {
         let fMidW = fountainStroke.segments[fountainStroke.segments.count / 2].width0
         let fEndW = fountainStroke.segments.last!.width1
         XCTAssertLessThan(fEndW, fMidW * 0.88)
-        XCTAssertGreaterThanOrEqual(fEndW, fMidW * 0.70)
+        XCTAssertGreaterThanOrEqual(fEndW, fMidW * 0.62)
     }
 
     func testQuadTreePartialEraserSplitsStroke() {
@@ -661,5 +661,63 @@ final class InkPhysicsTests: XCTestCase {
         let dotStroke = dotBuilder.finalizeStroke()
         XCTAssertEqual(dotStroke.segments.count, 1)
         XCTAssertEqual(dotStroke.segments[0].width0, size12, accuracy: 0.01)
+    }
+
+    func testEndMonotonicClampAndSpeedBasedLiftOffTaper() {
+        let size12 = InkCalibrationPreset.notabilityPenWidths[11]
+        var preset = InkCalibrationPreset.notabilityDefault
+        preset.stabilizationStrength = 0.0
+
+        // 1. Fast body (700 pt/s) decelerating abruptly at lift-off must never re-thicken, and lifts at slow floor (~0.84)
+        let decelBuilder = LiveInkStrokeBuilder(tool: .fountain, color: .black, baseWidth: size12, preset: preset)
+        var t = 0.0
+        var x = 0.0
+        var decelSamples: [StrokeInputSample] = []
+        for _ in 0..<30 {
+            decelSamples.append(StrokeInputSample(position: Vec2(x, 100.0), timestamp: t, force: 1.0))
+            x += 700.0 * (1.0 / 240.0)
+            t += 1.0 / 240.0
+        }
+        // Decelerate to ~24 pt/s over final 70ms (17 samples)
+        for k in 1...17 {
+            let speed = 700.0 * max(0.03, 1.0 - Double(k) / 15.0)
+            x += speed * (1.0 / 240.0)
+            t += 1.0 / 240.0
+            decelSamples.append(StrokeInputSample(position: Vec2(x, 100.0), timestamp: t, force: 1.0))
+        }
+        decelBuilder.appendCoalesced(decelSamples)
+        let decelStroke = decelBuilder.finalizeStroke()
+        let decelBodyW = decelStroke.segments[decelStroke.segments.count / 2].width0
+        let decelEndW = decelStroke.segments.last!.width1
+        // No bubble re-thickening near end
+        for seg in decelStroke.segments.suffix(12) {
+            XCTAssertLessThanOrEqual(seg.width1, seg.width0 + 0.02)
+            XCTAssertLessThanOrEqual(seg.width0, decelBodyW + 0.05)
+        }
+        XCTAssertEqual(decelEndW / decelBodyW, 0.84, accuracy: 0.04)
+
+        // 2. Fast constant-speed flick (780 pt/s) reaches fast Notability floor ~0.65
+        let flickBuilder = LiveInkStrokeBuilder(tool: .fountain, color: .black, baseWidth: size12, preset: preset)
+        var flickSamples: [StrokeInputSample] = []
+        for i in 0..<40 {
+            flickSamples.append(StrokeInputSample(
+                position: Vec2(Double(i) * (780.0 / 240.0), 100.0),
+                timestamp: Double(i) * (1.0 / 240.0),
+                force: 1.0
+            ))
+        }
+        flickBuilder.appendCoalesced(flickSamples)
+        let flickStroke = flickBuilder.finalizeStroke()
+        let flickBodyW = flickStroke.segments[flickStroke.segments.count / 2].width0
+        XCTAssertEqual(flickStroke.segments.last!.width1 / flickBodyW, 0.65, accuracy: 0.03)
+
+        // 3. Pushing endTaperSpeedGain = 2.5 narrows fast flick down toward ProDraft ~0.35 fine point
+        var proDraftPreset = preset
+        proDraftPreset.endTaperSpeedGain = 2.5
+        let proDraftBuilder = LiveInkStrokeBuilder(tool: .fountain, color: .black, baseWidth: size12, preset: proDraftPreset)
+        proDraftBuilder.appendCoalesced(flickSamples)
+        let proDraftStroke = proDraftBuilder.finalizeStroke()
+        let pdBodyW = proDraftStroke.segments[proDraftStroke.segments.count / 2].width0
+        XCTAssertEqual(proDraftStroke.segments.last!.width1 / pdBodyW, 0.35, accuracy: 0.03)
     }
 }

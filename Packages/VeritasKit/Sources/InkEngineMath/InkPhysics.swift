@@ -68,6 +68,20 @@ public enum InkWidthPhysics {
         }
     }
 
+    private static func cumulativeChords(_ segments: [CubicInkSegment]) -> (arcs: [Double], totalLen: Double) {
+        var arcs = [Double](repeating: 0, count: segments.count + 1)
+        for i in 0..<segments.count {
+            arcs[i + 1] = arcs[i] + max(segments[i].p0.distance(to: segments[i].p1), 0.001)
+        }
+        return (arcs, arcs.last ?? 0.0)
+    }
+
+    /// Maps lift-off speed + `endTaperSpeedGain` to Fountain/Calligraphy end taper floor (0.85 slow -> 0.65 fast, down to 0.35 at high gain).
+    public static func fountainEndTaperFloor(liftOffSpeed: Double, preset: InkCalibrationPreset) -> Double {
+        let speedNorm = min(max(liftOffSpeed / max(preset.velocityReferenceCeiling, 50.0), 0.0), 1.0)
+        return min(max(0.85 - 0.20 * max(preset.endTaperSpeedGain, 0.0) * speedNorm, 0.35), 0.90)
+    }
+
     /// Clamps widths over the first ~0.5x stroke width monotonically non-decreasing so slow initial samples never create a wide start bubble.
     public static func applyStartMonotonicClamp(
         to segments: inout [CubicInkSegment],
@@ -77,11 +91,7 @@ public enum InkWidthPhysics {
         guard tool == .fountain || tool == .calligraphy else { return }
         guard !segments.isEmpty else { return }
 
-        var cumulative = [Double](repeating: 0, count: segments.count + 1)
-        for i in 0..<segments.count {
-            cumulative[i + 1] = cumulative[i] + max(segments[i].p0.distance(to: segments[i].p1), 0.001)
-        }
-        let totalLen = cumulative.last ?? 0
+        let (cumulative, totalLen) = cumulativeChords(segments)
         guard totalLen > 1.0 else { return }
 
         let span = max(0.5 * baseWidth, 4.0)
@@ -105,6 +115,43 @@ public enum InkWidthPhysics {
         }
     }
 
+    /// Clamps widths over the final ~1.0x stroke width (or ~70ms tail) monotonically non-increasing so deceleration at lift-off never creates a wide end bubble.
+    public static func applyEndMonotonicClamp(
+        to segments: inout [CubicInkSegment],
+        tool: InkToolKind,
+        baseWidth: Double,
+        minSpanOverride: Double? = nil
+    ) {
+        guard tool == .fountain || tool == .calligraphy else { return }
+        guard !segments.isEmpty else { return }
+
+        let (cumulative, totalLen) = cumulativeChords(segments)
+        guard totalLen > 1.0 else { return }
+
+        let baseSpan = max(1.0 * baseWidth, 4.0)
+        let timeSpan = minSpanOverride ?? 0.0
+        let targetSpan = min(max(baseSpan, min(timeSpan, max(baseSpan, 2.5 * baseWidth))), totalLen * 0.65)
+        let cutoffArc = totalLen - targetSpan
+
+        var boundaryVertex = 0
+        for v in stride(from: segments.count - 1, through: 0, by: -1) {
+            if cumulative[v] <= cutoffArc {
+                boundaryVertex = v
+                break
+            }
+        }
+        guard boundaryVertex < segments.count else { return }
+
+        var runningMin = segments[boundaryVertex].width0
+        for k in boundaryVertex..<segments.count {
+            runningMin = min(runningMin, segments[k].width1)
+            if k > boundaryVertex {
+                segments[k].width0 = segments[k - 1].width1
+            }
+            segments[k].width1 = runningMin
+        }
+    }
+
     /// Computes clean lift-off / entry taper profile so start and end flow smoothly into circular caps at every stabilization level.
     public static func applyTaper(
         to segments: inout [CubicInkSegment],
@@ -119,12 +166,7 @@ public enum InkWidthPhysics {
         guard tool == .fountain || tool == .calligraphy || tool == .pen else { return }
         guard !segments.isEmpty else { return }
 
-        var cumulative = [Double](repeating: 0, count: segments.count + 1)
-        for i in 0..<segments.count {
-            let chord = segments[i].p0.distance(to: segments[i].p1)
-            cumulative[i + 1] = cumulative[i] + max(chord, 0.001)
-        }
-        let totalLen = cumulative.last ?? 0
+        let (cumulative, totalLen) = cumulativeChords(segments)
         guard totalLen > 1.0 else { return }
 
         let startFloor: Double
@@ -138,9 +180,9 @@ public enum InkWidthPhysics {
             effStartLen = max(0.0, startTaperLength)
             effEndLen = max(0.0, endTaperLength)
         } else {
-            // Width-relative smooth cosine taper for fountain / calligraphy (start ~0.5x width -> 0.82, end ~1.0x width -> 0.70)
+            // Width-relative smooth cosine taper for fountain / calligraphy (start ~0.5x width -> 0.82, end ~1.0x width -> 0.85..0.65)
             startFloor = startFloorOverride ?? InkCalibrationPreset.notabilityDefault.fountainStartTaperFloor
-            endFloor = endFloorOverride ?? 0.70
+            endFloor = endFloorOverride ?? 0.75
             let refW0 = max(segments.first?.width0 ?? 1.0, 1.0)
             let refW1 = max(segments.last?.width1 ?? 1.0, 1.0)
             let rawStart = max(0.0, startTaperLength) * refW0
@@ -546,6 +588,23 @@ public final class LiveInkStrokeBuilder {
         predictedSegments
     }
 
+    private func measureEndWindow(seconds: Double) -> (arc: Double, speed: Double) {
+        let count = committedSamples.count
+        guard count >= 2 else { return (0.0, 0.0) }
+        let endTime = committedSamples[count - 1].timestamp
+        var dist = 0.0
+        var startIdx = count - 1
+        for i in stride(from: count - 1, through: 1, by: -1) {
+            dist += committedSamples[i - 1].position.distance(to: committedSamples[i].position)
+            startIdx = i - 1
+            if (endTime - committedSamples[startIdx].timestamp) >= seconds {
+                break
+            }
+        }
+        let dt = max(endTime - committedSamples[startIdx].timestamp, 1.0 / 240.0)
+        return (dist, min(dist / dt, 1200.0))
+    }
+
     public func finalizeStroke() -> InkStroke {
         predictedSamples.removeAll()
         predictedSegments.removeAll()
@@ -590,13 +649,23 @@ public final class LiveInkStrokeBuilder {
                     all.append(fitCatmullRomSegment(samples: fairedSamples, widths: committedWidths, anchors: anchors, index: i))
                 }
             }
+            let endClampArc = measureEndWindow(seconds: 0.070).arc
+            let liftSpeed = measureEndWindow(seconds: 0.018).speed
+            let fountainEndFloor = InkWidthPhysics.fountainEndTaperFloor(liftOffSpeed: liftSpeed, preset: preset)
             InkWidthPhysics.applyStartMonotonicClamp(to: &all, tool: tool, baseWidth: baseWidth)
+            InkWidthPhysics.applyEndMonotonicClamp(
+                to: &all,
+                tool: tool,
+                baseWidth: baseWidth,
+                minSpanOverride: endClampArc
+            )
             InkWidthPhysics.applyTaper(
                 to: &all,
                 tool: tool,
                 startTaperLength: preset.taperStartLength,
                 endTaperLength: preset.taperEndLength,
-                startFloorOverride: tool == .pen ? nil : preset.fountainStartTaperFloor
+                startFloorOverride: tool == .pen ? nil : preset.fountainStartTaperFloor,
+                endFloorOverride: tool == .pen ? nil : fountainEndFloor
             )
         }
 
