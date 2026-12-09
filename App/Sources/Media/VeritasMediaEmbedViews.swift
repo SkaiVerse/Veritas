@@ -14,7 +14,7 @@ public struct EmbedWebArticleSheet: View {
     public let onEmbed: (String, String) -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @State private var urlText = "https://"
+    @State private var urlText = ""
     @State private var titleText = ""
 
     public init(palette: VeritasThemePalette, onEmbed: @escaping (String, String) -> Void) {
@@ -74,7 +74,7 @@ public struct EmbedVideoSheet: View {
     public let onBrowseFilesVideo: () -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @State private var videoURLText = "https://"
+    @State private var videoURLText = ""
     @State private var videoTitle = ""
     @State private var pickerItem: PhotosPickerItem?
     @State private var isImporting = false
@@ -214,16 +214,40 @@ public struct VeritasInlineWebView: UIViewRepresentable {
         wv.isOpaque = false
         wv.backgroundColor = .clear
         wv.scrollView.contentInsetAdjustmentBehavior = .never
-        wv.load(URLRequest(url: Self.normalizedEmbedURL(url)))
+        loadTarget(in: wv, coordinator: context.coordinator)
         return wv
     }
 
     public func updateUIView(_ uiView: WKWebView, context: Context) {
-        let target = Self.normalizedEmbedURL(url)
-        if uiView.url?.absoluteString != target.absoluteString && context.coordinator.lastLoaded != target.absoluteString {
-            context.coordinator.lastLoaded = target.absoluteString
-            uiView.load(URLRequest(url: target))
+        let sig = url.absoluteString
+        if context.coordinator.lastLoaded != sig {
+            loadTarget(in: uiView, coordinator: context.coordinator)
         }
+    }
+
+    private func loadTarget(in wv: WKWebView, coordinator: Coordinator) {
+        coordinator.lastLoaded = url.absoluteString
+        if let vid = Self.youtubeVideoID(from: url) {
+            // Wrap YouTube iframe in HTTPS baseURL with strict-origin referrer to eliminate Error 153 inside WKWebView
+            let html = """
+            <!doctype html>
+            <html>
+            <head>
+            <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+            <meta name="referrer" content="strict-origin-when-cross-origin">
+            <style>html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden;}iframe{width:100%;height:100%;border:0;}</style>
+            </head>
+            <body>
+            <iframe src="https://www.youtube.com/embed/\(vid)?playsinline=1&rel=0&origin=https://veritasnotes.app" referrerpolicy="strict-origin-when-cross-origin" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen" allowfullscreen></iframe>
+            </body>
+            </html>
+            """
+            wv.loadHTMLString(html, baseURL: URL(string: "https://veritasnotes.app"))
+            return
+        }
+        var req = URLRequest(url: Self.normalizedEmbedURL(url))
+        req.setValue("https://veritasnotes.app/", forHTTPHeaderField: "Referer")
+        wv.load(req)
     }
 
     public func makeCoordinator() -> Coordinator { Coordinator() }
@@ -232,23 +256,31 @@ public struct VeritasInlineWebView: UIViewRepresentable {
         var lastLoaded: String = ""
     }
 
-    /// Converts watch/youtu.be links into clean inline embed URLs so YouTube plays inside the note card.
-    public static func normalizedEmbedURL(_ raw: URL) -> URL {
-        let str = raw.absoluteString
-        if let comps = URLComponents(url: raw, resolvingAgainstBaseURL: false) {
-            let host = (comps.host ?? "").lowercased()
-            if host.contains("youtu.be") {
-                let vid = raw.lastPathComponent
-                if !vid.isEmpty, let u = URL(string: "https://www.youtube.com/embed/\(vid)?playsinline=1") {
-                    return u
-                }
-            } else if host.contains("youtube.com"), comps.path == "/watch",
-                      let vid = comps.queryItems?.first(where: { $0.name == "v" })?.value, !vid.isEmpty,
-                      let u = URL(string: "https://www.youtube.com/embed/\(vid)?playsinline=1") {
-                return u
+    public static func youtubeVideoID(from raw: URL) -> String? {
+        guard let comps = URLComponents(url: raw, resolvingAgainstBaseURL: false) else { return nil }
+        let host = (comps.host ?? "").lowercased()
+        if host.contains("youtu.be") {
+            let vid = comps.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            return vid.isEmpty ? nil : vid
+        }
+        if host.contains("youtube.com") || host.contains("youtube-nocookie.com") {
+            if comps.path == "/watch", let v = comps.queryItems?.first(where: { $0.name == "v" })?.value, !v.isEmpty {
+                return v
+            }
+            let parts = comps.path.split(separator: "/").map(String.init)
+            if parts.count >= 2 && ["embed", "shorts", "live", "v"].contains(parts[0]) {
+                return parts[1]
             }
         }
-        _ = str
+        return nil
+    }
+
+    /// Converts watch/youtu.be/shorts links into clean inline embed URLs so YouTube plays inside the note card.
+    public static func normalizedEmbedURL(_ raw: URL) -> URL {
+        if let vid = youtubeVideoID(from: raw),
+           let u = URL(string: "https://www.youtube.com/embed/\(vid)?playsinline=1&rel=0") {
+            return u
+        }
         return raw
     }
 }

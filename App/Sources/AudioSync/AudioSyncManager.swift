@@ -251,55 +251,95 @@ public final class AudioSyncManager: NSObject, ObservableObject, AVAudioRecorder
         defer { isTranscribing = false }
 
         let asset = AVURLAsset(url: url)
-        let durationSeconds = (try? await asset.load(.duration).seconds) ?? ((try? AVAudioPlayer(contentsOf: url))?.duration ?? 0)
+        var durationSeconds = (try? await asset.load(.duration).seconds) ?? 0
+        if !durationSeconds.isFinite || durationSeconds <= 0.05 {
+            if let file = try? AVAudioFile(forReading: url), file.processingFormat.sampleRate > 0 {
+                durationSeconds = Double(file.length) / file.processingFormat.sampleRate
+            } else {
+                durationSeconds = (try? AVAudioPlayer(contentsOf: url))?.duration ?? 0
+            }
+        }
         AppLogManager.shared.log(.info, category: "AUDIO", "Transcribing \(url.lastPathComponent) (\(Int(durationSeconds))s) via \(recognizer.locale.identifier) (onDeviceSupported=\(recognizer.supportsOnDeviceRecognition))")
 
-        let chunkDurationSeconds: Double = 42.0
-        var allSegments: [AudioTranscriptSegment] = []
+        let chunkDurationSeconds: Double = 15.0
+        let chunkOverlapSeconds: Double = 0.5
+        let chunkStepSeconds = max(5.0, chunkDurationSeconds - chunkOverlapSeconds)
+        var rawWordSegments: [AudioTranscriptSegment] = []
         var lastChunkError: String? = nil
 
-        if durationSeconds > chunkDurationSeconds + 3.0 {
+        if durationSeconds > chunkDurationSeconds + 1.5 {
             var startSec = 0.0
             var chunkIndex = 0
-            while startSec < durationSeconds - 0.3 {
+            var anySliceExported = false
+            while startSec < durationSeconds - 0.15 {
                 let sliceDur = min(chunkDurationSeconds, durationSeconds - startSec)
-                let chunkURL = FileManager.default.temporaryDirectory
+                if sliceDur < 0.15 { break }
+                let pcmURL = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("veritas_chunk_\(UUID().uuidString)_\(chunkIndex).caf")
+                let m4aURL = FileManager.default.temporaryDirectory
                     .appendingPathComponent("veritas_chunk_\(UUID().uuidString)_\(chunkIndex).m4a")
-                defer { try? FileManager.default.removeItem(at: chunkURL) }
+                defer {
+                    try? FileManager.default.removeItem(at: pcmURL)
+                    try? FileManager.default.removeItem(at: m4aURL)
+                }
 
-                let exported = await Self.exportAudioClip(
+                var sliceURL: URL? = nil
+                if Self.exportPCMAudioSlice(
                     sourceURL: url,
                     startSeconds: startSec,
                     durationSeconds: sliceDur,
-                    destinationURL: chunkURL
-                )
-                let targetURL = exported ? chunkURL : url
-                let chunkOffset = exported ? startSec : 0.0
-                let chunkOutcome = await recognizeSingleAudioFile(recognizer: recognizer, fileURL: targetURL, timeOffsetSeconds: chunkOffset)
-                allSegments.append(contentsOf: chunkOutcome.segments)
-                if let err = chunkOutcome.errorMessage, chunkOutcome.segments.isEmpty {
-                    lastChunkError = err
+                    destinationURL: pcmURL
+                ) {
+                    sliceURL = pcmURL
+                } else if await Self.exportAudioClip(
+                    sourceURL: url,
+                    startSeconds: startSec,
+                    durationSeconds: sliceDur,
+                    destinationURL: m4aURL
+                ) {
+                    sliceURL = m4aURL
                 }
-                if !exported {
-                    // Fallback whole file already attempted
-                    break
+
+                if let readyURL = sliceURL {
+                    anySliceExported = true
+                    let chunkOutcome = await recognizeSingleAudioFile(
+                        recognizer: recognizer,
+                        fileURL: readyURL,
+                        timeOffsetSeconds: startSec
+                    )
+                    if !chunkOutcome.segments.isEmpty {
+                        Self.mergeChunkSegments(chunkOutcome.segments, into: &rawWordSegments)
+                    } else if let err = chunkOutcome.errorMessage {
+                        lastChunkError = err
+                    }
+                    AppLogManager.shared.log(.debug, category: "AUDIO", "Chunk \(chunkIndex) [\(Int(startSec))s..\(Int(startSec + sliceDur))s] -> \(chunkOutcome.segments.count) words")
+                } else {
+                    AppLogManager.shared.log(.warning, category: "AUDIO", "Failed exporting audio slice \(chunkIndex) [\(Int(startSec))s..\(Int(startSec + sliceDur))s]")
                 }
-                startSec += chunkDurationSeconds
+
+                startSec += chunkStepSeconds
                 chunkIndex += 1
+            }
+
+            if !anySliceExported {
+                let wholeOutcome = await recognizeSingleAudioFile(recognizer: recognizer, fileURL: url, timeOffsetSeconds: 0)
+                rawWordSegments = wholeOutcome.segments
+                lastChunkError = wholeOutcome.errorMessage
             }
         } else {
             let single = await recognizeSingleAudioFile(recognizer: recognizer, fileURL: url, timeOffsetSeconds: 0)
-            allSegments = single.segments
+            rawWordSegments = single.segments
             lastChunkError = single.errorMessage
         }
 
+        let allSegments = Self.groupTranscriptSegments(rawWordSegments)
         if allSegments.isEmpty {
             let msg = lastChunkError ?? "No speech detected in audio recording."
             lastError = msg
             AppLogManager.shared.log(.warning, category: "AUDIO", msg)
         } else {
             lastError = nil
-            AppLogManager.shared.log(.info, category: "AUDIO", "Transcribed \(allSegments.count) segments across \(Int(durationSeconds))s audio")
+            AppLogManager.shared.log(.info, category: "AUDIO", "Transcribed \(rawWordSegments.count) words -> \(allSegments.count) lines across \(Int(durationSeconds))s audio")
         }
         return allSegments
     }
@@ -307,7 +347,8 @@ public final class AudioSyncManager: NSObject, ObservableObject, AVAudioRecorder
     private final class RecognitionPassState: @unchecked Sendable {
         private let lock = NSLock()
         private var didResume = false
-        private var latestSegments: [AudioTranscriptSegment] = []
+        private var committedSegments: [AudioTranscriptSegment] = []
+        private var currentUtteranceSegments: [AudioTranscriptSegment] = []
         private var task: SFSpeechRecognitionTask?
         private let continuation: CheckedContinuation<(segments: [AudioTranscriptSegment], errorMessage: String?), Never>
 
@@ -327,12 +368,53 @@ public final class AudioSyncManager: NSObject, ObservableObject, AVAudioRecorder
             }
         }
 
-        func recordSegments(_ segments: [AudioTranscriptSegment]) -> Bool {
+        func recordSegments(_ segments: [AudioTranscriptSegment], isFinal: Bool) -> Bool {
             lock.lock()
             defer { lock.unlock() }
             guard !didResume else { return false }
-            latestSegments = segments
+
+            if segments.isEmpty {
+                if isFinal && !currentUtteranceSegments.isEmpty {
+                    committedSegments.append(contentsOf: currentUtteranceSegments)
+                    currentUtteranceSegments = []
+                }
+                return true
+            }
+
+            if let prevFirst = currentUtteranceSegments.first?.startSeconds,
+               let prevLast = currentUtteranceSegments.last?.endSeconds,
+               let newFirst = segments.first?.startSeconds {
+                // Apple's on-device dictation resets bestTranscription across pauses; preserve prior speech.
+                let jumpedForward = newFirst > prevFirst + 0.65
+                let afterPrevEnd = newFirst >= prevLast - 0.25
+                let sharplyShortened = segments.count * 2 <= currentUtteranceSegments.count
+                if jumpedForward && (afterPrevEnd || sharplyShortened) {
+                    committedSegments.append(contentsOf: currentUtteranceSegments)
+                }
+            }
+
+            currentUtteranceSegments = segments
+            if isFinal {
+                committedSegments.append(contentsOf: currentUtteranceSegments)
+                currentUtteranceSegments = []
+            }
             return true
+        }
+
+        private func combinedSegmentsLocked() -> [AudioTranscriptSegment] {
+            var merged = committedSegments + currentUtteranceSegments
+            merged.sort { $0.startSeconds < $1.startSeconds }
+            var deduped: [AudioTranscriptSegment] = []
+            deduped.reserveCapacity(merged.count)
+            for seg in merged {
+                if let last = deduped.last,
+                   abs(seg.startSeconds - last.startSeconds) < 0.18,
+                   seg.text.caseInsensitiveCompare(last.text) == .orderedSame {
+                    continue
+                }
+                deduped.append(seg)
+            }
+            return deduped
         }
 
         func finishIfNeeded(emptyErrorMessage: String?) {
@@ -342,7 +424,7 @@ public final class AudioSyncManager: NSObject, ObservableObject, AVAudioRecorder
                 return
             }
             didResume = true
-            let segs = latestSegments
+            let segs = combinedSegmentsLocked()
             task = nil
             lock.unlock()
             continuation.resume(returning: (segs, segs.isEmpty ? emptyErrorMessage : nil))
@@ -355,12 +437,124 @@ public final class AudioSyncManager: NSObject, ObservableObject, AVAudioRecorder
                 return
             }
             didResume = true
-            let segs = latestSegments
+            let segs = combinedSegmentsLocked()
             let activeTask = task
             task = nil
             lock.unlock()
             activeTask?.cancel()
             continuation.resume(returning: (segs, segs.isEmpty ? "Transcription timed out on audio chunk." : nil))
+        }
+    }
+
+    nonisolated private static func mergeChunkSegments(
+        _ newSegments: [AudioTranscriptSegment],
+        into accumulated: inout [AudioTranscriptSegment]
+    ) {
+        let sorted = newSegments.sorted { $0.startSeconds < $1.startSeconds }
+        let cutoffEnd = accumulated.last?.endSeconds ?? -1.0
+        for seg in sorted {
+            let trimmed = seg.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let midpoint = (seg.startSeconds + max(seg.startSeconds, seg.endSeconds)) * 0.5
+            if cutoffEnd >= 0 && midpoint <= cutoffEnd - 0.08 {
+                if let last = accumulated.last,
+                   last.text.caseInsensitiveCompare(trimmed) == .orderedSame || abs(seg.startSeconds - last.startSeconds) < 0.28 {
+                    continue
+                }
+                if midpoint <= cutoffEnd - 0.18 {
+                    continue
+                }
+            }
+            accumulated.append(AudioTranscriptSegment(
+                startSeconds: seg.startSeconds,
+                endSeconds: max(seg.startSeconds + 0.05, seg.endSeconds),
+                text: trimmed
+            ))
+        }
+    }
+
+    nonisolated private static func groupTranscriptSegments(_ rawWords: [AudioTranscriptSegment]) -> [AudioTranscriptSegment] {
+        guard !rawWords.isEmpty else { return [] }
+        let sorted = rawWords.sorted { $0.startSeconds < $1.startSeconds }
+        var lines: [AudioTranscriptSegment] = []
+        var bufStart = sorted[0].startSeconds
+        var bufEnd = sorted[0].endSeconds
+        var words: [String] = [sorted[0].text]
+
+        func flush() {
+            guard !words.isEmpty else { return }
+            let uniqueStart: Double
+            if let prev = lines.last, bufStart <= prev.startSeconds {
+                uniqueStart = prev.startSeconds + 0.001
+            } else {
+                uniqueStart = bufStart
+            }
+            lines.append(AudioTranscriptSegment(
+                startSeconds: uniqueStart,
+                endSeconds: max(uniqueStart + 0.05, bufEnd),
+                text: words.joined(separator: " ")
+            ))
+            words.removeAll(keepingCapacity: true)
+        }
+
+        for word in sorted.dropFirst() {
+            let gap = word.startSeconds - bufEnd
+            let span = word.endSeconds - bufStart
+            let lastWordEndedSentence = words.last?.last.map { ".?!।".contains($0) } ?? false
+            if gap > 0.65 || span > 5.5 || words.count >= 8 || lastWordEndedSentence {
+                flush()
+                bufStart = word.startSeconds
+            }
+            bufEnd = max(bufEnd, word.endSeconds)
+            words.append(word.text)
+        }
+        flush()
+        return lines
+    }
+
+    nonisolated private static func exportPCMAudioSlice(
+        sourceURL: URL,
+        startSeconds: Double,
+        durationSeconds: Double,
+        destinationURL: URL
+    ) -> Bool {
+        do {
+            let inFile = try AVAudioFile(forReading: sourceURL)
+            let format = inFile.processingFormat
+            let sampleRate = format.sampleRate
+            guard sampleRate > 0, inFile.length > 0 else { return false }
+
+            let startFrame = min(inFile.length, max(0, AVAudioFramePosition((startSeconds * sampleRate).rounded())))
+            let totalTargetFrames = min(
+                inFile.length - startFrame,
+                AVAudioFramePosition((durationSeconds * sampleRate).rounded())
+            )
+            guard totalTargetFrames > 0 else { return false }
+
+            inFile.framePosition = startFrame
+            let outFile = try AVAudioFile(
+                forWriting: destinationURL,
+                settings: format.settings,
+                commonFormat: format.commonFormat,
+                interleaved: format.isInterleaved
+            )
+            let chunkCap: AVAudioFrameCount = 32768
+            guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: chunkCap) else {
+                return false
+            }
+
+            var remaining = totalTargetFrames
+            while remaining > 0 {
+                let toRead = AVAudioFrameCount(min(AVAudioFramePosition(chunkCap), remaining))
+                try inFile.read(into: buffer, frameCount: toRead)
+                if buffer.frameLength == 0 { break }
+                try outFile.write(from: buffer)
+                remaining -= AVAudioFramePosition(buffer.frameLength)
+            }
+            return FileManager.default.fileExists(atPath: destinationURL.path)
+        } catch {
+            AppLogManager.shared.log(.debug, category: "AUDIO", "PCM slice export skipped: \(error.localizedDescription)")
+            return false
         }
     }
 
@@ -454,7 +648,7 @@ public final class AudioSyncManager: NSObject, ObservableObject, AVAudioRecorder
                             text: seg.substring
                         )
                     }
-                    guard state.recordSegments(mapped) else { return }
+                    guard state.recordSegments(mapped, isFinal: result.isFinal) else { return }
                     if result.isFinal {
                         state.finishIfNeeded(emptyErrorMessage: "No speech detected in segment.")
                         return

@@ -13,6 +13,7 @@ public struct PencilSqueezeArchMenu: View {
     @Binding public var eraserRadius: Double
 
     public let palette: VeritasThemePalette
+    public let isDarkPaper: Bool
     public let contentMatchesTheme: Bool
     public let anchorPoint: CGPoint
     public let containerSize: CGSize
@@ -22,13 +23,14 @@ public struct PencilSqueezeArchMenu: View {
     public let onSqueezeToggle: () -> Void
     public let onDismiss: () -> Void
 
-    private enum ArchPopover {
-        case colorPalette
-        case sizePicker
-        case eraserModePicker
+    private enum ArchMode {
+        case tools
+        case colors
+        case sizes
+        case eraserModes
     }
 
-    @State private var activePopover: ArchPopover?
+    @State private var archMode: ArchMode = .tools
     @State private var customColor: Color = .blue
 
     // Exact arc geometry fitted to reference screenshot:
@@ -56,6 +58,7 @@ public struct PencilSqueezeArchMenu: View {
         eraserMode: Binding<EraserMode>,
         eraserRadius: Binding<Double>,
         palette: VeritasThemePalette,
+        isDarkPaper: Bool = false,
         contentMatchesTheme: Bool,
         anchorPoint: CGPoint,
         containerSize: CGSize,
@@ -70,6 +73,7 @@ public struct PencilSqueezeArchMenu: View {
         self._eraserMode = eraserMode
         self._eraserRadius = eraserRadius
         self.palette = palette
+        self.isDarkPaper = isDarkPaper
         self.contentMatchesTheme = contentMatchesTheme
         self.anchorPoint = anchorPoint
         self.containerSize = containerSize
@@ -82,6 +86,8 @@ public struct PencilSqueezeArchMenu: View {
 
     public var body: some View {
         let scale = min(1.0, max(0.74, (containerSize.width - 32.0) / 380.0))
+        let effectiveStart = (archMode == .sizes || archMode == .colors) ? -172.0 : startAngleDeg
+        let effectiveEnd = (archMode == .sizes || archMode == .colors) ? -42.0 : endAngleDeg
         let radius = baseRadius * scale
         let halfBand = baseHalfBand * scale
         let arcCenter = clampedArcCenter(radius: radius, halfBand: halfBand)
@@ -90,24 +96,20 @@ public struct PencilSqueezeArchMenu: View {
             center: arcCenter,
             radius: radius,
             halfBand: halfBand,
-            startAngleDeg: startAngleDeg,
-            endAngleDeg: endAngleDeg
+            startAngleDeg: effectiveStart,
+            endAngleDeg: effectiveEnd
         )
 
         ZStack(alignment: .topLeading) {
-            // Transparent outside tap catcher so tapping away cleanly closes any popover or the arch menu
+            // Transparent outside tap catcher so tapping away cleanly returns or closes the arch menu
             Color.black.opacity(0.001)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
                 .onTapGesture {
-                    if activePopover != nil {
-                        activePopover = nil
-                    } else {
-                        onDismiss()
-                    }
+                    onDismiss()
                 }
 
-            // Curved translucent pill band + subtle radial dividers
+            // Curved translucent pill band
             archShape
                 .fill(.ultraThinMaterial)
                 .overlay(archShape.fill(palette.pillBackground.opacity(palette.isDark ? 0.72 : 0.80)))
@@ -115,80 +117,97 @@ public struct PencilSqueezeArchMenu: View {
                 .shadow(color: Color.black.opacity(palette.isDark ? 0.55 : 0.16), radius: 14, y: 6)
                 .allowsHitTesting(false)
 
-            // Dividers: [Undo] | [Pen, Pencil, Highlighter, Eraser, Lasso] | [Option1, Option2]
-            ArchRadialDividerShape(
-                center: arcCenter,
-                radius: radius,
-                halfBand: halfBand,
-                anglesDeg: [divider1Angle, divider2Angle]
-            )
-            .stroke(palette.pillBorder.opacity(0.9), lineWidth: 1.0)
-            .allowsHitTesting(false)
+            if archMode == .tools {
+                ArchRadialDividerShape(
+                    center: arcCenter,
+                    radius: radius,
+                    halfBand: halfBand,
+                    anglesDeg: [divider1Angle, divider2Angle]
+                )
+                .stroke(palette.pillBorder.opacity(0.9), lineWidth: 1.0)
+                .allowsHitTesting(false)
 
-            // Slot 0: Undo
-            archToolSlot(angleDeg: undoAngle, center: arcCenter, radius: radius, scale: scale, isActive: false) {
-                activePopover = nil
-                onUndo()
-            } icon: {
-                Image(systemName: "arrow.uturn.backward")
-                    .font(.system(size: 18 * scale, weight: .semibold))
-                    .foregroundStyle(canUndo ? palette.pillIcon : palette.secondaryText.opacity(0.45))
+                // Slot 0: Undo
+                archToolSlot(angleDeg: undoAngle, center: arcCenter, radius: radius, scale: scale, isActive: false) {
+                    onUndo()
+                } icon: {
+                    Image(systemName: "arrow.uturn.backward")
+                        .font(.system(size: 18 * scale, weight: .semibold))
+                        .foregroundStyle(canUndo ? palette.pillIcon : palette.secondaryText.opacity(0.45))
+                }
+                .disabled(!canUndo)
+
+                // Slot 1: Pen (re-tapping active Pen brings in-place Sizes arc)
+                archToolSlot(angleDeg: penAngle, center: arcCenter, radius: radius, scale: scale, isActive: isPenActive) {
+                    if isPenActive {
+                        withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) { archMode = .sizes }
+                    } else {
+                        selectPen()
+                    }
+                } icon: {
+                    ToolbarVectorIcon.pen
+                        .rotationEffect(.degrees(-135))
+                        .scaleEffect(scale * 0.96)
+                        .foregroundStyle(isPenActive ? palette.accentBlue : palette.pillIcon)
+                }
+
+                // Slot 2: Pencil (re-tapping active Pencil brings in-place Sizes arc)
+                archToolSlot(angleDeg: pencilAngle, center: arcCenter, radius: radius, scale: scale, isActive: activeTool == .pencil) {
+                    if activeTool == .pencil {
+                        withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) { archMode = .sizes }
+                    } else {
+                        activeTool = .pencil
+                    }
+                } icon: {
+                    ToolbarVectorIcon.pencil
+                        .scaleEffect(scale * 0.96)
+                        .foregroundStyle(activeTool == .pencil ? palette.accentBlue : palette.pillIcon)
+                }
+
+                // Slot 3: Highlighter (re-tapping active Highlighter brings in-place Sizes arc)
+                archToolSlot(angleDeg: highlighterAngle, center: arcCenter, radius: radius, scale: scale, isActive: activeTool == .highlighter) {
+                    if activeTool == .highlighter {
+                        withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) { archMode = .sizes }
+                    } else {
+                        activeTool = .highlighter
+                    }
+                } icon: {
+                    ToolbarVectorIcon.highlighter
+                        .scaleEffect(scale * 0.96)
+                        .foregroundStyle(activeTool == .highlighter ? palette.accentBlue : palette.pillIcon)
+                }
+
+                // Slot 4: Eraser (re-tapping active Eraser brings in-place Eraser Sizes arc)
+                archToolSlot(angleDeg: eraserAngle, center: arcCenter, radius: radius, scale: scale, isActive: activeTool == .eraser) {
+                    if activeTool == .eraser {
+                        withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) { archMode = .sizes }
+                    } else {
+                        activeTool = .eraser
+                    }
+                } icon: {
+                    ToolbarVectorIcon.eraser
+                        .scaleEffect(scale * 0.96)
+                        .foregroundStyle(activeTool == .eraser ? palette.accentBlue : palette.pillIcon)
+                }
+
+                // Slot 5: Lasso
+                archToolSlot(angleDeg: lassoAngle, center: arcCenter, radius: radius, scale: scale, isActive: activeTool == .lasso) {
+                    activeTool = .lasso
+                } icon: {
+                    ToolbarVectorIcon.lasso
+                        .scaleEffect(scale * 0.96)
+                        .foregroundStyle(activeTool == .lasso ? palette.accentBlue : palette.pillIcon)
+                }
+
+                contextualOptionSlot1(angleDeg: option1Angle, center: arcCenter, radius: radius, scale: scale)
+                contextualOptionSlot2(angleDeg: option2Angle, center: arcCenter, radius: radius, scale: scale)
+            } else if archMode == .colors {
+                inPlaceColorsArc(center: arcCenter, radius: radius, halfBand: halfBand, scale: scale, startDeg: effectiveStart, endDeg: effectiveEnd)
+            } else if archMode == .sizes {
+                inPlaceSizesArc(center: arcCenter, radius: radius, halfBand: halfBand, scale: scale, startDeg: effectiveStart, endDeg: effectiveEnd)
+            } else if archMode == .eraserModes {
+                inPlaceEraserModesArc(center: arcCenter, radius: radius, halfBand: halfBand, scale: scale)
             }
-            .disabled(!canUndo)
-
-            // Slot 1: Pen
-            archToolSlot(angleDeg: penAngle, center: arcCenter, radius: radius, scale: scale, isActive: isPenActive) {
-                selectPen()
-            } icon: {
-                ToolbarVectorIcon.pen
-                    .rotationEffect(.degrees(-135))
-                    .scaleEffect(scale * 0.96)
-                    .foregroundStyle(isPenActive ? palette.accentBlue : palette.pillIcon)
-            }
-
-            // Slot 2: Pencil
-            archToolSlot(angleDeg: pencilAngle, center: arcCenter, radius: radius, scale: scale, isActive: activeTool == .pencil) {
-                activePopover = nil
-                activeTool = .pencil
-            } icon: {
-                ToolbarVectorIcon.pencil
-                    .scaleEffect(scale * 0.96)
-                    .foregroundStyle(activeTool == .pencil ? palette.accentBlue : palette.pillIcon)
-            }
-
-            // Slot 3: Highlighter
-            archToolSlot(angleDeg: highlighterAngle, center: arcCenter, radius: radius, scale: scale, isActive: activeTool == .highlighter) {
-                activePopover = nil
-                activeTool = .highlighter
-            } icon: {
-                ToolbarVectorIcon.highlighter
-                    .scaleEffect(scale * 0.96)
-                    .foregroundStyle(activeTool == .highlighter ? palette.accentBlue : palette.pillIcon)
-            }
-
-            // Slot 4: Eraser
-            archToolSlot(angleDeg: eraserAngle, center: arcCenter, radius: radius, scale: scale, isActive: activeTool == .eraser) {
-                activePopover = nil
-                activeTool = .eraser
-            } icon: {
-                ToolbarVectorIcon.eraser
-                    .scaleEffect(scale * 0.96)
-                    .foregroundStyle(activeTool == .eraser ? palette.accentBlue : palette.pillIcon)
-            }
-
-            // Slot 5: Lasso
-            archToolSlot(angleDeg: lassoAngle, center: arcCenter, radius: radius, scale: scale, isActive: activeTool == .lasso) {
-                activePopover = nil
-                activeTool = .lasso
-            } icon: {
-                ToolbarVectorIcon.lasso
-                    .scaleEffect(scale * 0.96)
-                    .foregroundStyle(activeTool == .lasso ? palette.accentBlue : palette.pillIcon)
-            }
-
-            // Contextual Slots 6 & 7 (Circles)
-            contextualOptionSlot1(angleDeg: option1Angle, center: arcCenter, radius: radius, scale: scale)
-            contextualOptionSlot2(angleDeg: option2Angle, center: arcCenter, radius: radius, scale: scale)
         }
         .frame(width: containerSize.width, height: containerSize.height, alignment: .topLeading)
         .modifier(PencilSqueezeToggleFallbackModifier(onSqueezeEnded: onSqueezeToggle))
@@ -237,7 +256,7 @@ public struct PencilSqueezeArchMenu: View {
         if activeTool == .eraser {
             // Eraser: Partial / Whole chooser in pure round circles
             Button {
-                activePopover = (activePopover == .eraserModePicker) ? nil : .eraserModePicker
+                withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) { archMode = .eraserModes }
             } label: {
                 ZStack {
                     Circle()
@@ -253,17 +272,10 @@ public struct PencilSqueezeArchMenu: View {
             }
             .buttonStyle(.plain)
             .position(x: pt.x, y: pt.y)
-            .popover(isPresented: Binding(
-                get: { activePopover == .eraserModePicker },
-                set: { if !$0 { activePopover = nil } }
-            )) {
-                eraserModeCirclesPopover
-            }
         } else if activeTool == .lasso {
             // Lasso Option 1: Freeform circle
             Button {
                 styleState.lassoBoxMode = false
-                activePopover = nil
             } label: {
                 ZStack {
                     Circle()
@@ -280,11 +292,11 @@ public struct PencilSqueezeArchMenu: View {
             .buttonStyle(.plain)
             .position(x: pt.x, y: pt.y)
         } else {
-            // Ink Tools (Pen / Pencil / Highlighter): Color Palette circle
+            // Ink Tools (Pen / Pencil / Highlighter): Color Palette circle (opens in-place swatches arc!)
             let swatch = displaySwatchColor(activeColorBinding.wrappedValue)
             Button {
                 customColor = Color(rgba: swatch)
-                activePopover = (activePopover == .colorPalette) ? nil : .colorPalette
+                withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) { archMode = .colors }
             } label: {
                 ZStack {
                     Circle()
@@ -300,12 +312,6 @@ public struct PencilSqueezeArchMenu: View {
             }
             .buttonStyle(.plain)
             .position(x: pt.x, y: pt.y)
-            .popover(isPresented: Binding(
-                get: { activePopover == .colorPalette },
-                set: { if !$0 { activePopover = nil } }
-            )) {
-                colorPalettePopover
-            }
         }
     }
 
@@ -318,7 +324,6 @@ public struct PencilSqueezeArchMenu: View {
             // Lasso Option 2: Box circle
             Button {
                 styleState.lassoBoxMode = true
-                activePopover = nil
             } label: {
                 ZStack {
                     Circle()
@@ -335,10 +340,10 @@ public struct PencilSqueezeArchMenu: View {
             .buttonStyle(.plain)
             .position(x: pt.x, y: pt.y)
         } else {
-            // Ink / Eraser Size circle (12 Notability presets)
+            // Ink / Eraser Size circle (opens in-place 12-option Sizes arc!)
             let dotDiameter = currentSizeDotDiameter(scale: scale)
             Button {
-                activePopover = (activePopover == .sizePicker) ? nil : .sizePicker
+                withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) { archMode = .sizes }
             } label: {
                 ZStack {
                     Circle()
@@ -357,171 +362,218 @@ public struct PencilSqueezeArchMenu: View {
             }
             .buttonStyle(.plain)
             .position(x: pt.x, y: pt.y)
-            .popover(isPresented: Binding(
-                get: { activePopover == .sizePicker },
-                set: { if !$0 { activePopover = nil } }
-            )) {
-                twelveSizePopover
-            }
         }
     }
 
-    // MARK: - Popovers
+    // MARK: - In-Place Sub-Arc Views (Apple Pencil Pro Video Behavior)
 
-    private var eraserModeCirclesPopover: some View {
-        HStack(spacing: 12) {
-            Button {
-                eraserMode = .whole
-                activePopover = nil
-            } label: {
-                ZStack {
-                    Circle()
-                        .fill(eraserMode == .whole ? palette.accentBlue.opacity(0.24) : palette.cardBackground)
-                        .overlay(Circle().stroke(eraserMode == .whole ? palette.accentBlue : palette.pillBorder, lineWidth: 1.6))
-                        .frame(width: 40, height: 40)
-                    Image(systemName: "scribble")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(eraserMode == .whole ? palette.accentBlue : palette.pillIcon)
-                }
-                .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Whole Eraser")
-
-            Button {
-                eraserMode = .partial
-                activePopover = nil
-            } label: {
-                ZStack {
-                    Circle()
-                        .fill(eraserMode == .partial ? palette.accentBlue.opacity(0.24) : palette.cardBackground)
-                        .overlay(Circle().stroke(eraserMode == .partial ? palette.accentBlue : palette.pillBorder, lineWidth: 1.6))
-                        .frame(width: 40, height: 40)
-                    Image(systemName: "line.diagonal")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(eraserMode == .partial ? palette.accentBlue : palette.pillIcon)
-                }
-                .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Partial Eraser")
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-    }
-
-    private var twelveSizePopover: some View {
+    @ViewBuilder
+    private func inPlaceSizesArc(
+        center: CGPoint,
+        radius: CGFloat,
+        halfBand: CGFloat,
+        scale: CGFloat,
+        startDeg: Double,
+        endDeg: Double
+    ) -> some View {
         let sizes = activeTool == .eraser
             ? InkCalibrationPreset.notabilityEraserRadii
             : InkCalibrationPreset.notabilityPenWidths
         let binding = activeTool == .eraser ? $eraserRadius : activeWidthBinding
+        let totalSlots = sizes.count + 1 // Active tool / back button + 12 sizes along the curved arch
+        let stepDeg = (endDeg - startDeg) / Double(max(1, totalSlots - 1))
 
-        return HStack(spacing: 6) {
-            ForEach(Array(sizes.enumerated()), id: \.offset) { idx, w in
-                let isSelected = abs(binding.wrappedValue - w) < (activeTool == .eraser ? 1.0 : 0.45)
-                let dotDiameter = CGFloat(3.5 + Double(idx) * 1.65)
-                Button {
-                    binding.wrappedValue = w
-                    activePopover = nil
-                } label: {
-                    Circle()
-                        .fill(Color.primary)
-                        .frame(width: dotDiameter, height: dotDiameter)
-                        .frame(width: 28, height: 28)
-                        .background(Circle().stroke(isSelected ? Color.blue : Color.clear, lineWidth: 2))
-                        .frame(width: 34, height: 34)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
+        ArchRadialDividerShape(
+            center: center,
+            radius: radius,
+            halfBand: halfBand,
+            anglesDeg: [startDeg + stepDeg * 0.55]
+        )
+        .stroke(palette.pillBorder.opacity(0.9), lineWidth: 1.0)
+        .allowsHitTesting(false)
+
+        // Leftmost back slot shows active tool icon; re-tapping returns to all tools
+        archToolSlot(angleDeg: startDeg, center: center, radius: radius, scale: scale, isActive: true) {
+            withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) { archMode = .tools }
+        } icon: {
+            Image(systemName: "chevron.left")
+                .font(.system(size: 16 * scale, weight: .bold))
+                .foregroundStyle(palette.accentBlue)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+
+        ForEach(Array(sizes.enumerated()), id: \.offset) { idx, w in
+            let ang = startDeg + stepDeg * Double(idx + 1)
+            let pt = slotPosition(angleDeg: ang, center: center, radius: radius)
+            let isSelected = abs(binding.wrappedValue - w) < (activeTool == .eraser ? 1.0 : 0.45)
+            let dotDiameter = CGFloat(3.2 + Double(idx) * 1.45) * scale
+            Button {
+                binding.wrappedValue = w
+                withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) { archMode = .tools }
+            } label: {
+                ZStack {
+                    if isSelected {
+                        Circle()
+                            .stroke(palette.accentBlue, lineWidth: 2.0)
+                            .frame(width: 24 * scale, height: 24 * scale)
+                    }
+                    Circle()
+                        .fill(palette.pillIcon)
+                        .frame(width: dotDiameter, height: dotDiameter)
+                }
+                .frame(width: 28 * scale, height: 28 * scale)
+                .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .position(x: pt.x, y: pt.y)
+        }
     }
 
-    private var colorPalettePopover: some View {
+    @ViewBuilder
+    private func inPlaceColorsArc(
+        center: CGPoint,
+        radius: CGFloat,
+        halfBand: CGFloat,
+        scale: CGFloat,
+        startDeg: Double,
+        endDeg: Double
+    ) -> some View {
         let colorBinding = activeColorBinding
-        let quickColors = activeTool == .highlighter ? styleState.quickHighlighterColors : styleState.quickPenColors
-        let columns = Array(repeating: GridItem(.fixed(30), spacing: 10), count: 6)
+        let arcColors: [ColorRGBA] = activeTool == .highlighter
+            ? styleState.quickHighlighterColors + [
+                ColorRGBA(hex: "#FF9F0A", alpha: 0.42),
+                ColorRGBA(hex: "#AF52DE", alpha: 0.42),
+                ColorRGBA(hex: "#32ADE6", alpha: 0.42),
+                ColorRGBA(hex: "#FF375F", alpha: 0.42)
+            ]
+            : styleState.quickPenColors + [
+                ColorRGBA(hex: "#FF9F0A"),
+                ColorRGBA(hex: "#AF52DE"),
+                ColorRGBA(hex: "#32ADE6"),
+                ColorRGBA(hex: "#8E8E93")
+            ]
+        // Slots: [< Back] + [arcColors] + [Rainbow ColorPicker right on the arch end]
+        let totalSlots = arcColors.count + 2
+        let stepDeg = (endDeg - startDeg) / Double(max(1, totalSlots - 1))
 
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                ForEach(quickColors, id: \.self) { c in
-                    let isSel = colorsMatch(c, colorBinding.wrappedValue)
-                    let disp = displaySwatchColor(c)
-                    Button {
-                        colorBinding.wrappedValue = c
-                        activePopover = nil
-                    } label: {
+        ArchRadialDividerShape(
+            center: center,
+            radius: radius,
+            halfBand: halfBand,
+            anglesDeg: [startDeg + stepDeg * 0.55]
+        )
+        .stroke(palette.pillBorder.opacity(0.9), lineWidth: 1.0)
+        .allowsHitTesting(false)
+
+        archToolSlot(angleDeg: startDeg, center: center, radius: radius, scale: scale, isActive: true) {
+            withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) { archMode = .tools }
+        } icon: {
+            Image(systemName: "chevron.left")
+                .font(.system(size: 16 * scale, weight: .bold))
+                .foregroundStyle(palette.accentBlue)
+        }
+
+        ForEach(Array(arcColors.enumerated()), id: \.offset) { idx, raw in
+            let ang = startDeg + stepDeg * Double(idx + 1)
+            let pt = slotPosition(angleDeg: ang, center: center, radius: radius)
+            let isSel = colorsMatch(raw, colorBinding.wrappedValue)
+            let disp = displaySwatchColor(raw)
+            Button {
+                colorBinding.wrappedValue = raw
+                withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) { archMode = .tools }
+            } label: {
+                Circle()
+                    .fill(Color(rgba: disp))
+                    .frame(width: 24 * scale, height: 24 * scale)
+                    .overlay(
                         Circle()
-                            .fill(Color(rgba: disp))
-                            .frame(width: 26, height: 26)
-                            .overlay(
-                                Circle()
-                                    .stroke(isSel ? palette.accentBlue : Color.primary.opacity(0.22), lineWidth: isSel ? 2.5 : 1)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                Spacer(minLength: 4)
-
-                ZStack {
-                    Circle()
-                        .strokeBorder(
-                            AngularGradient(
-                                gradient: Gradient(colors: [.red, .orange, .yellow, .green, .cyan, .blue, .purple, .pink, .red]),
-                                center: .center
-                            ),
-                            lineWidth: 2.5
-                        )
-                        .frame(width: 26, height: 26)
-                    ColorPicker("", selection: $customColor, supportsOpacity: false)
-                        .labelsHidden()
-                        .opacity(0.015)
-                        .frame(width: 30, height: 30)
-                        .onChange(of: customColor) { _, picked in
-                            let ui = UIColor(picked)
-                            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
-                            ui.getRed(&r, green: &g, blue: &b, alpha: &a)
-                            colorBinding.wrappedValue = ColorRGBA(
-                                r: Double(r),
-                                g: Double(g),
-                                b: Double(b),
-                                a: activeTool == .highlighter ? 0.42 : 1.0
-                            )
-                            onColorPickCustom(picked)
-                        }
-                }
+                            .stroke(isSel ? palette.accentBlue : (palette.isDark ? Color.white.opacity(0.45) : Color.black.opacity(0.22)), lineWidth: isSel ? 2.4 : 1.0)
+                    )
+                    .frame(width: 30 * scale, height: 30 * scale)
+                    .contentShape(Circle())
             }
+            .buttonStyle(.plain)
+            .position(x: pt.x, y: pt.y)
+        }
 
-            Divider()
-
-            LazyVGrid(columns: columns, spacing: 10) {
-                ForEach(ToolbarToolStyleState.palette24Hex, id: \.self) { hex in
-                    let raw = activeTool == .highlighter
-                        ? ColorRGBA(hex: hex, alpha: 0.42)
-                        : ColorRGBA(hex: hex)
-                    let isSel = colorsMatch(raw, colorBinding.wrappedValue)
-                    let disp = displaySwatchColor(raw)
-                    Button {
-                        colorBinding.wrappedValue = raw
-                        activePopover = nil
-                    } label: {
-                        Circle()
-                            .fill(Color(rgba: disp))
-                            .frame(width: 26, height: 26)
-                            .overlay(
-                                Circle()
-                                    .stroke(isSel ? palette.accentBlue : Color.primary.opacity(0.22), lineWidth: isSel ? 2.5 : 1)
-                            )
-                    }
-                    .buttonStyle(.plain)
+        // Native Rainbow ColorPicker anchored directly at the rightmost slot ON the curved arch
+        let rainbowPt = slotPosition(angleDeg: endDeg, center: center, radius: radius)
+        ZStack {
+            Circle()
+                .strokeBorder(
+                    AngularGradient(
+                        gradient: Gradient(colors: [.red, .orange, .yellow, .green, .cyan, .blue, .purple, .pink, .red]),
+                        center: .center
+                    ),
+                    lineWidth: 2.6
+                )
+                .frame(width: 25 * scale, height: 25 * scale)
+            ColorPicker("", selection: $customColor, supportsOpacity: false)
+                .labelsHidden()
+                .opacity(0.015)
+                .frame(width: 32 * scale, height: 32 * scale)
+                .onChange(of: customColor) { _, picked in
+                    let ui = UIColor(picked)
+                    var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
+                    ui.getRed(&r, green: &g, blue: &b, alpha: &a)
+                    colorBinding.wrappedValue = ColorRGBA(
+                        r: Double(r),
+                        g: Double(g),
+                        b: Double(b),
+                        a: activeTool == .highlighter ? 0.42 : 1.0
+                    )
+                    onColorPickCustom(picked)
                 }
+        }
+        .frame(width: 32 * scale, height: 32 * scale)
+        .position(x: rainbowPt.x, y: rainbowPt.y)
+    }
+
+    @ViewBuilder
+    private func inPlaceEraserModesArc(center: CGPoint, radius: CGFloat, halfBand: CGFloat, scale: CGFloat) -> some View {
+        archToolSlot(angleDeg: undoAngle, center: center, radius: radius, scale: scale, isActive: true) {
+            withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) { archMode = .tools }
+        } icon: {
+            Image(systemName: "chevron.left")
+                .font(.system(size: 16 * scale, weight: .bold))
+                .foregroundStyle(palette.accentBlue)
+        }
+
+        let d = 32.0 * scale
+        let wholePt = slotPosition(angleDeg: option1Angle, center: center, radius: radius)
+        Button {
+            eraserMode = .whole
+            withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) { archMode = .tools }
+        } label: {
+            ZStack {
+                Circle()
+                    .fill(eraserMode == .whole ? palette.accentBlue.opacity(0.24) : palette.cardBackground)
+                    .overlay(Circle().stroke(eraserMode == .whole ? palette.accentBlue : palette.pillBorder, lineWidth: 1.6))
+                    .frame(width: d, height: d)
+                Image(systemName: "scribble")
+                    .font(.system(size: 14 * scale, weight: .semibold))
+                    .foregroundStyle(eraserMode == .whole ? palette.accentBlue : palette.pillIcon)
             }
         }
-        .padding(14)
-        .frame(width: 260)
+        .buttonStyle(.plain)
+        .position(x: wholePt.x, y: wholePt.y)
+
+        let partialPt = slotPosition(angleDeg: option2Angle, center: center, radius: radius)
+        Button {
+            eraserMode = .partial
+            withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) { archMode = .tools }
+        } label: {
+            ZStack {
+                Circle()
+                    .fill(eraserMode == .partial ? palette.accentBlue.opacity(0.24) : palette.cardBackground)
+                    .overlay(Circle().stroke(eraserMode == .partial ? palette.accentBlue : palette.pillBorder, lineWidth: 1.6))
+                    .frame(width: d, height: d)
+                Image(systemName: "line.diagonal")
+                    .font(.system(size: 14 * scale, weight: .semibold))
+                    .foregroundStyle(eraserMode == .partial ? palette.accentBlue : palette.pillIcon)
+            }
+        }
+        .buttonStyle(.plain)
+        .position(x: partialPt.x, y: partialPt.y)
     }
 
     // MARK: - Synced Tool State Helpers
@@ -531,7 +583,6 @@ public struct PencilSqueezeArchMenu: View {
     }
 
     private func selectPen() {
-        activePopover = nil
         switch styleState.penStyle {
         case .fountain: activeTool = .fountain
         case .calligraphy: activeTool = .calligraphy
@@ -556,7 +607,7 @@ public struct PencilSqueezeArchMenu: View {
     }
 
     private func displaySwatchColor(_ color: ColorRGBA) -> ColorRGBA {
-        if palette.isDark && contentMatchesTheme && activeTool != .highlighter {
+        if isDarkPaper && contentMatchesTheme && activeTool != .highlighter {
             return color.invertedForDarkPaper()
         }
         return color

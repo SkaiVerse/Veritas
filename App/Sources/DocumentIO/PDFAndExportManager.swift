@@ -5,39 +5,140 @@ import DocumentModel
 
 /// Handles importing PDFs onto document pages and exporting crisp vector PDFs & JSON notes.
 public enum PDFAndExportManager {
+    public static func isPageEmpty(_ pageIndex: Int, in document: VeritasDocument) -> Bool {
+        guard document.pages.indices.contains(pageIndex) else { return true }
+        if document.pages[pageIndex].pdfAssetFilename != nil { return false }
+        if document.strokes.contains(where: { $0.pageIndex == pageIndex }) { return false }
+        if document.shapes.contains(where: { $0.pageIndex == pageIndex }) { return false }
+        if document.tapes.contains(where: { $0.pageIndex == pageIndex }) { return false }
+        if document.textBoxes.contains(where: { $0.pageIndex == pageIndex }) { return false }
+        if document.images.contains(where: { $0.pageIndex == pageIndex }) { return false }
+        if document.stickers.contains(where: { $0.pageIndex == pageIndex }) { return false }
+        if document.mediaEmbeds.contains(where: { $0.pageIndex == pageIndex }) { return false }
+        return true
+    }
+
+    @discardableResult
     public static func appendPDFPages(
         pdfURL: URL,
         to document: inout VeritasDocument,
-        assetDirectory: URL
-    ) throws {
+        assetDirectory: URL,
+        preferredInsertionPage: Int? = nil,
+        whiteboardVisibleCenter: Vec2? = nil
+    ) throws -> Int {
         try FileManager.default.createDirectory(at: assetDirectory, withIntermediateDirectories: true)
-        let filename = pdfURL.lastPathComponent
-        let dest = assetDirectory.appendingPathComponent(filename)
-        if !FileManager.default.fileExists(atPath: dest.path) {
-            try FileManager.default.copyItem(at: pdfURL, to: dest)
+        let baseName = pdfURL.lastPathComponent
+        var filename = baseName
+        var dest = assetDirectory.appendingPathComponent(filename)
+        if FileManager.default.fileExists(atPath: dest.path) {
+            let stem = pdfURL.deletingPathExtension().lastPathComponent
+            let ext = pdfURL.pathExtension.isEmpty ? "pdf" : pdfURL.pathExtension
+            filename = "\(stem)_\(UUID().uuidString.prefix(6)).\(ext)"
+            dest = assetDirectory.appendingPathComponent(filename)
         }
+        try FileManager.default.copyItem(at: pdfURL, to: dest)
 
-        guard let pdf = PDFDocument(url: dest) else {
+        guard let pdf = PDFDocument(url: dest), pdf.pageCount > 0 else {
             throw NSError(domain: "VeritasDocumentIO", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid PDF document"])
         }
 
+        var importedPages: [VeritasPage] = []
+        let targetWidth = (document.layoutMode == .whiteboard) ? 520.0 : (document.pages.first?.width ?? 612.0)
         for pageIdx in 0..<pdf.pageCount {
             guard let pdfPage = pdf.page(at: pageIdx) else { continue }
             let crop = pdfPage.bounds(for: .cropBox)
             let isRotated = (pdfPage.rotation % 180 != 0)
             let uprightW = isRotated ? crop.height : crop.width
             let uprightH = isRotated ? crop.width : crop.height
-            let targetWidth = 612.0
             let aspect = uprightH / max(uprightW, 1)
             let scaledHeight = targetWidth * aspect
-            document.pages.append(VeritasPage(
-                index: document.pages.count,
+            importedPages.append(VeritasPage(
+                index: pageIdx,
                 width: targetWidth,
                 height: scaledHeight,
                 pdfAssetFilename: filename,
                 pdfPageIndex: pageIdx
             ))
         }
+        guard !importedPages.isEmpty else { return 0 }
+
+        if document.layoutMode == .whiteboard {
+            let center = whiteboardVisibleCenter ?? Vec2(400, 400)
+            let firstH = importedPages[0].height
+            var runY = center.y - firstH * 0.5
+            let startX = center.x - targetWidth * 0.5
+            let startIdx = document.pages.count
+            for i in importedPages.indices {
+                importedPages[i].index = startIdx + i
+                importedPages[i].originX = startX
+                importedPages[i].originY = runY
+                runY += importedPages[i].height + 16.0
+            }
+            document.pages.append(contentsOf: importedPages)
+            return startIdx
+        }
+
+        // Paged notes: insert PDF at the next empty page (even Page 1) and push empty pages below it
+        let startSearch = max(0, min(preferredInsertionPage ?? 0, max(0, document.pages.count - 1)))
+        let insertIdx: Int
+        if let emptyFromCurrent = (startSearch..<document.pages.count).first(where: { isPageEmpty($0, in: document) }) {
+            insertIdx = emptyFromCurrent
+        } else if let anyEmpty = document.pages.indices.first(where: { isPageEmpty($0, in: document) }) {
+            insertIdx = anyEmpty
+        } else {
+            insertIdx = document.pages.count
+        }
+
+        let deltaPages = importedPages.count
+        let deltaY = importedPages.reduce(0.0) { $0 + $1.height + 16.0 }
+
+        if insertIdx < document.pages.count {
+            for idx in document.strokes.indices where document.strokes[idx].pageIndex >= insertIdx {
+                document.strokes[idx].pageIndex += deltaPages
+                for sIdx in document.strokes[idx].segments.indices {
+                    document.strokes[idx].segments[sIdx].p0.y += deltaY
+                    document.strokes[idx].segments[sIdx].cp1.y += deltaY
+                    document.strokes[idx].segments[sIdx].cp2.y += deltaY
+                    document.strokes[idx].segments[sIdx].p1.y += deltaY
+                }
+                document.strokes[idx].recomputeBounds()
+            }
+            for idx in document.shapes.indices where document.shapes[idx].pageIndex >= insertIdx {
+                document.shapes[idx].pageIndex += deltaPages
+                document.shapes[idx].rect.y += deltaY
+                if let ls = document.shapes[idx].lineStart { document.shapes[idx].lineStart = Vec2(ls.x, ls.y + deltaY) }
+                if let le = document.shapes[idx].lineEnd { document.shapes[idx].lineEnd = Vec2(le.x, le.y + deltaY) }
+                if let cp = document.shapes[idx].controlPoint { document.shapes[idx].controlPoint = Vec2(cp.x, cp.y + deltaY) }
+            }
+            for idx in document.tapes.indices where document.tapes[idx].pageIndex >= insertIdx {
+                document.tapes[idx].pageIndex += deltaPages
+                document.tapes[idx].start.y += deltaY
+                document.tapes[idx].end.y += deltaY
+                document.tapes[idx].points = document.tapes[idx].points.map { Vec2($0.x, $0.y + deltaY) }
+            }
+            for idx in document.textBoxes.indices where document.textBoxes[idx].pageIndex >= insertIdx {
+                document.textBoxes[idx].pageIndex += deltaPages
+                document.textBoxes[idx].rect.y += deltaY
+            }
+            for idx in document.images.indices where document.images[idx].pageIndex >= insertIdx {
+                document.images[idx].pageIndex += deltaPages
+                document.images[idx].rect.y += deltaY
+            }
+            for idx in document.stickers.indices where document.stickers[idx].pageIndex >= insertIdx {
+                document.stickers[idx].pageIndex += deltaPages
+                document.stickers[idx].rect.y += deltaY
+            }
+            for idx in document.mediaEmbeds.indices where document.mediaEmbeds[idx].pageIndex >= insertIdx {
+                document.mediaEmbeds[idx].pageIndex += deltaPages
+                document.mediaEmbeds[idx].rect.y += deltaY
+            }
+        }
+
+        document.pages.insert(contentsOf: importedPages, at: insertIdx)
+        for i in document.pages.indices {
+            document.pages[i].index = i
+        }
+        return insertIdx
     }
 
     private struct VeritasPortableBundle: Codable {
@@ -102,9 +203,15 @@ public enum PDFAndExportManager {
         assetDirectory: URL
     ) -> Data {
         let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 612, height: 792))
+        let hasAnyNonEmpty = document.pages.indices.contains { !isPageEmpty($0, in: document) }
         return renderer.pdfData { ctx in
             var cumulativeY = 0.0
             for (idx, page) in document.pages.enumerated() {
+                let pageH = page.height
+                if hasAnyNonEmpty && isPageEmpty(idx, in: document) {
+                    cumulativeY += pageH + 16.0
+                    continue
+                }
                 let pageRect = CGRect(x: 0, y: 0, width: page.width, height: page.height)
                 ctx.beginPage(withBounds: pageRect, pageInfo: [:])
                 let cg = ctx.cgContext
@@ -133,7 +240,7 @@ public enum PDFAndExportManager {
                         in: cg,
                         rect: pageRect,
                         pattern: document.paperPattern,
-                        isDark: document.paperColor == .dark,
+                        isDark: document.paperColor.isDarkPaper,
                         narrowMargins: document.narrowMargins
                     )
                 }
@@ -240,6 +347,36 @@ public enum PDFAndExportManager {
         }
     }
 
+    /// Exports non-empty pages as high-resolution PNG images (skipping blank pages unless all pages are blank).
+    public static func exportPageImages(
+        document: VeritasDocument,
+        assetDirectory: URL
+    ) -> [Data] {
+        let pdfData = exportVectorPDF(document: document, assetDirectory: assetDirectory)
+        guard let pdf = PDFDocument(data: pdfData) else { return [] }
+        var imagesData: [Data] = []
+        for idx in 0..<pdf.pageCount {
+            guard let page = pdf.page(at: idx) else { continue }
+            let box = page.bounds(for: .cropBox)
+            let targetW = max(1024.0, min(2048.0, box.width * 2.0))
+            let scale = targetW / max(box.width, 1)
+            let size = CGSize(width: targetW, height: box.height * scale)
+            let renderer = UIGraphicsImageRenderer(size: size)
+            let img = renderer.image { ctx in
+                let cg = ctx.cgContext
+                UIColor.white.setFill()
+                cg.fill(CGRect(origin: .zero, size: size))
+                cg.translateBy(x: 0, y: size.height)
+                cg.scaleBy(x: scale, y: -scale)
+                page.draw(with: .cropBox, to: cg)
+            }
+            if let png = img.pngData() {
+                imagesData.append(png)
+            }
+        }
+        return imagesData
+    }
+
     private static func drawTemplatePattern(
         in cg: CGContext,
         rect: CGRect,
@@ -304,6 +441,115 @@ public enum PDFAndExportManager {
                 cg.move(to: CGPoint(x: rect.minX, y: y))
                 cg.addLine(to: CGPoint(x: rect.maxX, y: y))
                 y += step
+            }
+            cg.strokePath()
+        case .music:
+            let m = rect.width * 0.085
+            cg.setStrokeColor(lineColor.cgColor)
+            cg.setLineWidth(0.75)
+            var topY = rect.minY + 56.0
+            while topY + 24.8 < rect.maxY - 24.0 {
+                for line in 0..<5 {
+                    let y = topY + CGFloat(line) * 6.2
+                    cg.move(to: CGPoint(x: rect.minX + m, y: y))
+                    cg.addLine(to: CGPoint(x: rect.maxX - m, y: y))
+                }
+                topY += 56.8
+            }
+            cg.strokePath()
+        case .checklist:
+            let m = rect.width * (narrowMargins ? 0.05 : 0.085)
+            let step: CGFloat = 28.0
+            let boxSize: CGFloat = step * 0.48
+            cg.setStrokeColor(lineColor.cgColor)
+            cg.setLineWidth(0.75)
+            var y = rect.minY + 64.0
+            while y < rect.maxY - 20.0 {
+                cg.move(to: CGPoint(x: rect.minX + m + boxSize + 10.0, y: y))
+                cg.addLine(to: CGPoint(x: rect.maxX - m, y: y))
+                cg.addRect(CGRect(x: rect.minX + m, y: y - boxSize * 0.85, width: boxSize, height: boxSize))
+                y += step
+            }
+            cg.strokePath()
+        case .penmanship:
+            let m = rect.width * 0.075
+            let row: CGFloat = 48.0
+            cg.setStrokeColor(lineColor.cgColor)
+            cg.setLineWidth(0.85)
+            var y = rect.minY + 56.0
+            while y + row < rect.maxY - 18.0 {
+                cg.move(to: CGPoint(x: rect.minX + m, y: y))
+                cg.addLine(to: CGPoint(x: rect.maxX - m, y: y))
+                cg.move(to: CGPoint(x: rect.minX + m, y: y + row * 0.84))
+                cg.addLine(to: CGPoint(x: rect.maxX - m, y: y + row * 0.84))
+                y += row + 20.0
+            }
+            cg.strokePath()
+            cg.setLineDash(phase: 0, lengths: [4, 4])
+            y = rect.minY + 56.0
+            while y + row < rect.maxY - 18.0 {
+                cg.move(to: CGPoint(x: rect.minX + m, y: y + row * 0.42))
+                cg.addLine(to: CGPoint(x: rect.maxX - m, y: y + row * 0.42))
+                y += row + 20.0
+            }
+            cg.strokePath()
+        case .dayPlanner:
+            let m = rect.width * 0.075
+            let top = rect.minY + 56.0
+            let bottom = rect.maxY - 44.0
+            let gutter = rect.minX + m + (rect.width - m * 2) * 0.56
+            let row = max(14.0, (bottom - top) / 14.0)
+            cg.setStrokeColor(lineColor.cgColor)
+            cg.setLineWidth(0.75)
+            var y = top
+            while y <= bottom + 1 {
+                cg.move(to: CGPoint(x: rect.minX + m, y: y))
+                cg.addLine(to: CGPoint(x: rect.maxX - m, y: y))
+                y += row
+            }
+            cg.strokePath()
+            cg.setStrokeColor(UIColor.systemRed.withAlphaComponent(isDark ? 0.42 : 0.35).cgColor)
+            cg.setLineWidth(1.0)
+            cg.move(to: CGPoint(x: gutter, y: top))
+            cg.addLine(to: CGPoint(x: gutter, y: bottom))
+            cg.strokePath()
+        case .weekPlanner:
+            let m = rect.width * 0.07
+            let area = CGRect(x: rect.minX + m, y: rect.minY + 56.0, width: max(40, rect.width - m * 2), height: max(40, rect.height - 96.0))
+            let cw = area.width / 2.0
+            let ch = area.height / 4.0
+            cg.setStrokeColor(lineColor.cgColor)
+            cg.setLineWidth(0.85)
+            for c in 0..<2 {
+                for r in 0..<4 {
+                    let cell = CGRect(x: area.minX + CGFloat(c) * cw + 4, y: area.minY + CGFloat(r) * ch + 4, width: cw - 8, height: ch - 8)
+                    cg.addRect(cell)
+                    let hdr = cell.minY + min(cell.height * 0.28, 18.0)
+                    cg.move(to: CGPoint(x: cell.minX, y: hdr))
+                    cg.addLine(to: CGPoint(x: cell.maxX, y: hdr))
+                }
+            }
+            cg.strokePath()
+        case .storyboard:
+            let m = rect.width * 0.08
+            let area = CGRect(x: rect.minX + m, y: rect.minY + 56.0, width: max(40, rect.width - m * 2), height: max(40, rect.height - 96.0))
+            let cw = area.width / 2.0
+            let ch = area.height / 3.0
+            cg.setStrokeColor(lineColor.cgColor)
+            cg.setLineWidth(0.9)
+            for c in 0..<2 {
+                for r in 0..<3 {
+                    let frameW = max(12, cw - 12)
+                    let frameH = max(10, (ch - 20) * 0.72)
+                    let fx = area.minX + CGFloat(c) * cw + 6
+                    let fy = area.minY + CGFloat(r) * ch + 6
+                    cg.addRect(CGRect(x: fx, y: fy, width: frameW, height: frameH))
+                    let lineY = fy + frameH + 8
+                    if lineY < area.minY + CGFloat(r + 1) * ch {
+                        cg.move(to: CGPoint(x: fx, y: lineY))
+                        cg.addLine(to: CGPoint(x: fx + frameW, y: lineY))
+                    }
+                }
             }
             cg.strokePath()
         }
@@ -402,7 +648,11 @@ public enum PDFAndExportManager {
             }
         }
 
-        if !shape.erasedPaths.isEmpty {
+        let needsTransparency = !shape.erasedPaths.isEmpty || shape.toolKind == .highlighter || shape.strokeColor.a < 0.99
+        if needsTransparency {
+            if shape.toolKind == .highlighter || shape.strokeColor.a < 0.99 {
+                cg.setAlpha(CGFloat(shape.strokeColor.a))
+            }
             cg.beginTransparencyLayer(auxiliaryInfo: nil)
         }
         if let fill = shape.fillColor, shape.kind != .connector && shape.kind != .arrow {
@@ -412,7 +662,10 @@ public enum PDFAndExportManager {
         }
         if shape.strokeWidth > 0 {
             cg.addPath(path)
-            cg.setStrokeColor(UIColor(rgba: shape.strokeColor).cgColor)
+            let drawCol = (shape.toolKind == .highlighter || shape.strokeColor.a < 0.99)
+                ? ColorRGBA(r: shape.strokeColor.r, g: shape.strokeColor.g, b: shape.strokeColor.b, a: 1.0)
+                : shape.strokeColor
+            cg.setStrokeColor(UIColor(rgba: drawCol).cgColor)
             let sw = CGFloat(shape.strokeWidth)
             cg.setLineWidth(sw)
             cg.setLineCap(.round)
@@ -440,6 +693,8 @@ public enum PDFAndExportManager {
                 }
                 cg.strokePath()
             }
+        }
+        if needsTransparency {
             cg.endTransparencyLayer()
         }
 
