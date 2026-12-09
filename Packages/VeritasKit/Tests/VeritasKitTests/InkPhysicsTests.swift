@@ -721,4 +721,64 @@ final class InkPhysicsTests: XCTestCase {
         ])
         XCTAssertTrue(b.currentPredictedSegments().isEmpty)
     }
+
+    func testCommitCWobbleSmootherToggleDefaultOffAndSpeedThresholds() {
+        let defaultPreset = InkCalibrationPreset.notabilityDefault
+        XCTAssertFalse(defaultPreset.enableWobbleSmoother)
+
+        // 1. Slow trembling stroke (~15 view pt/s < speed_floor 25): wobble smoother dampens jitter significantly
+        //    at both 100% and 488% zoom, across both 120Hz and 240Hz rates.
+        func maxLateralDeviation(enableWobble: Bool, zoom: Double, hz: Double) -> Double {
+            var smoother = TimeWindowWobbleSmoother()
+            var maxDev = 0.0
+            let steps = Int(hz * 0.4)
+            let dt = 1.0 / hz
+            let viewSpeed = 15.0
+            for i in 0...steps {
+                let t = Double(i) * dt
+                let vx = Double(i) * (viewSpeed * dt)
+                let jitterView = (i % 2 == 0 ? 1.4 : -1.4)
+                let raw = Vec2(vx / zoom, (50.0 + jitterView) / zoom)
+                let out = enableWobble ? smoother.update(
+                    position: raw,
+                    timestamp: t,
+                    zoomScale: zoom,
+                    timeout: defaultPreset.wobbleTimeoutSeconds,
+                    speedFloor: defaultPreset.wobbleSpeedFloor,
+                    speedCeiling: defaultPreset.wobbleSpeedCeiling
+                ) : raw
+                if i >= Int(hz * 0.08) {
+                    maxDev = max(maxDev, abs(out.y * zoom - 50.0))
+                }
+            }
+            return maxDev
+        }
+
+        let off100 = maxLateralDeviation(enableWobble: false, zoom: 1.0, hz: 240.0)
+        let on100 = maxLateralDeviation(enableWobble: true, zoom: 1.0, hz: 240.0)
+        let on488 = maxLateralDeviation(enableWobble: true, zoom: 4.88, hz: 240.0)
+        let on120Hz = maxLateralDeviation(enableWobble: true, zoom: 1.0, hz: 120.0)
+        XCTAssertGreaterThan(off100, 1.3)
+        XCTAssertLessThan(on100, 0.10)
+        XCTAssertEqual(on100, on488, accuracy: 0.05)
+        XCTAssertLessThan(on120Hz, 0.10)
+
+        // 2. Fast writing speed (~300 view pt/s >> speed_ceiling 145): zero lag, passes raw positions cleanly
+        var fastSmoother = TimeWindowWobbleSmoother()
+        for i in 0..<25 {
+            let t = Double(i) * (1.0 / 240.0)
+            let raw = Vec2(Double(i) * (300.0 / 240.0), 80.0 + sin(Double(i) * 0.3) * 4.0)
+            let out = fastSmoother.update(
+                position: raw,
+                timestamp: t,
+                zoomScale: 1.0,
+                timeout: defaultPreset.wobbleTimeoutSeconds,
+                speedFloor: defaultPreset.wobbleSpeedFloor,
+                speedCeiling: defaultPreset.wobbleSpeedCeiling
+            )
+            if i >= 14 {
+                XCTAssertEqual(out.distance(to: raw), 0.0, accuracy: 0.01)
+            }
+        }
+    }
 }

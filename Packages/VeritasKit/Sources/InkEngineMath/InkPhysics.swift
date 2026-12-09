@@ -377,7 +377,15 @@ public final class LiveInkStrokeBuilder {
         let cornerAnchorMinDist = max(0.08, min(0.90, 0.45 / z))
 
         for raw in samples {
-            let filtered = pointFilter.filter(sample: raw, stabilizationStrength: preset.stabilizationStrength, zoomScale: z)
+            let filtered = pointFilter.filter(
+                sample: raw,
+                stabilizationStrength: preset.stabilizationStrength,
+                zoomScale: z,
+                enableWobbleSmoother: preset.enableWobbleSmoother,
+                wobbleTimeoutSeconds: preset.wobbleTimeoutSeconds,
+                wobbleSpeedFloor: preset.wobbleSpeedFloor,
+                wobbleSpeedCeiling: preset.wobbleSpeedCeiling
+            )
 
             guard let prevFiltered = lastFilteredSample else {
                 // Seed initial width from mid-writing speed (not 0) until the first real segment arrives
@@ -899,7 +907,15 @@ public final class LiveInkStrokeBuilder {
         var predTotalArc = 0.0
 
         for p in predictedSamples {
-            let f = tempFilter.filter(sample: p, stabilizationStrength: preset.stabilizationStrength, zoomScale: safeZoom)
+            let f = tempFilter.filter(
+                sample: p,
+                stabilizationStrength: preset.stabilizationStrength,
+                zoomScale: safeZoom,
+                enableWobbleSmoother: preset.enableWobbleSmoother,
+                wobbleTimeoutSeconds: preset.wobbleTimeoutSeconds,
+                wobbleSpeedFloor: preset.wobbleSpeedFloor,
+                wobbleSpeedCeiling: preset.wobbleSpeedCeiling
+            )
             let prevPos = smoothedPred.last?.position ?? anchor.position
             let step = f.position.distance(to: prevPos)
             guard step >= predStepMin else { continue }

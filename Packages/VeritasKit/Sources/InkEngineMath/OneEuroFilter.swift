@@ -74,11 +74,93 @@ public struct OneEuroScalarFilter: Sendable {
     }
 }
 
-/// 2D point + force smoother using isotropic 2D One-Euro filtering (coupled X/Y speed prevents circle squaring) + sharp-corner guard.
+/// Time-duration trapezoidal wobble smoother (inspired by google/ink-stroke-modeler) using view-space speed_floor/speed_ceiling.
+public struct TimeWindowWobbleSmoother: Sendable {
+    private struct TimedSample: Sendable {
+        var pos: Vec2
+        var weightedMidPos: Vec2
+        var dt: Double
+        var timestamp: TimeInterval
+    }
+
+    private var samples: [TimedSample] = []
+    private var weightedPosSum: Vec2 = .zero
+    private var durationSum: Double = 0
+
+    public init() {}
+
+    public mutating func update(
+        position: Vec2,
+        timestamp: TimeInterval,
+        zoomScale: Double,
+        timeout: TimeInterval,
+        speedFloor: Double,
+        speedCeiling: Double
+    ) -> Vec2 {
+        let winTimeout = max(timeout, 0.004)
+        let z = max(zoomScale, 0.25)
+
+        if samples.isEmpty {
+            samples.append(TimedSample(pos: position, weightedMidPos: .zero, dt: 0, timestamp: timestamp))
+            weightedPosSum = .zero
+            durationSum = 0
+            return position
+        }
+
+        let prev = samples[samples.count - 1]
+        let rawDt = timestamp - prev.timestamp
+        if rawDt < 0 || rawDt > max(winTimeout * 2.5, 0.14) {
+            samples = [TimedSample(pos: position, weightedMidPos: .zero, dt: 0, timestamp: timestamp)]
+            weightedPosSum = .zero
+            durationSum = 0
+            return position
+        }
+
+        // Trapezoidal segment-midpoint integration eliminates odd-sample aliasing across 60/120/240Hz rates
+        let entry = TimedSample(
+            pos: position,
+            weightedMidPos: (prev.pos + position) * (0.5 * rawDt),
+            dt: rawDt,
+            timestamp: timestamp
+        )
+        samples.append(entry)
+        weightedPosSum = weightedPosSum + entry.weightedMidPos
+        durationSum += entry.dt
+
+        while samples.count > 1 && samples[0].timestamp < (timestamp - winTimeout) {
+            let dropped = samples.removeFirst()
+            weightedPosSum = weightedPosSum - dropped.weightedMidPos
+            durationSum -= dropped.dt
+        }
+
+        let spanDt = timestamp - samples[0].timestamp
+        guard durationSum > 1e-6, spanDt > 1e-6 else {
+            return position
+        }
+        let avgPos = weightedPosSum * (1.0 / durationSum)
+        // Net window chord speed in view space distinguishes genuine fast strokes from sideways jitter
+        let netViewSpeed = (samples[0].pos.distance(to: position) / spanDt) * z
+        let span = max(speedCeiling - speedFloor, 1.0)
+        let t = min(max((netViewSpeed - speedFloor) / span, 0.0), 1.0)
+        return Vec2(
+            avgPos.x + (position.x - avgPos.x) * t,
+            avgPos.y + (position.y - avgPos.y) * t
+        )
+    }
+
+    public mutating func reset() {
+        samples.removeAll()
+        weightedPosSum = .zero
+        durationSum = 0
+    }
+}
+
+/// 2D point + force smoother using isotropic 2D One-Euro filtering (coupled X/Y speed prevents circle squaring) + optional time-windowed wobble smoother.
 public struct StrokePointFilter2D: Sendable {
     private var minCutoff: Double
     private var beta: Double
     private var dCutoff: Double
+    private var wobbleSmoother = TimeWindowWobbleSmoother()
     private var xRawFilter = LowPassFilter()
     private var yRawFilter = LowPassFilter()
     private var dxFilter = LowPassFilter()
@@ -110,29 +192,52 @@ public struct StrokePointFilter2D: Sendable {
         return 1.0 / (1.0 + tau / max(dt, 1e-5))
     }
 
-    public mutating func filter(sample: StrokeInputSample, stabilizationStrength: Double, zoomScale: Double = 1.0) -> StrokeInputSample {
+    public mutating func filter(
+        sample: StrokeInputSample,
+        stabilizationStrength: Double,
+        zoomScale: Double = 1.0,
+        enableWobbleSmoother: Bool = false,
+        wobbleTimeoutSeconds: Double = 0.055,
+        wobbleSpeedFloor: Double = 55.0,
+        wobbleSpeedCeiling: Double = 145.0
+    ) -> StrokeInputSample {
+        // 0. Optional duration-weighted wobble smoother before One-Euro filtering (default OFF)
+        let z = max(zoomScale, 0.25)
+        let inputPos: Vec2
+        if enableWobbleSmoother {
+            inputPos = wobbleSmoother.update(
+                position: sample.position,
+                timestamp: sample.timestamp,
+                zoomScale: z,
+                timeout: wobbleTimeoutSeconds,
+                speedFloor: wobbleSpeedFloor,
+                speedCeiling: wobbleSpeedCeiling
+            )
+        } else {
+            inputPos = sample.position
+        }
+
         // 1. Isotropic 2D One-Euro cutoff (single scalar 2D speed avoids axis-dependent squaring on circles/loops)
         let s = min(max(stabilizationStrength, 0.0), 1.0)
-        let z = max(zoomScale, 0.25)
         let adaptiveCutoff = max(4.5, minCutoff * (1.68 - s * 0.06))
         let euroPoint: Vec2
         if let prevTime = lastPosTime {
             let dt = max(sample.timestamp - prevTime, 1.0 / 240.0)
             lastPosTime = sample.timestamp
             let dAlpha = Self.smoothingAlpha(cutoff: dCutoff, dt: dt)
-            let edx = dxFilter.filter((sample.position.x - xRawFilter.rawValue) / dt, alpha: dAlpha)
-            let edy = dyFilter.filter((sample.position.y - yRawFilter.rawValue) / dt, alpha: dAlpha)
+            let edx = dxFilter.filter((inputPos.x - xRawFilter.rawValue) / dt, alpha: dAlpha)
+            let edy = dyFilter.filter((inputPos.y - yRawFilter.rawValue) / dt, alpha: dAlpha)
             // Use screen-space speed for adaptive One-Euro cutoff so zoom level keeps identical corner response
             let speed2D = hypot(edx, edy) * z
             let cutoff = adaptiveCutoff + beta * speed2D
             let alpha = Self.smoothingAlpha(cutoff: cutoff, dt: dt)
-            let fx = xRawFilter.filter(sample.position.x, alpha: alpha)
-            let fy = yRawFilter.filter(sample.position.y, alpha: alpha)
+            let fx = xRawFilter.filter(inputPos.x, alpha: alpha)
+            let fy = yRawFilter.filter(inputPos.y, alpha: alpha)
             euroPoint = Vec2(fx, fy)
         } else {
             lastPosTime = sample.timestamp
-            let fx = xRawFilter.filter(sample.position.x, alpha: 1.0)
-            let fy = yRawFilter.filter(sample.position.y, alpha: 1.0)
+            let fx = xRawFilter.filter(inputPos.x, alpha: 1.0)
+            let fy = yRawFilter.filter(inputPos.y, alpha: 1.0)
             _ = dxFilter.filter(0.0, alpha: 1.0)
             _ = dyFilter.filter(0.0, alpha: 1.0)
             euroPoint = Vec2(fx, fy)
@@ -196,6 +301,7 @@ public struct StrokePointFilter2D: Sendable {
 
     public mutating func reset() {
         lastPosTime = nil
+        wobbleSmoother.reset()
         xRawFilter.reset()
         yRawFilter.reset()
         dxFilter.reset()

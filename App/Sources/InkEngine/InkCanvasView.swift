@@ -730,7 +730,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
                 .info,
                 category: "INK",
                 String(
-                    format: "Stroke tool=%@ base=%.2fpt mult(min=%.3fx mean=%.3fx max=%.3fx) first12px=%.3fx last12px=%.3fx capStep=(%.2fdeg,%.2fdeg) zoom=%.2f scale=%.1f stab=%.2f build=%@ (%@) commit=%@ segs=%d",
+                    format: "Stroke tool=%@ base=%.2fpt mult(min=%.3fx mean=%.3fx max=%.3fx) first12px=%.3fx last12px=%.3fx capStep=(%.2fdeg,%.2fdeg) zoom=%.2f scale=%.1f stab=%.2f wobble=%d build=%@ (%@) commit=%@ segs=%d",
                     finished.tool.rawValue,
                     finished.baseWidth,
                     stats.min,
@@ -743,6 +743,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
                     zoom,
                     screenScale,
                     calibrationPreset.stabilizationStrength,
+                    calibrationPreset.enableWobbleSmoother ? 1 : 0,
                     appVer,
                     appBuild,
                     AppLogManager.buildCommitTag,

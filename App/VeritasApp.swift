@@ -19,7 +19,7 @@ public struct VeritasApp: App {
     @StateObject private var audioManager = AudioSyncManager()
     @StateObject private var backupManager = FilesFolderBackupManager()
 
-    private static let presetDefaultsKey = "com.veritas.inkCalibrationPreset.v6_osA"
+    private static let presetDefaultsKey = "com.veritas.inkCalibrationPreset.v7_osC"
 
     public init() {
         AppLogManager.shared.installCrashHandlersAndLogLaunch()
