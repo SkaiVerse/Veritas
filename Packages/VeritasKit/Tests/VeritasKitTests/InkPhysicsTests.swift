@@ -949,4 +949,99 @@ final class InkPhysicsTests: XCTestCase {
             }
         }
     }
+
+    func testSynthetic10HzTremorWobbleAndSmallCircleRetention() {
+        var preset = InkCalibrationPreset.notabilityDefault
+        // Verify One-Euro cutoff progression (~5-6 Hz at 0% -> ~2.5-3 Hz at 100%, beta in 0.005..0.01)
+        preset.stabilizationStrength = 0.0
+        XCTAssertGreaterThanOrEqual(preset.effectiveOneEuroMinCutoff, 5.0)
+        XCTAssertLessThanOrEqual(preset.effectiveOneEuroMinCutoff, 6.0)
+        preset.stabilizationStrength = 1.0
+        XCTAssertGreaterThanOrEqual(preset.effectiveOneEuroMinCutoff, 2.5)
+        XCTAssertLessThanOrEqual(preset.effectiveOneEuroMinCutoff, 3.0)
+        XCTAssertGreaterThanOrEqual(preset.oneEuroBeta, 0.005)
+        XCTAssertLessThanOrEqual(preset.oneEuroBeta, 0.01)
+
+        // 1. Circle R = 14pt with synthetic 10 Hz tremor of 0.9pt -> wobble < 0.25pt, shrink < 5%, 0 corners
+        let r14 = 14.0
+        let arc14 = r14 * Double.pi * 1.9
+        let n14 = Int(round((arc14 / 150.0) * 240.0))
+        let c14 = Vec2(160.0, 160.0)
+        var s14: [StrokeInputSample] = []
+        for i in 0...n14 {
+            let t = Double(i) * (1.0 / 240.0)
+            let th = (Double(i) / Double(n14)) * (Double.pi * 1.9)
+            let tremor = 0.9 * sin(2.0 * Double.pi * 10.0 * t)
+            let rad = r14 + tremor
+            s14.append(StrokeInputSample(
+                position: Vec2(c14.x + rad * cos(th), c14.y + rad * sin(th)),
+                timestamp: t,
+                force: 1.0
+            ))
+        }
+        let b14 = LiveInkStrokeBuilder(tool: .fountain, color: .black, baseWidth: 3.1875, preset: preset)
+        for i in stride(from: 0, to: s14.count, by: 3) {
+            b14.appendCoalesced(Array(s14[i..<min(i + 3, s14.count)]))
+        }
+        let stroke14 = b14.finalizeStroke()
+        let stats14 = b14.wobbleStats()
+        let lo14 = stroke14.segments.count / 6
+        let hi14 = (stroke14.segments.count * 5) / 6
+        let radii14 = stroke14.segments[lo14..<hi14].map { $0.p0.distance(to: c14) }
+        let meanR14 = radii14.reduce(0.0, +) / Double(max(1, radii14.count))
+        let maxWobble14 = radii14.map { abs($0 - meanR14) }.max() ?? 99.0
+        let shrink14 = abs(r14 - meanR14) / r14 * 100.0
+        XCTAssertLessThan(shrink14, 5.0)
+        XCTAssertLessThan(maxWobble14, 0.25)
+        XCTAssertEqual(stats14.cornerAnchorCount, 0)
+        XCTAssertLessThan(stats14.finalWobbleMax, 0.25)
+
+        // 2. Curve R = 120pt with synthetic 10 Hz tremor of 0.9pt -> wobble < 0.25pt, shrink < 2%, 0 corners
+        let r120 = 120.0
+        let arc120 = 200.0
+        let n120 = Int(round((arc120 / 260.0) * 240.0))
+        let c120 = Vec2(200.0, 260.0)
+        var s120: [StrokeInputSample] = []
+        for i in 0...n120 {
+            let t = Double(i) * (1.0 / 240.0)
+            let th = (Double(i) / Double(n120)) * (arc120 / r120)
+            let tremor = 0.9 * sin(2.0 * Double.pi * 10.0 * t)
+            let rad = r120 + tremor
+            s120.append(StrokeInputSample(
+                position: Vec2(c120.x + rad * cos(th), c120.y + rad * sin(th)),
+                timestamp: t,
+                force: 1.0
+            ))
+        }
+        let b120 = LiveInkStrokeBuilder(tool: .fountain, color: .black, baseWidth: 3.1875, preset: preset)
+        for i in stride(from: 0, to: s120.count, by: 3) {
+            b120.appendCoalesced(Array(s120[i..<min(i + 3, s120.count)]))
+        }
+        let stroke120 = b120.finalizeStroke()
+        let stats120 = b120.wobbleStats()
+        let lo120 = stroke120.segments.count / 6
+        let hi120 = (stroke120.segments.count * 5) / 6
+        let radii120 = stroke120.segments[lo120..<hi120].map { $0.p0.distance(to: c120) }
+        let meanR120 = radii120.reduce(0.0, +) / Double(max(1, radii120.count))
+        let maxWobble120 = radii120.map { abs($0 - meanR120) }.max() ?? 99.0
+        let shrink120 = abs(r120 - meanR120) / r120 * 100.0
+        XCTAssertLessThan(shrink120, 2.0)
+        XCTAssertLessThan(maxWobble120, 0.25)
+        XCTAssertEqual(stats120.cornerAnchorCount, 0)
+        XCTAssertLessThan(stats120.finalWobbleMax, 0.25)
+
+        // 3. Cursive loops (e/l/hairpin) must never be fragmented by corner anchors
+        let loopBuilder = LiveInkStrokeBuilder(tool: .pen, color: .black, baseWidth: 3.1875, preset: preset)
+        var loopSamples: [StrokeInputSample] = []
+        for i in 0..<96 {
+            let u = Double(i) / 95.0
+            let t = Double(i) * (1.0 / 240.0)
+            let x = 50.0 + 7.5 * u - 4.2 * sin(u * 2.0 * Double.pi)
+            let y = 80.0 - 22.0 * (0.5 - 0.5 * cos(u * 2.0 * Double.pi))
+            loopSamples.append(StrokeInputSample(position: Vec2(x, y), timestamp: t, force: 1.0))
+        }
+        loopBuilder.appendCoalesced(loopSamples)
+        _ = loopBuilder.finalizeStroke()
+        XCTAssertEqual(loopBuilder.wobbleStats().cornerAnchorCount, 0)
+    }
 }

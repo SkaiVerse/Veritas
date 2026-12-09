@@ -258,6 +258,33 @@ public enum InkWidthPhysics {
     }
 }
 
+// MARK: - Stroke Wobble & Smoothness Diagnostics
+
+public struct StrokeWobbleStats: Sendable {
+    public let rawWobbleMax: Double
+    public let rawWobbleRMS: Double
+    public let finalWobbleMax: Double
+    public let finalWobbleRMS: Double
+    public let maxCurvatureRestore: Double
+    public let cornerAnchorCount: Int
+
+    public init(
+        rawWobbleMax: Double = 0,
+        rawWobbleRMS: Double = 0,
+        finalWobbleMax: Double = 0,
+        finalWobbleRMS: Double = 0,
+        maxCurvatureRestore: Double = 0,
+        cornerAnchorCount: Int = 0
+    ) {
+        self.rawWobbleMax = rawWobbleMax
+        self.rawWobbleRMS = rawWobbleRMS
+        self.finalWobbleMax = finalWobbleMax
+        self.finalWobbleRMS = finalWobbleRMS
+        self.maxCurvatureRestore = maxCurvatureRestore
+        self.cornerAnchorCount = cornerAnchorCount
+    }
+}
+
 // MARK: - Real-Time Spline Builder (240Hz Coalesced + Predicted Touch Support)
 
 public final class LiveInkStrokeBuilder {
@@ -273,7 +300,8 @@ public final class LiveInkStrokeBuilder {
 
     private var pointFilter: StrokePointFilter2D
     private var velocitySmoother = VelocitySmoother()
-    private var committedSamples: [StrokeInputSample] = []   // Unsmoothed fixed-step (~1.25pt) resampled knots
+    private var committedSamples: [StrokeInputSample] = []   // Filtered fixed-step (~1.25pt) resampled knots
+    private var committedRawPositions: [Vec2] = []           // Corresponding raw stylus positions (for sharp-corner apexes & wobble telemetry)
     private var committedWidths: [Double] = []
     private var committedRawSpeeds: [Double] = []
     private var earlyRawSamples: [StrokeInputSample] = []
@@ -286,15 +314,15 @@ public final class LiveInkStrokeBuilder {
     private let resampleStep: Double = 1.25
     private var smoothingHalfWidth: Double {
         let sNorm = min(max(preset.stabilizationStrength, 0.0), 1.0)
-        return 1.5 + sNorm * 15.0 // 1.5pt at 0% -> 16.5pt at 100%
+        return 6.5 + sNorm * 21.5 // 6.5pt at 0% -> 28.0pt at 100%
     }
 
-    /// Freeze delay strictly >= smoothing half-width + 1 resample step + macro/p3 margin (4 knots at 0%, 17 knots / 21.25pt at 100%).
+    /// Freeze delay >= Taubin half-width + margin so finalized segments converge cleanly before locking.
     private var dynamicLookahead: Int {
         let sNorm = min(max(preset.stabilizationStrength, 0.0), 1.0)
-        if sNorm <= 0.02 { return 4 }
-        let requiredArc = max(smoothingHalfWidth + resampleStep, 13.0) + 2.0 * resampleStep
-        return max(4, Int(ceil(requiredArc / resampleStep)))
+        if sNorm <= 0.02 { return 6 }
+        let requiredArc = max(smoothingHalfWidth + resampleStep, 16.0) + 2.0 * resampleStep
+        return max(6, Int(ceil(requiredArc / resampleStep)))
     }
     public var currentLookaheadCount: Int { dynamicLookahead }
 
@@ -303,8 +331,10 @@ public final class LiveInkStrokeBuilder {
     private var finalizedSegments: [CubicInkSegment] = []
     private var speculativeSegments: [CubicInkSegment] = []
     private var predictedSegments: [CubicInkSegment] = []
-    private var pendingTip: (sample: StrokeInputSample, width: Double, rawSpeed: Double)?
+    private var pendingTip: (sample: StrokeInputSample, width: Double, rawSpeed: Double, rawPos: Vec2)?
     private var startSpeedResolved: Bool = false
+    private var lastMaxCurvatureRestore: Double = 0.0
+    private var lastCornerAnchorCount: Int = 0
 
     public init(
         strokeID: UUID = UUID(),
@@ -333,11 +363,19 @@ public final class LiveInkStrokeBuilder {
         )
     }
 
-    private func appendResampledKnot(sample: StrokeInputSample, width: Double, rawSpeed: Double, forceAnchor: Bool) {
+    private func appendResampledKnot(
+        sample: StrokeInputSample,
+        rawPosition: Vec2,
+        width: Double,
+        rawSpeed: Double,
+        forceAnchor: Bool
+    ) {
         guard let prev = committedSamples.last,
+              let prevRawPos = committedRawPositions.last,
               let prevW = committedWidths.last,
               let prevRaw = committedRawSpeeds.last else {
             committedSamples.append(sample)
+            committedRawPositions.append(rawPosition)
             committedWidths.append(width)
             committedRawSpeeds.append(rawSpeed)
             latchedAnchors.insert(0)
@@ -366,14 +404,20 @@ public final class LiveInkStrokeBuilder {
                     isPredicted: sample.isPredicted,
                     estimationIndex: sample.estimationIndex
                 )
+                let irawPos = Vec2(
+                    prevRawPos.x + (rawPosition.x - prevRawPos.x) * u,
+                    prevRawPos.y + (rawPosition.y - prevRawPos.y) * u
+                )
                 let iw = prevW + (width - prevW) * u
                 let ir = prevRaw + (rawSpeed - prevRaw) * u
                 committedSamples.append(interp)
+                committedRawPositions.append(irawPos)
                 committedWidths.append(iw)
                 committedRawSpeeds.append(ir)
             }
         }
         committedSamples.append(sample)
+        committedRawPositions.append(rawPosition)
         committedWidths.append(width)
         committedRawSpeeds.append(rawSpeed)
         if forceAnchor {
@@ -457,7 +501,7 @@ public final class LiveInkStrokeBuilder {
                 preset: preset
             )
             let smoothedTipW = tool == .fountain ? velocitySmoother.smooth(multiplier: rawTipW) : rawTipW
-            pendingTip = (tip.sample, smoothedTipW, tip.rawSpeed)
+            pendingTip = (tip.sample, smoothedTipW, tip.rawSpeed, tip.rawPos)
             lastFilteredSample = (tip.sample, smoothedTipW)
         } else if let lastSample = committedSamples.last, let lastW = committedWidths.last {
             lastFilteredSample = (lastSample, lastW)
@@ -491,7 +535,7 @@ public final class LiveInkStrokeBuilder {
                 lastRawSample = raw
                 earlyRawSamples = [raw]
                 recentRawSamples = [raw]
-                appendResampledKnot(sample: filtered, width: provisionalW, rawSpeed: 0.0, forceAnchor: true)
+                appendResampledKnot(sample: filtered, rawPosition: raw.position, width: provisionalW, rawSpeed: 0.0, forceAnchor: true)
                 pendingTip = nil
                 startSpeedResolved = false
                 continue
@@ -533,7 +577,7 @@ public final class LiveInkStrokeBuilder {
             )
             let w = (!startSpeedResolved || tool != .fountain) ? rawWidth : velocitySmoother.smooth(multiplier: rawWidth)
 
-            // Detect sharp corner at staged tip before inserting smoothed tail so M/N/W/7/Z vertices lock cleanly
+            // Preserve crisp acute corners at staged tip (stiff reversal < -0.25) without false-latching cursive loops
             var isSharpCorner = false
             if committedSamples.count >= 2, let staged = pendingTip {
                 let d0 = staged.sample.position - committedSamples[committedSamples.count - 2].position
@@ -541,7 +585,7 @@ public final class LiveInkStrokeBuilder {
                 if d0.lengthSquared > 0.25 && d1.lengthSquared > 0.25 {
                     let u0 = d0.normalized()
                     let u1 = d1.normalized()
-                    if (u0.x * u1.x + u0.y * u1.y) < 0.58 {
+                    if (u0.x * u1.x + u0.y * u1.y) < -0.25 {
                         isSharpCorner = true
                     }
                 }
@@ -551,15 +595,15 @@ public final class LiveInkStrokeBuilder {
             if isSharpCorner, let staged = pendingTip,
                let anchorPos = committedSamples.last?.position,
                staged.sample.position.distance(to: anchorPos) >= 0.45 {
-                appendResampledKnot(sample: staged.sample, width: staged.width, rawSpeed: staged.rawSpeed, forceAnchor: true)
+                appendResampledKnot(sample: staged.sample, rawPosition: staged.rawPos, width: staged.width, rawSpeed: staged.rawSpeed, forceAnchor: false)
                 lastFilteredSample = (staged.sample, staged.width)
-                pendingTip = (filtered, w, speed)
+                pendingTip = (filtered, w, speed, raw.position)
             } else if anchorDist >= resampleStep {
-                appendResampledKnot(sample: filtered, width: w, rawSpeed: speed, forceAnchor: false)
+                appendResampledKnot(sample: filtered, rawPosition: raw.position, width: w, rawSpeed: speed, forceAnchor: false)
                 lastFilteredSample = (filtered, w)
                 pendingTip = nil
             } else {
-                pendingTip = (filtered, w, speed)
+                pendingTip = (filtered, w, speed, raw.position)
             }
 
             if !startSpeedResolved {
@@ -633,7 +677,7 @@ public final class LiveInkStrokeBuilder {
 
         if let staged = pendingTip, let prev = committedSamples.last {
             if staged.sample.position.distance(to: prev.position) >= 0.35 {
-                appendResampledKnot(sample: staged.sample, width: staged.width, rawSpeed: staged.rawSpeed, forceAnchor: false)
+                appendResampledKnot(sample: staged.sample, rawPosition: staged.rawPos, width: staged.width, rawSpeed: staged.rawSpeed, forceAnchor: false)
             }
             pendingTip = nil
         }
@@ -707,42 +751,99 @@ public final class LiveInkStrokeBuilder {
     private func detectAnchorsOnUnsmoothed() -> (anchors: Set<Int>, sortedAnchors: [Int], arc: [Double]) {
         let n = committedSamples.count
         var arc = [Double](repeating: 0, count: n)
+        var rawArc = [Double](repeating: 0, count: n)
         for i in 1..<n {
             arc[i] = arc[i - 1] + committedSamples[i - 1].position.distance(to: committedSamples[i].position)
+            let pPrev = i - 1 < committedRawPositions.count ? committedRawPositions[i - 1] : committedSamples[i - 1].position
+            let pCur = i < committedRawPositions.count ? committedRawPositions[i] : committedSamples[i].position
+            rawArc[i] = rawArc[i - 1] + pPrev.distance(to: pCur)
         }
         var anchors = Set<Int>(latchedAnchors.filter { $0 < n })
         anchors.insert(0)
         if n > 0 { anchors.insert(n - 1) }
 
-        guard n >= 5 else { return (anchors, anchors.sorted(), arc) }
+        guard n >= 10 else {
+            lastCornerAnchorCount = max(0, anchors.count - 2)
+            return (anchors, anchors.sorted(), arc)
+        }
 
-        let chordWindow = 4.5
-        let dotCutoff = 0.22
-        var scores = [Double](repeating: 1.0, count: n)
+        // Baseline stroke speed (median per-knot speed) + larger chord & tighter reversal angle + pen slow-down gate
+        var knotSpeeds: [Double] = []
+        knotSpeeds.reserveCapacity(n - 1)
+        for i in 1..<n {
+            let dt = max(committedSamples[i].timestamp - committedSamples[i - 1].timestamp, 1.0 / 240.0)
+            let ds = rawArc[i] - rawArc[i - 1]
+            if ds > 0.05 { knotSpeeds.append(ds / dt) }
+        }
+        knotSpeeds.sort()
+        let refSpeed = knotSpeeds.isEmpty ? 100.0 : knotSpeeds[knotSpeeds.count / 2]
+
+        let chordWindow = 8.5      // Larger chord window ignores cursive loop curvature
+        let innerWindow = 3.0      // Verifies turn concentrates at vertex rather than sweeping round arch
+        let outerDotCutoff = -0.22 // Sharper than ~102.7 deg
+        let innerDotCutoff = -0.05 // Concentrates > 93 deg inside vertex neighborhood
+        let slowdownCutoff = 0.88  // Requires pen deceleration near vertex
+
+        var outerDots = [Double](repeating: 1.0, count: n)
+        var innerDots = [Double](repeating: 1.0, count: n)
+        var slowRatios = [Double](repeating: 1.0, count: n)
         let startScan = max(1, frozenVertexCount)
+
         for i in startScan..<(n - 1) {
+            let pMid = i < committedRawPositions.count ? committedRawPositions[i] : committedSamples[i].position
             var l = i
-            while l > 0 && (arc[i] - arc[l]) < chordWindow { l -= 1 }
+            while l > 0 && (rawArc[i] - rawArc[l]) < chordWindow { l -= 1 }
             var r = i
-            while r < n - 1 && (arc[r] - arc[i]) < chordWindow { r += 1 }
+            while r < n - 1 && (rawArc[r] - rawArc[i]) < chordWindow { r += 1 }
             if l < i && i < r {
-                let v0 = committedSamples[i].position - committedSamples[l].position
-                let v1 = committedSamples[r].position - committedSamples[i].position
-                if v0.lengthSquared >= 4.0 && v1.lengthSquared >= 4.0 {
+                let pL = l < committedRawPositions.count ? committedRawPositions[l] : committedSamples[l].position
+                let pR = r < committedRawPositions.count ? committedRawPositions[r] : committedSamples[r].position
+                let v0 = pMid - pL
+                let v1 = pR - pMid
+                if v0.lengthSquared >= 12.25 && v1.lengthSquared >= 12.25 {
                     let u0 = v0.normalized()
                     let u1 = v1.normalized()
-                    scores[i] = u0.x * u1.x + u0.y * u1.y
+                    outerDots[i] = u0.x * u1.x + u0.y * u1.y
+                }
+                let il0 = max(0, i - 2)
+                let ir0 = min(n - 1, i + 2)
+                let dtLoc = max(committedSamples[ir0].timestamp - committedSamples[il0].timestamp, 1e-4)
+                let vFilt = (arc[ir0] - arc[il0]) / dtLoc
+                let vRaw = (rawArc[ir0] - rawArc[il0]) / dtLoc
+                slowRatios[i] = min(vFilt, vRaw) / max(refSpeed, 10.0)
+            }
+
+            var li = i
+            while li > 0 && (rawArc[i] - rawArc[li]) < innerWindow { li -= 1 }
+            var ri = i
+            while ri < n - 1 && (rawArc[ri] - rawArc[i]) < innerWindow { ri += 1 }
+            if li < i && i < ri {
+                let pLi = li < committedRawPositions.count ? committedRawPositions[li] : committedSamples[li].position
+                let pRi = ri < committedRawPositions.count ? committedRawPositions[ri] : committedSamples[ri].position
+                let iv0 = pMid - pLi
+                let iv1 = pRi - pMid
+                if iv0.lengthSquared >= 2.25 && iv1.lengthSquared >= 2.25 {
+                    let iu0 = iv0.normalized()
+                    let iu1 = iv1.normalized()
+                    innerDots[i] = iu0.x * iu1.x + iu0.y * iu1.y
                 }
             }
         }
+
+        let latchMargin = max(10, dynamicLookahead / 2)
         for i in startScan..<(n - 1) {
-            if scores[i] < dotCutoff {
+            let sLo = max(1, i - 4)
+            let sHi = min(n - 2, i + 4)
+            var localMinSlow = slowRatios[i]
+            for k in sLo...sHi { localMinSlow = min(localMinSlow, slowRatios[k]) }
+
+            if outerDots[i] < outerDotCutoff && innerDots[i] < innerDotCutoff && localMinSlow <= slowdownCutoff {
                 var isMin = true
-                let jLo = max(1, i - 8)
-                let jHi = min(n - 2, i + 8)
+                let jLo = max(1, i - 10)
+                let jHi = min(n - 2, i + 10)
                 if jLo <= jHi {
-                    for j in jLo...jHi where j != i && abs(arc[j] - arc[i]) <= chordWindow {
-                        if scores[j] < scores[i] || (scores[j] == scores[i] && j < i) {
+                    for j in jLo...jHi where j != i && abs(rawArc[j] - rawArc[i]) <= chordWindow {
+                        if outerDots[j] < outerDots[i] || (outerDots[j] == outerDots[i] && j < i) {
                             isMin = false
                             break
                         }
@@ -750,16 +851,100 @@ public final class LiveInkStrokeBuilder {
                 }
                 if isMin {
                     anchors.insert(i)
-                    if i < n - max(4, min(6, dynamicLookahead)) {
+                    if i < n - latchMargin {
                         latchedAnchors.insert(i)
                     }
                 }
             }
         }
+        lastCornerAnchorCount = max(0, anchors.count - 2)
         return (anchors, anchors.sorted(), arc)
     }
 
-    /// Fixed-grid symmetric triweight fairing using unsmoothed input samples so frozen vertices never shift and circles shrink < 2%.
+    private static func smoothPositionsHann(
+        _ positions: [Vec2],
+        arc: [Double],
+        lo: Int,
+        hi: Int,
+        sigmas: [Double]
+    ) -> [Vec2] {
+        var out = positions
+        guard hi - lo >= 2 else { return out }
+        for i in (lo + 1)..<hi {
+            let sigma = max(sigmas[i], 0.5)
+            let sCenter = arc[i]
+            var sum = Vec2.zero
+            var wSum = 0.0
+
+            let jLo = max(lo, i - 96)
+            let jHi = min(hi, i + 96)
+            for j in jLo...jHi {
+                let d = abs(arc[j] - sCenter)
+                if d >= sigma { continue }
+                let w = 0.5 * (1.0 + cos(Double.pi * d / sigma))
+                sum = sum + positions[j] * w
+                wSum += w
+            }
+            if (arc[i] - arc[lo]) < sigma {
+                for j in (lo + 1)...hi {
+                    let dv = (arc[i] - arc[lo]) + (arc[j] - arc[lo])
+                    if dv >= sigma { break }
+                    let w = 0.5 * (1.0 + cos(Double.pi * dv / sigma))
+                    sum = sum + (positions[lo] * 2.0 - positions[j]) * w
+                    wSum += w
+                }
+            }
+            if (arc[hi] - arc[i]) < sigma {
+                for j in stride(from: hi - 1, through: lo, by: -1) {
+                    let dv = (arc[hi] - arc[i]) + (arc[hi] - arc[j])
+                    if dv >= sigma { break }
+                    let w = 0.5 * (1.0 + cos(Double.pi * dv / sigma))
+                    sum = sum + (positions[hi] * 2.0 - positions[j]) * w
+                    wSum += w
+                }
+            }
+            if wSum > 1e-6 {
+                out[i] = sum * (1.0 / wSum)
+            }
+        }
+        return out
+    }
+
+    private static func smoothScalarHann(
+        _ values: [Double],
+        arc: [Double],
+        lo: Int,
+        hi: Int,
+        sigma: Double
+    ) -> [Double] {
+        var out = values
+        guard hi >= lo else { return out }
+        for i in lo...hi {
+            let sCenter = arc[i]
+            var acc = 0.0
+            var ws = 0.0
+            for j in max(lo, i - 48)...min(hi, i + 48) {
+                let d = abs(arc[j] - sCenter)
+                if d >= sigma { continue }
+                let w = 0.5 * (1.0 + cos(Double.pi * d / sigma))
+                acc += values[j] * w
+                ws += w
+            }
+            if ws > 1e-9 { out[i] = acc / ws }
+        }
+        return out
+    }
+
+    private static func computeArcTable(_ positions: [Vec2]) -> [Double] {
+        var arcs = [Double](repeating: 0, count: positions.count)
+        guard positions.count >= 2 else { return arcs }
+        for i in 1..<positions.count {
+            arcs[i] = arcs[i - 1] + positions[i - 1].distance(to: positions[i])
+        }
+        return arcs
+    }
+
+    /// Pre-smoothed 16pt macro curvature cap + non-shrinking Taubin λ|μ fairing + One-Euro lag curvature restoration.
     private func applyArcLengthFairingFromUnsmoothed(
         strength: Double,
         sortedAnchors: [Int],
@@ -770,116 +955,227 @@ public final class LiveInkStrokeBuilder {
         guard n >= 4 else { return committedSamples }
 
         let sNorm = min(max(strength, 0.0), 1.0)
-        if sNorm <= 0.02 { return committedSamples }
-
         let targetSigma = smoothingHalfWidth
-        var sigmas = [Double](repeating: targetSigma, count: n)
-        let macroHalf = 7.0
-        let sigSmoothHalf = 6.0
-
-        // Smooth sub-stroke scale envelope so large curves (R >= 53pt) get full targetSigma
-        // while small loops/circles (R = 8..30pt) smoothly cap sigma without point-to-point jumps or >2% shrinkage.
-        for segIdx in 0..<(sortedAnchors.count - 1) {
-            let a0 = sortedAnchors[segIdx]
-            let a1 = sortedAnchors[segIdx + 1]
-            let spanLen = arc[a1] - arc[a0]
-            let countSpan = a1 - a0 + 1
-            var rawSig = [Double](repeating: targetSigma, count: countSpan)
-            for idx in 0..<countSpan {
-                let i = a0 + idx
-                var l = i
-                while l > a0 && (arc[i] - arc[l]) < macroHalf { l -= 1 }
-                var r = i
-                while r < a1 && (arc[r] - arc[i]) < macroHalf { r += 1 }
-                if l < i && i < r {
-                    let dl = committedSamples[i].position.distance(to: committedSamples[l].position)
-                    let dr = committedSamples[r].position.distance(to: committedSamples[i].position)
-                    let u0 = (committedSamples[i].position - committedSamples[l].position).normalized()
-                    let u1 = (committedSamples[r].position - committedSamples[i].position).normalized()
-                    let ang = acos(min(max(u0.x * u1.x + u0.y * u1.y, -1.0), 1.0))
-                    let rEst = max(0.5 * (dl + dr), 1.0) / max(ang, 1e-4)
-                    let cap = max(1.8, 0.32 * rEst)
-                    rawSig[idx] = min(targetSigma, cap, max(1.8, spanLen * 0.45))
-                } else {
-                    rawSig[idx] = min(targetSigma, max(1.8, spanLen * 0.45))
-                }
-            }
-            for idx in 0..<countSpan {
-                let i = a0 + idx
-                var ws = 0.0
-                var acc = 0.0
-                for jIdx in max(0, idx - 12)...min(countSpan - 1, idx + 12) {
-                    let d = abs(arc[a0 + jIdx] - arc[i])
-                    if d >= sigSmoothHalf { continue }
-                    let u = d / sigSmoothHalf
-                    let u2 = 1.0 - u * u
-                    let w = u2 * u2 * u2
-                    acc += rawSig[jIdx] * w
-                    ws += w
-                }
-                sigmas[i] = ws > 1e-9 ? (acc / ws) : rawSig[idx]
-            }
-        }
-
         var result = committedSamples
-        // Preserve already-frozen vertices verbatim
         for i in 0..<min(frozenPrefixCount, min(fairedSamples.count, n)) {
             result[i] = fairedSamples[i]
         }
 
+        // Base positions copy where unlocked sharp interior corner anchors snap cleanly to their raw turn apex
+        var basePositions = committedSamples.map(\.position)
+        for idx in sortedAnchors where idx >= frozenPrefixCount && idx > 0 && idx < n - 1 {
+            let loC = max(0, idx - 16)
+            let hiC = min(n - 1, idx + 12)
+            let pA = loC < committedRawPositions.count ? committedRawPositions[loC] : basePositions[loC]
+            let pB = hiC < committedRawPositions.count ? committedRawPositions[hiC] : basePositions[hiC]
+            let ab = pB - pA
+            let abLen = ab.length
+            if abLen > 2.0 {
+                let loS = max(0, idx - 14)
+                let hiS = min(n - 1, idx + 6)
+                var bestPos = idx < committedRawPositions.count ? committedRawPositions[idx] : basePositions[idx]
+                var bestPerp = -1.0
+                for k in loS...hiS {
+                    let pK = k < committedRawPositions.count ? committedRawPositions[k] : basePositions[k]
+                    let d = pK - pA
+                    let perp = abs(d.x * ab.y - d.y * ab.x) / abLen
+                    if perp > bestPerp {
+                        bestPerp = perp
+                        bestPos = pK
+                    }
+                }
+                basePositions[idx] = bestPos
+                result[idx].position = bestPos
+            }
+        }
+
+        let taubinLambda = 0.80
+        let taubinMu = -0.82
+        let taubinPasses = sNorm > 0.25 ? 3 : 2
+        let macroHalf = 16.0          // 12–20pt window for tremor-immune curvature estimate
+        let preBlurSigma = 12.0       // Pre-smoothed path for curvature estimation
+        let baseCut = max(1.5, preset.effectiveOneEuroMinCutoff)
+        var maxRestorePt = frozenPrefixCount == 0 ? 0.0 : lastMaxCurvatureRestore
+
         for segIdx in 0..<(sortedAnchors.count - 1) {
             let a0 = sortedAnchors[segIdx]
             let a1 = sortedAnchors[segIdx + 1]
-            if a1 - a0 < 2 { continue }
+            if a1 - a0 < 3 { continue }
             let loopStart = max(a0 + 1, frozenPrefixCount)
             if loopStart >= a1 { continue }
-            for i in loopStart..<a1 {
-                let sigma = sigmas[i]
-                let sCenter = arc[i]
-                var sum = Vec2.zero
-                var wSum = 0.0
 
-                let jLo = max(a0, i - 32)
-                let jHi = min(a1, i + 32)
-                for j in jLo...jHi {
-                    let d = abs(arc[j] - sCenter)
-                    if d >= sigma { continue }
-                    let u = d / sigma
-                    let u2 = 1.0 - u * u
-                    let w = u2 * u2 * u2
-                    sum = sum + committedSamples[j].position * w
-                    wSum += w
-                }
-                if (arc[i] - arc[a0]) < sigma {
-                    for j in (a0 + 1)...a1 {
-                        let dv = (arc[i] - arc[a0]) + (arc[j] - arc[a0])
-                        if dv >= sigma { break }
-                        let u = dv / sigma
-                        let u2 = 1.0 - u * u
-                        let w = u2 * u2 * u2
-                        let pRef = committedSamples[a0].position * 2.0 - committedSamples[j].position
-                        sum = sum + pRef * w
-                        wSum += w
+            // Bounded active window guarantees O(1) per-frame smoothing cost even on very long strokes
+            let spanLo = max(a0, loopStart - 72)
+
+            // 1. Estimate curvature on a pre-smoothed copy of the path over a 16pt (12-20pt) window
+            let prePositions = Self.smoothPositionsHann(
+                basePositions,
+                arc: arc,
+                lo: spanLo,
+                hi: a1,
+                sigmas: [Double](repeating: preBlurSigma, count: n)
+            )
+            let preArc = Self.computeArcTable(prePositions)
+            var sigmas = [Double](repeating: targetSigma, count: n)
+            for i in spanLo...a1 {
+                var l = i
+                while l > spanLo && (preArc[i] - preArc[l]) < macroHalf { l -= 1 }
+                var r = i
+                while r < a1 && (preArc[r] - preArc[i]) < macroHalf { r += 1 }
+                if l < i && i < r {
+                    let dl = prePositions[i].distance(to: prePositions[l])
+                    let dr = prePositions[r].distance(to: prePositions[i])
+                    if dl > 1.0 && dr > 1.0 {
+                        let u0 = (prePositions[i] - prePositions[l]).normalized()
+                        let u1 = (prePositions[r] - prePositions[i]).normalized()
+                        let ang = acos(min(max(u0.x * u1.x + u0.y * u1.y, -1.0), 1.0))
+                        let rEst = max(0.5 * (dl + dr), 1.0) / max(ang, 1e-4)
+                        let cap = max(7.0, 0.90 * rEst)
+                        sigmas[i] = min(targetSigma, cap)
                     }
-                }
-                if (arc[a1] - arc[i]) < sigma {
-                    for j in stride(from: a1 - 1, through: a0, by: -1) {
-                        let dv = (arc[a1] - arc[i]) + (arc[a1] - arc[j])
-                        if dv >= sigma { break }
-                        let u = dv / sigma
-                        let u2 = 1.0 - u * u
-                        let w = u2 * u2 * u2
-                        let pRef = committedSamples[a1].position * 2.0 - committedSamples[j].position
-                        sum = sum + pRef * w
-                        wSum += w
-                    }
-                }
-                if wSum > 1e-6 {
-                    result[i].position = sum * (1.0 / wSum)
                 }
             }
+            sigmas = Self.smoothScalarHann(sigmas, arc: arc, lo: spanLo, hi: a1, sigma: 7.0)
+
+            // 2. Non-shrinking Taubin λ|μ smoothing passes along arc-length Hann stencils
+            var cur = basePositions
+            for _ in 0..<taubinPasses {
+                let avg1 = Self.smoothPositionsHann(cur, arc: arc, lo: spanLo, hi: a1, sigmas: sigmas)
+                for i in (spanLo + 1)..<a1 {
+                    cur[i] = cur[i] + (avg1[i] - cur[i]) * taubinLambda
+                }
+                let avg2 = Self.smoothPositionsHann(cur, arc: arc, lo: spanLo, hi: a1, sigmas: sigmas)
+                for i in (spanLo + 1)..<a1 {
+                    cur[i] = cur[i] + (avg2[i] - cur[i]) * taubinMu
+                }
+            }
+
+            // 3. Curvature-restoring pass compensating causal One-Euro centripetal shrinkage on curved arcs
+            let curArc = Self.computeArcTable(cur)
+            let restoreHalf = 12.0
+            for i in loopStart..<a1 {
+                let maxAvail = min(curArc[i] - curArc[spanLo], curArc[a1] - curArc[i])
+                let effHalf = min(restoreHalf, maxAvail)
+                if effHalf >= 4.0 {
+                    var l = i
+                    while l > spanLo && (curArc[i] - curArc[l]) < effHalf { l -= 1 }
+                    var r = i
+                    while r < a1 && (curArc[r] - curArc[i]) < effHalf { r += 1 }
+                    if l < i && i < r {
+                        let d0 = cur[i] - cur[l]
+                        let d1 = cur[r] - cur[i]
+                        let ds0 = d0.length
+                        let ds1 = d1.length
+                        if ds0 > 2.0 && ds1 > 2.0 {
+                            let u0 = d0 * (1.0 / ds0)
+                            let u1 = d1 * (1.0 / ds1)
+                            let nOut = u0 - u1
+                            let nLen = nOut.length
+                            let ang = acos(min(max(u0.x * u1.x + u0.y * u1.y, -1.0), 1.0))
+                            let rCur = max(0.5 * (ds0 + ds1), 1.0) / max(ang, 1e-5)
+
+                            let loS = max(spanLo, i - 10)
+                            let hiS = min(a1, i + 10)
+                            let dtV = max(committedSamples[hiS].timestamp - committedSamples[loS].timestamp, 1e-4)
+                            let speed = (curArc[hiS] - curArc[loS]) / dtV
+                            let fcEff = baseCut + preset.oneEuroBeta * speed
+                            let tau = 1.0 / (2.0 * Double.pi * max(fcEff, 1.5))
+                            let lag = speed * tau
+
+                            let rawBoost = min(sqrt(rCur * rCur + lag * lag) - rCur, 4.5)
+                            let endFade = min(1.0, maxAvail / 8.0)
+                            let boost = rawBoost * endFade
+                            if nLen > 1e-6 && boost > 0.0 {
+                                maxRestorePt = max(maxRestorePt, boost)
+                                result[i].position = cur[i] + nOut * (boost / nLen)
+                                continue
+                            }
+                        }
+                    }
+                }
+                result[i].position = cur[i]
+            }
         }
+
+        lastMaxCurvatureRestore = maxRestorePt
         return result
+    }
+
+    /// Computes lateral wobble against local Kasa circle-or-line fits for raw vs stabilized stroke paths.
+    public func wobbleStats() -> StrokeWobbleStats {
+        let rawPts = committedRawPositions.count == committedSamples.count
+            ? committedRawPositions
+            : committedSamples.map(\.position)
+        let finalPts = fairedSamples.count == committedSamples.count
+            ? fairedSamples.map(\.position)
+            : committedSamples.map(\.position)
+        let rawMetric = Self.localCurveRippleMetrics(points: rawPts)
+        let finalMetric = Self.localCurveRippleMetrics(points: finalPts)
+        return StrokeWobbleStats(
+            rawWobbleMax: rawMetric.max,
+            rawWobbleRMS: rawMetric.rms,
+            finalWobbleMax: finalMetric.max,
+            finalWobbleRMS: finalMetric.rms,
+            maxCurvatureRestore: lastMaxCurvatureRestore,
+            cornerAnchorCount: lastCornerAnchorCount
+        )
+    }
+
+    private static func localCurveRippleMetrics(points: [Vec2]) -> (max: Double, rms: Double) {
+        let n = points.count
+        guard n >= 16 else { return (0.0, 0.0) }
+        let halfWin = 6
+        var residuals: [Double] = []
+        residuals.reserveCapacity(n)
+
+        for i in (halfWin + 2)..<(n - halfWin - 2) {
+            let lo = i - halfWin
+            let hi = i + halfWin
+            let count = Double(hi - lo + 1)
+            var xm = 0.0, ym = 0.0
+            for k in lo...hi { xm += points[k].x; ym += points[k].y }
+            xm /= count; ym /= count
+
+            var suu = 0.0, suv = 0.0, svv = 0.0
+            var suuu = 0.0, suuv = 0.0, suvv = 0.0, svvv = 0.0
+            for k in lo...hi {
+                let u = points[k].x - xm
+                let v = points[k].y - ym
+                let u2 = u * u, v2 = v * v
+                suu += u2; suv += u * v; svv += v2
+                suuu += u2 * u; suuv += u2 * v; suvv += u * v2; svvv += v2 * v
+            }
+            let det = 4.0 * (suu * svv - suv * suv)
+            let residual: Double
+            if abs(det) > 1e-3 {
+                let rhs1 = suuu + suvv
+                let rhs2 = suuv + svvv
+                let cx = (rhs1 * (2.0 * svv) - rhs2 * (2.0 * suv)) / det
+                let cy = ((2.0 * suu) * rhs2 - (2.0 * suv) * rhs1) / det
+                var rMean = 0.0
+                for k in lo...hi {
+                    rMean += hypot((points[k].x - xm) - cx, (points[k].y - ym) - cy)
+                }
+                rMean /= count
+                let rCenter = hypot((points[i].x - xm) - cx, (points[i].y - ym) - cy)
+                residual = abs(rCenter - rMean)
+            } else {
+                let chord = points[hi] - points[lo]
+                let clen = chord.length
+                if clen > 1e-4 {
+                    let dir = chord * (1.0 / clen)
+                    let off = points[i] - Vec2(xm, ym)
+                    residual = abs(off.x * (-dir.y) + off.y * dir.x)
+                } else {
+                    residual = 0.0
+                }
+            }
+            residuals.append(residual)
+        }
+        guard !residuals.isEmpty else { return (0.0, 0.0) }
+        let maxW = residuals.max() ?? 0.0
+        let sumSq = residuals.reduce(0.0) { $0 + $1 * $1 }
+        return (maxW, sqrt(sumSq / Double(residuals.count)))
     }
 
     private func buildPendingTipSegment() -> CubicInkSegment? {

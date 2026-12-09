@@ -19,7 +19,7 @@ public struct VeritasApp: App {
     @StateObject private var audioManager = AudioSyncManager()
     @StateObject private var backupManager = FilesFolderBackupManager()
 
-    private static let presetDefaultsKey = "com.veritas.inkCalibrationPreset.v4"
+    private static let presetDefaultsKey = "com.veritas.inkCalibrationPreset.v5"
 
     public init() {
         AppLogManager.shared.installCrashHandlersAndLogLaunch()
@@ -28,12 +28,15 @@ public struct VeritasApp: App {
         self.ocrIndexer = VisionOCRIndexer()
         self._manifest = State(initialValue: store.loadManifestOrBootstrap())
 
+        let initialPreset: InkCalibrationPreset
         if let data = UserDefaults.standard.data(forKey: Self.presetDefaultsKey),
            let decoded = try? JSONDecoder().decode(InkCalibrationPreset.self, from: data) {
-            self._calibrationPreset = State(initialValue: decoded)
+            initialPreset = decoded
         } else {
-            self._calibrationPreset = State(initialValue: .notabilityDefault)
+            initialPreset = .notabilityDefault
         }
+        self._calibrationPreset = State(initialValue: initialPreset)
+        AppLogManager.shared.updateCalibrationPresetSummary(initialPreset.formattedPresetReport())
     }
 
     public var body: some Scene {
@@ -98,6 +101,7 @@ public struct VeritasApp: App {
                 handleIncomingExternalFile(url: url)
             }
             .onChange(of: calibrationPreset) { _, newPreset in
+                AppLogManager.shared.updateCalibrationPresetSummary(newPreset.formattedPresetReport())
                 if let encoded = try? JSONEncoder().encode(newPreset) {
                     UserDefaults.standard.set(encoded, forKey: Self.presetDefaultsKey)
                 }

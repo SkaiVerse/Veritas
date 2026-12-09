@@ -53,9 +53,9 @@ public struct InkCalibrationPreset: Codable, Hashable, Sendable {
         largeNibMaxWidthRatio: Double = 1.00,
         velocityInfluenceWeight: Double = 0.62,
         velocityReferenceCeiling: Double = 700.0,
-        oneEuroMinCutoff: Double = 5.2,
-        oneEuroBeta: Double = 0.032,
-        oneEuroDerivativeCutoff: Double = 1.4,
+        oneEuroMinCutoff: Double = 5.5,
+        oneEuroBeta: Double = 0.006,
+        oneEuroDerivativeCutoff: Double = 1.6,
         stabilizationStrength: Double = 0.12,
         taperStartLength: Double = 0.5,
         taperEndLength: Double = 1.0,
@@ -143,6 +143,13 @@ public struct InkCalibrationPreset: Codable, Hashable, Sendable {
         10.0, 12.0, 14.0, 16.0, 20.0, 24.0
     ]
 
+    /// Effective One-Euro base cutoff (Hz) driven smoothly by `stabilizationStrength`:
+    /// 1.0x `oneEuroMinCutoff` (~5.5 Hz) at 0% down to 0.50x (~2.75 Hz) at 100%.
+    public var effectiveOneEuroMinCutoff: Double {
+        let s = min(max(stabilizationStrength, 0.0), 1.0)
+        return max(1.5, oneEuroMinCutoff * (1.0 - s * 0.50))
+    }
+
     /// Generates clean copy-pasteable preset text for the HUD "Copy Preset" button.
     public func formattedPresetReport() -> String {
         let f: (Double, Int) -> String = { val, digits in
@@ -158,8 +165,9 @@ public struct InkCalibrationPreset: Codable, Hashable, Sendable {
         - largeNibMaxWidthRatio: \(f(largeNibMaxWidthRatio, 3))
         - velocityInfluenceWeight: \(f(velocityInfluenceWeight, 3))
         - velocityReferenceCeiling: \(f(velocityReferenceCeiling, 1))
-        - oneEuroMinCutoff: \(f(oneEuroMinCutoff, 3))
+        - oneEuroMinCutoff: \(f(oneEuroMinCutoff, 3)) (effective: \(f(effectiveOneEuroMinCutoff, 3)) Hz)
         - oneEuroBeta: \(f(oneEuroBeta, 4))
+        - oneEuroDerivativeCutoff: \(f(oneEuroDerivativeCutoff, 3))
         - stabilizationStrength: \(f(stabilizationStrength, 2))
         - taperStartLength: \(f(taperStartLength, 2))x width
         - taperEndLength: \(f(taperEndLength, 2))x width

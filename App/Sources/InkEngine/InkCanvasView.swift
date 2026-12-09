@@ -711,17 +711,18 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
                 interactionDelegate?.canvasDidTapStrokeWithAudio(offsetSeconds: audioTime)
                 return
             }
-            let stats = InkWidthPhysics.widthMultiplierStats(for: finished)
-            let styleName = Self.styleDisplayName(for: finished.tool)
             let capDeg = StrokeTessellator.capJunctionAngleDegrees(segments: finished.segments, zoomScale: Double(renderer.viewport.zoom))
+            let wobble = builder.wobbleStats()
             AppLogManager.shared.log(
                 .info,
                 category: "INK",
-                String(format: "Stroke tool=%@ style=%@ base=%.2fpt mult(min=%.3fx med=%.3fx mean=%.3fx max=%.3fx) tips(start=%.3fx end=%.3fx) capStep=(%.2fdeg,%.2fdeg) segs=%d",
-                       finished.tool.rawValue, styleName, finished.baseWidth,
-                       stats.min, stats.median, stats.mean, stats.max,
-                       stats.startTip, stats.endTip,
-                       capDeg.startDeg, capDeg.endDeg, finished.segments.count)
+                Self.formatStrokeDiagnosticsLog(
+                    prefix: "Stroke",
+                    stroke: finished,
+                    preset: builder.preset,
+                    wobble: wobble,
+                    capDeg: capDeg
+                )
             )
             interactionDelegate?.canvasDidCommitStroke(finished)
             mtkView.setNeedsDisplay()
@@ -852,20 +853,44 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
 
             if !committedSegs.isEmpty {
                 let finished = builder.finalizeStroke()
-                let stats = InkWidthPhysics.widthMultiplierStats(for: finished)
-                let styleName = Self.styleDisplayName(for: finished.tool)
+                let wobble = builder.wobbleStats()
                 AppLogManager.shared.log(
                     .warning,
                     category: "INK",
-                    String(format: "touchesCancelled recovered tool=%@ style=%@ base=%.2fpt mult(min=%.3fx med=%.3fx max=%.3fx) tips(start=%.3fx end=%.3fx) segs=%d",
-                           finished.tool.rawValue, styleName, finished.baseWidth,
-                           stats.min, stats.median, stats.max, stats.startTip, stats.endTip, finished.segments.count)
+                    Self.formatStrokeDiagnosticsLog(
+                        prefix: "touchesCancelled recovered",
+                        stroke: finished,
+                        preset: builder.preset,
+                        wobble: wobble,
+                        capDeg: nil
+                    )
                 )
                 interactionDelegate?.canvasDidCommitStroke(finished)
                 return
             }
         }
         cancelActiveDrawing()
+    }
+
+    private static func formatStrokeDiagnosticsLog(
+        prefix: String,
+        stroke: InkStroke,
+        preset: InkCalibrationPreset,
+        wobble: StrokeWobbleStats,
+        capDeg: (startDeg: Double, endDeg: Double)?
+    ) -> String {
+        let stats = InkWidthPhysics.widthMultiplierStats(for: stroke)
+        let styleName = styleDisplayName(for: stroke.tool)
+        let capText = capDeg.map { String(format: " capStep=(%.2fdeg,%.2fdeg)", $0.startDeg, $0.endDeg) } ?? ""
+        return String(
+            format: "%@ tool=%@ style=%@ base=%.2fpt mult(min=%.3fx med=%.3fx mean=%.3fx max=%.3fx) tips(start=%.3fx end=%.3fx)%@ preset(stab=%.2f minHz=%.2f effHz=%.2f beta=%.4f dHz=%.2f) wobble(rawMax=%.3fpt rawRMS=%.3fpt finalMax=%.3fpt finalRMS=%.3fpt restore=%.2fpt corners=%d) segs=%d",
+            prefix, stroke.tool.rawValue, styleName, stroke.baseWidth,
+            stats.min, stats.median, stats.mean, stats.max,
+            stats.startTip, stats.endTip, capText,
+            preset.stabilizationStrength, preset.oneEuroMinCutoff, preset.effectiveOneEuroMinCutoff, preset.oneEuroBeta, preset.oneEuroDerivativeCutoff,
+            wobble.rawWobbleMax, wobble.rawWobbleRMS, wobble.finalWobbleMax, wobble.finalWobbleRMS, wobble.maxCurvatureRestore, wobble.cornerAnchorCount,
+            stroke.segments.count
+        )
     }
 
     private func cancelActiveDrawing() {
