@@ -1630,7 +1630,7 @@ private struct CachedNoteThumbnailView: View {
 
     private var coverSignature: String {
         guard let c = card.coverSpec else { return "none" }
-        return "\(c.style.rawValue)_\(c.clothColor.rawValue)_\(c.risoInk.rawValue)_\(c.risoPattern.rawValue)"
+        return "\(c.style.rawValue)_\(c.cloth.rawValue)_\(c.primaryInk.rawValue)_\(c.secondaryInk.rawValue)_\(c.seed)"
     }
 
     private var themeVariantTag: String {

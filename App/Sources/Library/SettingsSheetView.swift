@@ -522,7 +522,7 @@ public struct SettingsSheetView: View {
                             }
                         } label: {
                             Image(systemName: selectedTrashIDs.contains(card.id) ? "checkmark.circle.fill" : "circle")
-                                .foregroundStyle(selectedTrashIDs.contains(card.id) ? palette.accentBlue : .secondary)
+                                .foregroundStyle(selectedTrashIDs.contains(card.id) ? palette.accentBlue : Color.secondary)
                         }
                         .buttonStyle(.plain)
 

@@ -407,7 +407,7 @@ public final class NotabilityArchiveImporter {
         let usesPageLocalCoords: Bool
         if layoutMode != .whiteboard {
             let pageH = paperSize.pointSize.height
-            let hasLocalMultiPageInk = zip(strokes, strokePageEntityIDs).contains { st, peid in
+            let hasLocalMultiPageInk = Swift.zip(strokes, strokePageEntityIDs).contains { st, peid in
                 guard let peid, let mappedIdx = pageIDToIndex[peid], mappedIdx > 0 else { return false }
                 return st.bounds.midY < Double(mappedIdx) * (pageH * 0.75)
             }

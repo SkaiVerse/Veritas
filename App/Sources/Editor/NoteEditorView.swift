@@ -7565,7 +7565,7 @@ private struct AudioRecordingsSheet: View {
                                     }
                                     .font(.caption2.weight(.semibold))
                                     .buttonStyle(.bordered)
-                                    .tint(abs(audioManager.playbackRate - rate) < 0.05 ? palette.accentBlue : .secondary)
+                                    .tint(abs(audioManager.playbackRate - rate) < 0.05 ? palette.accentBlue : Color.secondary)
                                     .controlSize(.mini)
                                 }
                             }
