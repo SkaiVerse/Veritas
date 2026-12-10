@@ -13,6 +13,8 @@ public struct VeritasApp: App {
     @State private var editorDocument: VeritasDocument = VeritasDocument()
     @State private var isEditingNote: Bool = false
     @State private var pendingSearchJump: (pageIndex: Int, normRect: RectD)?
+    @State private var globalSearchQuery: String = ""
+    @State private var globalSearchHits: [HandwritingSearchHit] = []
     @State private var showEditorSettingsSheet = false
 
     @StateObject private var audioManager = AudioSyncManager()
@@ -87,7 +89,9 @@ public struct VeritasApp: App {
                                 }
                             }
                         ),
-                        pendingSearchJump: $pendingSearchJump
+                        pendingSearchJump: $pendingSearchJump,
+                        globalSearchQuery: $globalSearchQuery,
+                        globalSearchHits: $globalSearchHits
                     )
                     .transition(.opacity)
                 }
@@ -118,8 +122,33 @@ public struct VeritasApp: App {
                     palette: currentPalette,
                     onSaveManifest: { try? store.saveManifest(manifest) },
                     onRestoreCompleted: { _ in },
-                    onRecoverDeleted: { _ in },
-                    onPermanentDelete: { _ in }
+                    onRecoverDeleted: { ids in
+                        let idSet = Set(ids)
+                        for i in manifest.summaries.indices where idSet.contains(manifest.summaries[i].id) {
+                            manifest.summaries[i].deletedAt = nil
+                        }
+                        if idSet.contains(editorDocument.id) {
+                            editorDocument.deletedAt = nil
+                        }
+                        for id in idSet {
+                            if var doc = try? store.loadDocument(id: id) {
+                                doc.deletedAt = nil
+                                try? store.saveDocument(doc)
+                                ocrIndexer.indexEntireDocument(doc)
+                            }
+                            ThumbnailMemoryCache.shared.invalidate(noteID: id)
+                        }
+                        try? store.saveManifest(manifest)
+                    },
+                    onPermanentDelete: { ids in
+                        let idSet = Set(ids)
+                        for id in idSet {
+                            try? store.deleteDocumentPermanently(id: id)
+                            ocrIndexer.removeNoteIndex(noteID: id)
+                        }
+                        manifest.summaries.removeAll { idSet.contains($0.id) }
+                        try? store.saveManifest(manifest)
+                    }
                 )
                 .frame(minWidth: 700, minHeight: 520)
             }

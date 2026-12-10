@@ -557,6 +557,316 @@ public struct VeritasInlineWebView: View {
     }
 }
 
+@MainActor
+private final class VeritasAdBlockerManager {
+    static let shared = VeritasAdBlockerManager()
+
+    private static let ruleIdentifier = "VeritasMediaAdBlockerV2"
+    private var cachedRuleList: WKContentRuleList?
+    private var isLoadingRuleList = false
+    private var pendingCompletions: [@MainActor (WKContentRuleList?) -> Void] = []
+
+    nonisolated static let blockedHostSubstrings: [String] = [
+        "doubleclick.net",
+        "googlesyndication.com",
+        "googleadservices.com",
+        "adservice.google.",
+        "amazon-adsystem.com",
+        "taboola.com",
+        "outbrain.com",
+        "criteo.com",
+        "criteo.net",
+        "adnxs.com",
+        "pubmatic.com",
+        "rubiconproject.com",
+        "openx.net",
+        "casalemedia.com",
+        "mediavine.com",
+        "adthrive.com",
+        "raptive.com",
+        "ezoic.net",
+        "mgid.com",
+        "revcontent.com",
+        "zedo.com",
+        "adroll.com",
+        "scorecardresearch.com",
+        "quantserve.com",
+        "adsafeprotected.com",
+        "moatads.com",
+        "doubleverify.com",
+        "media.net",
+        "sharethrough.com",
+        "triplelift.com",
+        "33across.com",
+        "spotxchange.com",
+        "smaato.net",
+        "yieldmo.com",
+        "teads.tv",
+        "bidswitch.net",
+        "demdex.net",
+        "krxd.net",
+        "bluekai.com",
+        "tapad.com",
+        "adform.net",
+        "smartadserver.com",
+        "serving-sys.com",
+        "buysellads.com",
+        "carbonads.com",
+        "popads.net",
+        "popcash.net",
+        "propellerads.com",
+        "ads-twitter.com",
+        "analytics.tiktok.com"
+    ]
+
+    private init() {
+        ensureRuleList { _ in }
+    }
+
+    func ensureRuleList(completion: @escaping @MainActor (WKContentRuleList?) -> Void) {
+        if let cached = cachedRuleList {
+            completion(cached)
+            return
+        }
+        pendingCompletions.append(completion)
+        guard !isLoadingRuleList else { return }
+        isLoadingRuleList = true
+
+        WKContentRuleListStore.default().lookUpContentRuleList(forIdentifier: Self.ruleIdentifier) { [weak self] list, _ in
+            Task { @MainActor in
+                guard let self else { return }
+                if let list {
+                    self.cachedRuleList = list
+                    self.flushPending(with: list)
+                    return
+                }
+                WKContentRuleListStore.default().compileContentRuleList(
+                    forIdentifier: Self.ruleIdentifier,
+                    encodedContentRuleList: Self.contentBlockerRulesJSON()
+                ) { [weak self] compiled, _ in
+                    Task { @MainActor in
+                        guard let self else { return }
+                        self.cachedRuleList = compiled
+                        self.flushPending(with: compiled)
+                    }
+                }
+            }
+        }
+    }
+
+    private func flushPending(with list: WKContentRuleList?) {
+        isLoadingRuleList = false
+        let callbacks = pendingCompletions
+        pendingCompletions.removeAll()
+        for cb in callbacks {
+            cb(list)
+        }
+    }
+
+    func installUserScripts(into controller: WKUserContentController) {
+        let earlyScript = WKUserScript(
+            source: Self.earlyAdBlockerJS,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: false
+        )
+        let domCleanupScript = WKUserScript(
+            source: Self.domAdCleanupJS,
+            injectionTime: .atDocumentEnd,
+            forMainFrameOnly: false
+        )
+        controller.addUserScript(earlyScript)
+        controller.addUserScript(domCleanupScript)
+    }
+
+    nonisolated static func shouldBlockNavigation(url: URL) -> Bool {
+        guard let host = url.host?.lowercased() else { return false }
+        for blocked in blockedHostSubstrings where host.contains(blocked) {
+            return true
+        }
+        let path = url.path.lowercased()
+        if path.contains("/pagead/") || path.contains("/ptracking") || path.contains("/api/stats/ads") {
+            return true
+        }
+        return false
+    }
+
+    private static func contentBlockerRulesJSON() -> String {
+        let hostBlocks: [(String, String)] = [
+            ("doubleclick", ".*://([^/]*\\.)?doubleclick\\.net/.*"),
+            ("googlesyndication", ".*://([^/]*\\.)?googlesyndication\\.com/.*"),
+            ("googleadservices", ".*://([^/]*\\.)?googleadservices\\.com/.*"),
+            ("googletagmanager", ".*://([^/]*\\.)?googletagmanager\\.com/.*"),
+            ("googleanalytics", ".*://([^/]*\\.)?google-analytics\\.com/.*"),
+            ("adservicegoogle", ".*://([^/]*\\.)?adservice\\.google\\.[a-z.]+/.*"),
+            ("amazonadsystem", ".*://([^/]*\\.)?amazon-adsystem\\.com/.*"),
+            ("taboola", ".*://([^/]*\\.)?taboola\\.com/.*"),
+            ("outbrain", ".*://([^/]*\\.)?outbrain\\.com/.*"),
+            ("criteo", ".*://([^/]*\\.)?criteo\\.(com|net)/.*"),
+            ("adnxs", ".*://([^/]*\\.)?adnxs\\.com/.*"),
+            ("pubmatic", ".*://([^/]*\\.)?pubmatic\\.com/.*"),
+            ("rubicon", ".*://([^/]*\\.)?rubiconproject\\.com/.*"),
+            ("openx", ".*://([^/]*\\.)?openx\\.net/.*"),
+            ("casalemedia", ".*://([^/]*\\.)?casalemedia\\.com/.*"),
+            ("mediavine", ".*://([^/]*\\.)?mediavine\\.com/.*"),
+            ("adthrive", ".*://([^/]*\\.)?(adthrive|raptive)\\.com/.*"),
+            ("ezoic", ".*://([^/]*\\.)?ezoic\\.(com|net)/.*"),
+            ("mgid", ".*://([^/]*\\.)?mgid\\.com/.*"),
+            ("revcontent", ".*://([^/]*\\.)?revcontent\\.com/.*"),
+            ("adroll", ".*://([^/]*\\.)?adroll\\.com/.*"),
+            ("scorecard", ".*://([^/]*\\.)?scorecardresearch\\.com/.*"),
+            ("quantserve", ".*://([^/]*\\.)?quantserve\\.com/.*"),
+            ("chartbeat", ".*://([^/]*\\.)?chartbeat\\.(com|net)/.*"),
+            ("ias", ".*://([^/]*\\.)?(adsafeprotected|moatads|doubleverify)\\.com/.*"),
+            ("medianet", ".*://([^/]*\\.)?media\\.net/.*"),
+            ("programmatic", ".*://([^/]*\\.)?(sharethrough|triplelift|33across|yieldmo|bidswitch|bluekai|demdex|krxd|rlcdn|tapad|adform|smartadserver|serving-sys|buysellads|carbonads|popads|popcash|propellerads)\\.(com|net|tv)/.*"),
+            ("smaato", ".*://([^/]*\\.)?smaato\\.net/.*"),
+            ("socialtrackers", ".*://([^/]*\\.)?(connect\\.facebook\\.net|analytics\\.tiktok\\.com|static\\.ads-twitter\\.com|snap\\.licdn\\.com)/.*"),
+            ("ytads", ".*://([^/]*\\.)?youtube(-nocookie)?\\.com/(pagead|api/stats/ads|ptracking|get_midroll_info|youtubei/v1/log_event|youtubei/v1/att).*"),
+            ("adpaths", ".*://[^/]+/(pagead|adsense|adserver|prebid|gpt/pubads|safeframe)/.*")
+        ]
+
+        var rules: [[String: Any]] = hostBlocks.map { _, regex in
+            [
+                "trigger": ["url-filter": regex],
+                "action": ["type": "block"]
+            ]
+        }
+
+        let cssSelector = [
+            "ins.adsbygoogle",
+            "[id^='google_ads_']",
+            "[id*='google_ads_iframe']",
+            "[class*='ad-slot']",
+            "[class*='ad-banner']",
+            "[class*='ad-container']",
+            "[class*='advertisement']",
+            "[class*='sponsored-']",
+            "[data-ad-slot]",
+            "[data-google-query-id]",
+            ".taboola-widget",
+            "#taboola-below-article-thumbnails",
+            ".OUTBRAIN",
+            ".ob-widget",
+            ".ytp-ad-module",
+            ".ytp-ad-overlay-container",
+            ".ytp-ad-player-overlay",
+            "#player-ads",
+            "ytd-ad-slot-renderer",
+            "ytd-promoted-sparkles-web-renderer"
+        ].joined(separator: ", ")
+
+        rules.append([
+            "trigger": ["url-filter": ".*"],
+            "action": ["type": "css-display-none", "selector": cssSelector]
+        ])
+
+        guard let data = try? JSONSerialization.data(withJSONObject: rules, options: []),
+              let json = String(data: data, encoding: .utf8) else {
+            return "[]"
+        }
+        return json
+    }
+
+    private static let earlyAdBlockerJS = """
+    (function() {
+      try {
+        window.open = function() { return null; };
+      } catch(e) {}
+      try {
+        var styleId = 'veritas-adblock-style';
+        var css = [
+          'ins.adsbygoogle, [id^="google_ads_"], [id*="google_ads_iframe"],',
+          '[data-ad-slot], [data-google-query-id], [data-testid*="ad-"],',
+          '.adsbygoogle, .ad-banner, .ad-slot, .ad-wrapper, .ad-container,',
+          '.advertisement, .sponsored-content, .promoted-link,',
+          '.taboola-widget, [id^="taboola-"], .OUTBRAIN, .ob-widget,',
+          '[class*="sticky-ad"], [class*="StickyAd"], [id*="sticky-ad"],',
+          '[class*="floating-ad"], [class*="interstitial-ad"],',
+          '[class*="cookie-banner"], [id*="onetrust"], .fc-consent-root,',
+          '.ytp-ad-module, .ytp-ad-overlay-container, .ytp-ad-image-overlay,',
+          '.ytp-ad-player-overlay, #player-ads, ytd-ad-slot-renderer,',
+          'ytd-companion-slot-renderer, .ytd-banner-promo-renderer',
+          '{ display: none !important; visibility: hidden !important; height: 0 !important; min-height: 0 !important; pointer-events: none !important; }'
+        ].join(' ');
+        var inject = function() {
+          if (document.getElementById(styleId)) return;
+          var s = document.createElement('style');
+          s.id = styleId;
+          s.textContent = css;
+          (document.head || document.documentElement).appendChild(s);
+        };
+        if (document.documentElement) { inject(); }
+        else { document.addEventListener('DOMContentLoaded', inject, { once: true }); }
+      } catch(e) {}
+    })();
+    """
+
+    private static let domAdCleanupJS = """
+    (function() {
+      function cleanYouTubeAds() {
+        try {
+          var player = document.querySelector('.html5-video-player');
+          if (player && player.classList.contains('ad-showing')) {
+            var v = player.querySelector('video');
+            if (v) {
+              v.muted = true;
+              if (isFinite(v.duration) && v.duration > 0 && v.currentTime < v.duration - 0.1) {
+                v.currentTime = v.duration;
+              }
+            }
+          }
+          var skipSelectors = [
+            '.ytp-ad-skip-button',
+            '.ytp-skip-ad-button',
+            '.ytp-ad-skip-button-modern',
+            '.ytp-ad-overlay-close-button',
+            '.ytp-ad-feedback-dialog-confirm-button'
+          ];
+          skipSelectors.forEach(function(sel) {
+            document.querySelectorAll(sel).forEach(function(btn) {
+              try { btn.click(); } catch(e) {}
+            });
+          });
+        } catch(e) {}
+      }
+
+      function cleanArticleOverlays() {
+        try {
+          var host = location.hostname || '';
+          if (host.indexOf('youtube') !== -1) return;
+          var badIframe = /doubleclick|googlesyndication|adnxs|taboola|outbrain|criteo|pubmatic|rubiconproject|openx|amazon-adsystem|mgid|revcontent/i;
+          document.querySelectorAll('iframe').forEach(function(frame) {
+            var src = (frame.getAttribute('src') || '') + ' ' + (frame.id || '');
+            if (badIframe.test(src)) {
+              frame.remove();
+            }
+          });
+          // Re-enable scrolling if a backdrop modal locked body overflow
+          if (document.body && getComputedStyle(document.body).overflow === 'hidden') {
+            var bigModals = document.querySelectorAll('[class*="paywall"], [class*="consent"], [id*="onetrust"], .fc-consent-root');
+            if (bigModals.length > 0) {
+              document.body.style.setProperty('overflow', 'auto', 'important');
+              document.documentElement.style.setProperty('overflow', 'auto', 'important');
+            }
+          }
+        } catch(e) {}
+      }
+
+      function sweep() {
+        cleanYouTubeAds();
+        cleanArticleOverlays();
+      }
+
+      sweep();
+      try {
+        var obs = new MutationObserver(function() { sweep(); });
+        obs.observe(document.documentElement || document.body, { childList: true, subtree: true });
+      } catch(e) {}
+      setInterval(cleanYouTubeAds, 350);
+    })();
+    """
+}
+
 private struct VeritasRawWebView: UIViewRepresentable {
     let url: URL
     let onWebViewReady: (WKWebView) -> Void
@@ -566,36 +876,58 @@ private struct VeritasRawWebView: UIViewRepresentable {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
-        config.userContentController.add(WeakYTMessageHandler(target: context.coordinator), name: "ytState")
+        let controller = config.userContentController
+        controller.add(WeakYTMessageHandler(target: context.coordinator), name: "ytState")
+        VeritasAdBlockerManager.shared.installUserScripts(into: controller)
+
         let wv = WKWebView(frame: .zero, configuration: config)
         wv.isOpaque = false
         wv.backgroundColor = .clear
         wv.scrollView.contentInsetAdjustmentBehavior = .never
+        wv.navigationDelegate = context.coordinator
+        wv.uiDelegate = context.coordinator
         DispatchQueue.main.async {
             onWebViewReady(wv)
         }
-        loadTarget(in: wv, coordinator: context.coordinator)
+        let coordinator = context.coordinator
+        coordinator.pendingURL = url
+        VeritasAdBlockerManager.shared.ensureRuleList { [weak wv] ruleList in
+            guard let wv else { return }
+            if let ruleList {
+                wv.configuration.userContentController.add(ruleList)
+            }
+            coordinator.ruleListReady = true
+            let effectiveURL = coordinator.pendingURL ?? url
+            if coordinator.lastLoaded != effectiveURL.absoluteString {
+                loadTarget(effectiveURL, in: wv, coordinator: coordinator)
+            }
+        }
         return wv
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {
+        context.coordinator.pendingURL = url
+        guard context.coordinator.ruleListReady else { return }
         let sig = url.absoluteString
         if context.coordinator.lastLoaded != sig {
-            loadTarget(in: uiView, coordinator: context.coordinator)
+            loadTarget(url, in: uiView, coordinator: context.coordinator)
         }
     }
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
         coordinator.lastLoaded = ""
+        coordinator.pendingURL = nil
+        uiView.navigationDelegate = nil
+        uiView.uiDelegate = nil
         uiView.configuration.userContentController.removeScriptMessageHandler(forName: "ytState")
         uiView.evaluateJavaScript("if(window.veritasYTStopAll){window.veritasYTStopAll();}", completionHandler: nil)
         uiView.stopLoading()
         uiView.loadHTMLString("", baseURL: nil)
     }
 
-    private func loadTarget(in wv: WKWebView, coordinator: Coordinator) {
-        coordinator.lastLoaded = url.absoluteString
-        if let vid = VeritasInlineWebView.youtubeVideoID(from: url) {
+    private func loadTarget(_ targetURL: URL, in wv: WKWebView, coordinator: Coordinator) {
+        coordinator.lastLoaded = targetURL.absoluteString
+        if let vid = VeritasInlineWebView.youtubeVideoID(from: targetURL) {
             // Wrap YouTube iframe in HTTPS baseURL with strict-origin referrer + JS API hooks to eliminate Error 153 and allow custom auto-hiding media controls
             let html = """
             <!doctype html>
@@ -690,7 +1022,7 @@ private struct VeritasRawWebView: UIViewRepresentable {
             wv.loadHTMLString(html, baseURL: URL(string: "https://veritasnotes.app"))
             return
         }
-        var req = URLRequest(url: VeritasInlineWebView.normalizedEmbedURL(url))
+        var req = URLRequest(url: VeritasInlineWebView.normalizedEmbedURL(targetURL))
         req.setValue("https://veritasnotes.app/", forHTTPHeaderField: "Referer")
         wv.load(req)
     }
@@ -705,12 +1037,43 @@ private struct VeritasRawWebView: UIViewRepresentable {
         }
     }
 
-    final class Coordinator: NSObject, WKScriptMessageHandler {
+    final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate {
         var lastLoaded: String = ""
+        var pendingURL: URL?
+        var ruleListReady = false
         let onYouTubeState: (Bool, Bool, Double, Double) -> Void
 
         init(onYouTubeState: @escaping (Bool, Bool, Double, Double) -> Void) {
             self.onYouTubeState = onYouTubeState
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationAction: WKNavigationAction,
+            decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+        ) {
+            if let navURL = navigationAction.request.url,
+               VeritasAdBlockerManager.shouldBlockNavigation(url: navURL) {
+                decisionHandler(.cancel)
+                return
+            }
+            decisionHandler(.allow)
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            createWebViewWith configuration: WKWebViewConfiguration,
+            for navigationAction: WKNavigationAction,
+            windowFeatures: WKWindowFeatures
+        ) -> WKWebView? {
+            // Suppress popup ad windows; only allow explicit main-frame non-ad links
+            if navigationAction.targetFrame == nil,
+               let navURL = navigationAction.request.url,
+               navigationAction.navigationType == .linkActivated,
+               !VeritasAdBlockerManager.shouldBlockNavigation(url: navURL) {
+                webView.load(navigationAction.request)
+            }
+            return nil
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {

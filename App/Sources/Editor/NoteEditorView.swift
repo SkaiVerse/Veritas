@@ -108,6 +108,7 @@ public struct NoteEditorView: View {
     @State private var selectedShapeID: UUID?
     @State private var editingShapeLabelID: UUID?
     @State private var shapeDragStartRect: RectD?
+    @State private var shapeDragStartVertices: [Vec2]?
     @State private var shapeRotateStartAngle: Double?
     @State private var liveShapeTransform: (id: UUID, rect: RectD, rotation: Double)?
     @State private var liveArrowTransform: (id: UUID, start: Vec2, end: Vec2, control: Vec2?)?
@@ -162,6 +163,7 @@ public struct NoteEditorView: View {
     @State private var actionCustomTextColor: Color = .black
     @State private var isConvertingHandwriting = false
     @State private var hasAppliedInitialCentering = false
+    @State private var hasAppliedInitialSearchJump = false
     @State private var userHasManuallyNavigated = false
 
     private static let allSystemFontFamilies: [String] = {
@@ -539,10 +541,30 @@ public struct NoteEditorView: View {
         if pdfPageCount > 0 {
             ocrIndexer.indexEntireDocument(document)
         }
+        hasAppliedInitialSearchJump = false
         if let jump = initialSearchJump {
-            jumpToPage(index: jump.pageIndex)
             highlightedHitRect = jump
+            if containerSize.width > 120 && containerSize.height > 120 {
+                applyInitialSearchJumpIfNeeded(size: containerSize)
+            }
         }
+    }
+
+    private func applyInitialSearchJumpIfNeeded(size: CGSize) {
+        guard !hasAppliedInitialSearchJump,
+              let jump = initialSearchJump,
+              size.width > 120,
+              size.height > 120 else { return }
+        hasAppliedInitialSearchJump = true
+        hasAppliedInitialCentering = true
+        userHasManuallyNavigated = true
+        highlightedHitRect = jump
+        jumpToSearchTarget(
+            pageIndex: jump.pageIndex,
+            normRect: jump.normRect,
+            containerSize: size,
+            animated: false
+        )
     }
 
     private func handleEditorDisappear() {
@@ -568,9 +590,14 @@ public struct NoteEditorView: View {
         clearLassoSelection()
         spatialIndex.rebuild(from: document.strokes)
         hasAppliedInitialCentering = false
+        hasAppliedInitialSearchJump = false
         userHasManuallyNavigated = false
-        centerDocumentInViewport(size: containerSize)
-        hasAppliedInitialCentering = true
+        if initialSearchJump != nil, containerSize.width > 120, containerSize.height > 120 {
+            applyInitialSearchJumpIfNeeded(size: containerSize)
+        } else {
+            centerDocumentInViewport(size: containerSize)
+            hasAppliedInitialCentering = true
+        }
     }
 
     private func handleActiveToolChanged(_ newTool: ActiveEditorTool) {
@@ -792,7 +819,9 @@ public struct NoteEditorView: View {
             .onAppear {
                 containerSize = geo.size
                 rulerCenter = CGPoint(x: geo.size.width * 0.5, y: geo.size.height * 0.5)
-                if !hasAppliedInitialCentering && geo.size.width > 120 && geo.size.height > 120 {
+                if initialSearchJump != nil && !hasAppliedInitialSearchJump && geo.size.width > 120 && geo.size.height > 120 {
+                    applyInitialSearchJumpIfNeeded(size: geo.size)
+                } else if !hasAppliedInitialCentering && geo.size.width > 120 && geo.size.height > 120 {
                     centerDocumentInViewport(size: geo.size)
                     hasAppliedInitialCentering = true
                 }
@@ -852,7 +881,9 @@ public struct NoteEditorView: View {
             .onChange(of: geo.size) { _, newSize in
                 containerSize = newSize
                 if newSize.width > 120 && newSize.height > 120 {
-                    if !userHasManuallyNavigated {
+                    if initialSearchJump != nil && !hasAppliedInitialSearchJump {
+                        applyInitialSearchJumpIfNeeded(size: newSize)
+                    } else if !userHasManuallyNavigated {
                         centerDocumentInViewport(size: newSize)
                         hasAppliedInitialCentering = true
                     } else {
@@ -1387,13 +1418,13 @@ public struct NoteEditorView: View {
                                             Double(val.translation.width / viewport.zoom),
                                             Double(val.translation.height / viewport.zoom)
                                         )
-                                        liveStickerTransform = (
-                                            id: st.id,
-                                            rect: RectD(x: base.x + delta.x, y: base.y + delta.y, width: base.width, height: base.height)
-                                        )
+                                        let candidate = RectD(x: base.x + delta.x, y: base.y + delta.y, width: base.width, height: base.height)
+                                        let clamped = clampedEmbedRect(candidate).rect
+                                        let effectiveDelta = Vec2(clamped.x - base.x, clamped.y - base.y)
+                                        liveStickerTransform = (id: st.id, rect: clamped)
                                         if isPaperCanvasSticker(st) {
                                             directDraggedStickerID = st.id
-                                            directStickerDragDelta = delta
+                                            directStickerDragDelta = effectiveDelta
                                         }
                                     }
                                 }
@@ -1403,8 +1434,10 @@ public struct NoteEditorView: View {
                                     withTransaction(tx) {
                                         if let fin = liveStickerTransform, fin.id == st.id,
                                            let idx = document.stickers.firstIndex(where: { $0.id == st.id }) {
-                                            committedStickerOverrides[st.id] = fin.rect
-                                            document.stickers[idx].rect = fin.rect
+                                            let finClamped = clampedEmbedRect(fin.rect)
+                                            committedStickerOverrides[st.id] = finClamped.rect
+                                            document.stickers[idx].rect = finClamped.rect
+                                            document.stickers[idx].pageIndex = finClamped.pageIndex
                                         }
                                         if let draggedID = directDraggedStickerID {
                                             commitDirectStickerChildDrag(stickerID: draggedID, delta: directStickerDragDelta)
@@ -1471,7 +1504,9 @@ public struct NoteEditorView: View {
                         let newH = max(28.0, newW * aspect)
                         let newX = corner.0 == 0 ? (base.maxX - newW) : base.x
                         let newY = corner.1 == 0 ? (base.maxY - newH) : base.y
-                        liveStickerTransform = (id: sticker.id, rect: RectD(x: newX, y: newY, width: newW, height: newH))
+                        let candidate = RectD(x: newX, y: newY, width: newW, height: newH)
+                        let bounded = clampedEmbedResizeRect(candidate, pageIndex: pageIndex(at: Vec2(base.midX, base.midY)))
+                        liveStickerTransform = (id: sticker.id, rect: bounded)
                     }
                     .onEnded { _ in
                         var tx = Transaction()
@@ -1552,8 +1587,15 @@ public struct NoteEditorView: View {
                                 }
                                 if let base = imageDragStartRect,
                                    let idx = document.mediaEmbeds.firstIndex(where: { $0.id == embed.id }) {
-                                    document.mediaEmbeds[idx].rect.x = base.x + Double(val.translation.width / viewport.zoom)
-                                    document.mediaEmbeds[idx].rect.y = base.y + Double(val.translation.height / viewport.zoom)
+                                    let candidate = RectD(
+                                        x: base.x + Double(val.translation.width / viewport.zoom),
+                                        y: base.y + Double(val.translation.height / viewport.zoom),
+                                        width: base.width,
+                                        height: base.height
+                                    )
+                                    let bounded = clampedEmbedRect(candidate)
+                                    document.mediaEmbeds[idx].rect = bounded.rect
+                                    document.mediaEmbeds[idx].pageIndex = bounded.pageIndex
                                 }
                             }
                             .onEnded { _ in
@@ -1673,7 +1715,14 @@ public struct NoteEditorView: View {
                         } else {
                             nh = max(96, base.height + dy)
                         }
-                        document.mediaEmbeds[idx].rect = RectD(x: nx, y: ny, width: nw, height: nh)
+                        let candidate = RectD(x: nx, y: ny, width: nw, height: nh)
+                        let pIdx = pageIndex(at: Vec2(base.midX, base.midY))
+                        document.mediaEmbeds[idx].rect = clampedEmbedResizeRect(
+                            candidate,
+                            pageIndex: pIdx,
+                            minWidth: 140,
+                            minHeight: 96
+                        )
                     }
                     .onEnded { _ in
                         imageDragStartRect = nil
@@ -2153,8 +2202,15 @@ public struct NoteEditorView: View {
                                 }
                                 if let base = imageDragStartRect,
                                    let idx = document.images.firstIndex(where: { $0.id == imgID }) {
-                                    document.images[idx].rect.x = base.x + Double(val.translation.width / viewport.zoom)
-                                    document.images[idx].rect.y = base.y + Double(val.translation.height / viewport.zoom)
+                                    let candidate = RectD(
+                                        x: base.x + Double(val.translation.width / viewport.zoom),
+                                        y: base.y + Double(val.translation.height / viewport.zoom),
+                                        width: base.width,
+                                        height: base.height
+                                    )
+                                    let bounded = clampedEmbedRect(candidate)
+                                    document.images[idx].rect = bounded.rect
+                                    document.images[idx].pageIndex = bounded.pageIndex
                                 }
                             }
                             .onEnded { _ in
@@ -2226,7 +2282,14 @@ public struct NoteEditorView: View {
                         } else {
                             nh = max(36, base.height + dy)
                         }
-                        document.images[idx].rect = RectD(x: nx, y: ny, width: nw, height: nh)
+                        let candidate = RectD(x: nx, y: ny, width: nw, height: nh)
+                        let pIdx = pageIndex(at: Vec2(base.midX, base.midY))
+                        document.images[idx].rect = clampedEmbedResizeRect(
+                            candidate,
+                            pageIndex: pIdx,
+                            minWidth: 36,
+                            minHeight: 36
+                        )
                     }
                     .onEnded { _ in
                         imageDragStartRect = nil
@@ -2236,6 +2299,65 @@ public struct NoteEditorView: View {
             )
             .position(x: spec.0 * width, y: spec.1 * height)
         }
+    }
+
+    private static func constrainedShapeAspectAndVertices(
+        for shape: ShapeObject,
+        base: RectD
+    ) -> (aspect: Double, snappedVertices: [Vec2]?) {
+        guard shape.kind == .triangle else {
+            return (1.0, nil)
+        }
+        let eqAspect = sqrt(3.0) * 0.5
+        guard let verts = shape.customVertices, verts.count == 3 else {
+            return (eqAspect, nil)
+        }
+        let pts = verts.map { Vec2($0.x * max(base.width, 1.0), $0.y * max(base.height, 1.0)) }
+        var bestIdx = 0
+        var bestAngle = 0.0
+        for i in 0..<3 {
+            let prev = pts[(i + 2) % 3]
+            let cur = pts[i]
+            let next = pts[(i + 1) % 3]
+            let u = prev - cur
+            let v = next - cur
+            let lu = hypot(u.x, u.y)
+            let lv = hypot(v.x, v.y)
+            if lu > 1e-4 && lv > 1e-4 {
+                let cosA = min(max((u.x * v.x + u.y * v.y) / (lu * lv), -1.0), 1.0)
+                let ang = acos(cosA)
+                if ang > bestAngle {
+                    bestAngle = ang
+                    bestIdx = i
+                }
+            }
+        }
+        // >= 75 deg -> snap to perfect 45-45-90 right-angled triangle
+        if bestAngle >= (75.0 * .pi / 180.0) {
+            let rx = verts[bestIdx].x < 0.5 ? 0.0 : 1.0
+            let ry = verts[bestIdx].y < 0.5 ? 0.0 : 1.0
+            let iA = (bestIdx + 1) % 3
+            let iB = (bestIdx + 2) % 3
+            var out = verts
+            out[bestIdx] = Vec2(rx, ry)
+            let dAx = abs(verts[iA].x - rx)
+            let dBx = abs(verts[iB].x - rx)
+            if dAx >= dBx {
+                out[iA] = Vec2(1.0 - rx, ry)
+                out[iB] = Vec2(rx, 1.0 - ry)
+            } else {
+                out[iA] = Vec2(rx, 1.0 - ry)
+                out[iB] = Vec2(1.0 - rx, ry)
+            }
+            return (1.0, out)
+        }
+        // Otherwise snap to upright or inverted equilateral triangle
+        let sortedY = verts.sorted { $0.y < $1.y }
+        let pointsUp = (sortedY[1].y - sortedY[0].y) >= (sortedY[2].y - sortedY[1].y)
+        let eqVerts = pointsUp
+            ? [Vec2(0.5, 0.0), Vec2(1.0, 1.0), Vec2(0.0, 1.0)]
+            : [Vec2(0.0, 0.0), Vec2(1.0, 0.0), Vec2(0.5, 1.0)]
+        return (eqAspect, eqVerts)
     }
 
     @ViewBuilder
@@ -2267,6 +2389,7 @@ public struct NoteEditorView: View {
                             if shapeDragStartRect == nil {
                                 pushUndoSnapshot()
                                 shapeDragStartRect = currentShape.rect
+                                shapeDragStartVertices = currentShape.customVertices
                             }
                             guard let base = shapeDragStartRect else { return }
                             let dx = Double(val.translation.width / viewport.zoom)
@@ -2279,6 +2402,43 @@ public struct NoteEditorView: View {
                             if spec.3 { let d = min(dy, base.height - 20); newY += d; newH -= d }
                             if spec.4 { newW = max(20, base.width + dx) }
                             if spec.5 { newH = max(20, base.height + dy) }
+
+                            if VeritasFingerModifierTracker.shared.isShiftHeld {
+                                let specResult = Self.constrainedShapeAspectAndVertices(for: currentShape, base: base)
+                                let aspect = specResult.aspect
+                                let movesX = spec.2 || spec.4
+                                let movesY = spec.3 || spec.5
+                                if movesX && movesY {
+                                    let drivenW = max(20.0, max(newW, newH / aspect))
+                                    let drivenH = drivenW * aspect
+                                    newX = spec.2 ? (base.maxX - drivenW) : base.x
+                                    newY = spec.3 ? (base.maxY - drivenH) : base.y
+                                    newW = drivenW
+                                    newH = drivenH
+                                } else if movesY {
+                                    let drivenH = max(20.0, newH)
+                                    let drivenW = max(20.0, drivenH / aspect)
+                                    newX = base.midX - drivenW * 0.5
+                                    newY = spec.3 ? (base.maxY - drivenH) : base.y
+                                    newW = drivenW
+                                    newH = drivenH
+                                } else {
+                                    let drivenW = max(20.0, newW)
+                                    let drivenH = max(20.0, drivenW * aspect)
+                                    newX = spec.2 ? (base.maxX - drivenW) : base.x
+                                    newY = base.midY - drivenH * 0.5
+                                    newW = drivenW
+                                    newH = drivenH
+                                }
+                                if let snappedVerts = specResult.snappedVertices,
+                                   let idx = document.shapes.firstIndex(where: { $0.id == shapeID }) {
+                                    document.shapes[idx].customVertices = snappedVerts
+                                }
+                            } else if let idx = document.shapes.firstIndex(where: { $0.id == shapeID }),
+                                      document.shapes[idx].customVertices != shapeDragStartVertices {
+                                document.shapes[idx].customVertices = shapeDragStartVertices
+                            }
+
                             let nextRect = RectD(x: newX, y: newY, width: newW, height: newH)
                             liveShapeTransform = (shapeID, nextRect, currentShape.rotation)
                         }
@@ -2319,10 +2479,12 @@ public struct NoteEditorView: View {
                             let dx = Double(val.location.x - centerScreen.x)
                             let dy = Double(val.location.y - centerScreen.y)
                             var rawAngle = atan2(dy, dx) - (.pi * 0.5)
-                            // Snap lightly near 0/45/90 deg increments
+                            // Snap strictly to 45 deg when Shift finger held, or lightly near 45 deg otherwise
                             let step = Double.pi / 4.0
                             let snapped = (rawAngle / step).rounded() * step
-                            if abs(rawAngle - snapped) < 0.055 { rawAngle = snapped }
+                            if VeritasFingerModifierTracker.shared.isShiftHeld || abs(rawAngle - snapped) < 0.055 {
+                                rawAngle = snapped
+                            }
                             let baseRect = (liveShapeTransform?.id == shapeID) ? liveShapeTransform!.rect : currentShape.rect
                             liveShapeTransform = (shapeID, baseRect, rawAngle)
                         }
@@ -2454,8 +2616,15 @@ public struct NoteEditorView: View {
                         }
                         guard let base = arrowDragStart else { return }
                         let delta = Vec2(Double(val.translation.width / viewport.zoom), Double(val.translation.height / viewport.zoom))
-                        let nextS = isStart ? (base.start + delta) : base.start
-                        let nextE = isStart ? base.end : (base.end + delta)
+                        var nextS = isStart ? (base.start + delta) : base.start
+                        var nextE = isStart ? base.end : (base.end + delta)
+                        if VeritasFingerModifierTracker.shared.isShiftHeld {
+                            if isStart {
+                                nextS = VeritasShapeConstraintHelper.snapEndpoint45(from: nextE, to: nextS)
+                            } else {
+                                nextE = VeritasShapeConstraintHelper.snapEndpoint45(from: nextS, to: nextE)
+                            }
+                        }
                         liveArrowTransform = (shapeID, nextS, nextE, base.control)
                     }
                     .onEnded { _ in
@@ -4720,47 +4889,57 @@ public struct NoteEditorView: View {
     }
 
     private func jumpToSearchHit(_ hit: HandwritingSearchHit) {
-        highlightedHitRect = (hit.pageIndex, hit.normalizedRect)
+        jumpToSearchTarget(pageIndex: hit.pageIndex, normRect: hit.normalizedRect, animated: true)
+    }
+
+    private func jumpToSearchTarget(
+        pageIndex: Int,
+        normRect: RectD,
+        containerSize overrideSize: CGSize? = nil,
+        animated: Bool = true
+    ) {
+        highlightedHitRect = (pageIndex, normRect)
+        let targetSize = overrideSize ?? containerSize
         if document.layoutMode == .whiteboard {
-            if document.pages.indices.contains(hit.pageIndex),
-               document.pages[hit.pageIndex].pdfAssetFilename != nil,
-               let ox = document.pages[hit.pageIndex].originX,
-               let oy = document.pages[hit.pageIndex].originY {
-                let p = document.pages[hit.pageIndex]
+            if document.pages.indices.contains(pageIndex),
+               document.pages[pageIndex].pdfAssetFilename != nil,
+               let ox = document.pages[pageIndex].originX,
+               let oy = document.pages[pageIndex].originY {
+                let p = document.pages[pageIndex]
                 let rect = RectD(
-                    x: ox + hit.normalizedRect.x * p.width,
-                    y: oy + hit.normalizedRect.y * p.height,
-                    width: max(24.0, hit.normalizedRect.width * p.width),
-                    height: max(16.0, hit.normalizedRect.height * p.height)
+                    x: ox + normRect.x * p.width,
+                    y: oy + normRect.y * p.height,
+                    width: max(24.0, normRect.width * p.width),
+                    height: max(16.0, normRect.height * p.height)
                 )
-                jumpToCanvasRect(rect)
+                jumpToCanvasRect(rect, containerSize: targetSize, minimumZoom: 1.25, animated: animated)
                 return
             }
             let wbW = max(1.0, document.pages.first?.width ?? 4096.0)
             let wbH = max(1.0, document.pages.first?.height ?? 4096.0)
             let rect = RectD(
-                x: hit.normalizedRect.x * wbW,
-                y: hit.normalizedRect.y * wbH,
-                width: max(20.0, hit.normalizedRect.width * wbW),
-                height: max(14.0, hit.normalizedRect.height * wbH)
+                x: normRect.x * wbW,
+                y: normRect.y * wbH,
+                width: max(20.0, normRect.width * wbW),
+                height: max(14.0, normRect.height * wbH)
             )
-            jumpToCanvasRect(rect)
+            jumpToCanvasRect(rect, containerSize: targetSize, minimumZoom: 1.25, animated: animated)
             return
         }
-        guard document.pages.indices.contains(hit.pageIndex) else { return }
-        currentPageIndex = hit.pageIndex
+        guard document.pages.indices.contains(pageIndex) else { return }
+        currentPageIndex = pageIndex
         var yOffset = 0.0
-        for i in 0..<hit.pageIndex {
+        for i in 0..<pageIndex {
             yOffset += document.pages[i].height + 16.0
         }
-        let p = document.pages[hit.pageIndex]
+        let p = document.pages[pageIndex]
         let hitRect = RectD(
-            x: hit.normalizedRect.x * p.width,
-            y: yOffset + hit.normalizedRect.y * p.height,
-            width: max(24.0, hit.normalizedRect.width * p.width),
-            height: max(16.0, hit.normalizedRect.height * p.height)
+            x: normRect.x * p.width,
+            y: yOffset + normRect.y * p.height,
+            width: max(24.0, normRect.width * p.width),
+            height: max(16.0, normRect.height * p.height)
         )
-        jumpToCanvasRect(hitRect)
+        jumpToCanvasRect(hitRect, containerSize: targetSize, minimumZoom: 1.05, animated: animated)
     }
 
     // MARK: - Actions & Business Logic
@@ -5052,6 +5231,73 @@ public struct NoteEditorView: View {
         return 0
     }
 
+    private func pageBoundsRect(forPageIndex idx: Int) -> RectD {
+        guard !document.pages.isEmpty else { return RectD(x: 0, y: 0, width: 612, height: 792) }
+        let safeIdx = max(0, min(idx, document.pages.count - 1))
+        var cumulativeY = 0.0
+        for i in 0..<safeIdx {
+            cumulativeY += document.pages[i].height + 16.0
+        }
+        let page = document.pages[safeIdx]
+        return RectD(x: 0, y: cumulativeY, width: page.width, height: page.height)
+    }
+
+    private func clampedEmbedRect(
+        _ rect: RectD,
+        preferredPageIndex: Int? = nil,
+        margin: Double = 8.0
+    ) -> (rect: RectD, pageIndex: Int) {
+        guard document.layoutMode != .whiteboard, !document.pages.isEmpty else {
+            return (rect, 0)
+        }
+        let pIdx: Int
+        if let preferredPageIndex, document.pages.indices.contains(preferredPageIndex) {
+            pIdx = preferredPageIndex
+        } else {
+            pIdx = pageIndex(at: Vec2(rect.midX, rect.midY))
+        }
+        let bounds = pageBoundsRect(forPageIndex: pIdx)
+        let maxW = max(36.0, bounds.width - margin * 2.0)
+        let maxH = max(36.0, bounds.height - margin * 2.0)
+        var w = min(rect.width, maxW)
+        var h = min(rect.height, maxH)
+        if rect.width > maxW || rect.height > maxH {
+            let aspect = rect.height / max(rect.width, 1.0)
+            if w * aspect <= maxH {
+                h = max(36.0, w * aspect)
+            } else {
+                w = max(36.0, h / max(aspect, 0.01))
+            }
+        }
+        let minX = bounds.x + margin
+        let maxX = max(minX, bounds.maxX - margin - w)
+        let minY = bounds.y + margin
+        let maxY = max(minY, bounds.maxY - margin - h)
+        let cx = min(max(minX, rect.x), maxX)
+        let cy = min(max(minY, rect.y), maxY)
+        return (RectD(x: cx, y: cy, width: w, height: h), pIdx)
+    }
+
+    private func clampedEmbedResizeRect(
+        _ rect: RectD,
+        pageIndex pIdx: Int,
+        minWidth: Double = 28.0,
+        minHeight: Double = 28.0,
+        margin: Double = 8.0
+    ) -> RectD {
+        guard document.layoutMode != .whiteboard, !document.pages.isEmpty else { return rect }
+        let bounds = pageBoundsRect(forPageIndex: pIdx)
+        let left = max(bounds.x + margin, rect.x)
+        let top = max(bounds.y + margin, rect.y)
+        let right = min(bounds.maxX - margin, rect.maxX)
+        let bottom = min(bounds.maxY - margin, rect.maxY)
+        let clampedW = max(minWidth, right - left)
+        let clampedH = max(minHeight, bottom - top)
+        let finalX = min(left, max(bounds.x + margin, bounds.maxX - margin - clampedW))
+        let finalY = min(top, max(bounds.y + margin, bounds.maxY - margin - clampedH))
+        return RectD(x: finalX, y: finalY, width: clampedW, height: clampedH)
+    }
+
     private func jumpToPage(index: Int) {
         guard index >= 0, index < document.pages.count else { return }
         currentPageIndex = index
@@ -5289,6 +5535,7 @@ public struct NoteEditorView: View {
             onSaveDocument(document)
         }
         shapeDragStartRect = nil
+        shapeDragStartVertices = nil
         shapeRotateStartAngle = nil
         DispatchQueue.main.async {
             if shapeDragStartRect == nil && shapeRotateStartAngle == nil && liveShapeTransform?.id == shapeID {
@@ -5532,22 +5779,34 @@ public struct NoteEditorView: View {
 
             let imSet = Set(lassoSelectedImageIDs)
             for i in updatedDoc.images.indices where imSet.contains(updatedDoc.images[i].id) {
-                updatedDoc.images[i].rect.x += d.x
-                updatedDoc.images[i].rect.y += d.y
+                var moved = updatedDoc.images[i].rect
+                moved.x += d.x
+                moved.y += d.y
+                let bounded = clampedEmbedRect(moved)
+                updatedDoc.images[i].rect = bounded.rect
+                updatedDoc.images[i].pageIndex = bounded.pageIndex
             }
 
             var committedStickers: [UUID: RectD] = [:]
             let stSet = Set(lassoSelectedStickerIDs)
             for i in updatedDoc.stickers.indices where stSet.contains(updatedDoc.stickers[i].id) && !updatedDoc.stickers[i].isLocked {
-                updatedDoc.stickers[i].rect.x += d.x
-                updatedDoc.stickers[i].rect.y += d.y
-                committedStickers[updatedDoc.stickers[i].id] = updatedDoc.stickers[i].rect
+                var moved = updatedDoc.stickers[i].rect
+                moved.x += d.x
+                moved.y += d.y
+                let bounded = clampedEmbedRect(moved)
+                updatedDoc.stickers[i].rect = bounded.rect
+                updatedDoc.stickers[i].pageIndex = bounded.pageIndex
+                committedStickers[updatedDoc.stickers[i].id] = bounded.rect
             }
 
             let mSet = Set(lassoSelectedMediaIDs)
             for i in updatedDoc.mediaEmbeds.indices where mSet.contains(updatedDoc.mediaEmbeds[i].id) && !updatedDoc.mediaEmbeds[i].isLocked {
-                updatedDoc.mediaEmbeds[i].rect.x += d.x
-                updatedDoc.mediaEmbeds[i].rect.y += d.y
+                var moved = updatedDoc.mediaEmbeds[i].rect
+                moved.x += d.x
+                moved.y += d.y
+                let bounded = clampedEmbedRect(moved)
+                updatedDoc.mediaEmbeds[i].rect = bounded.rect
+                updatedDoc.mediaEmbeds[i].pageIndex = bounded.pageIndex
             }
 
             let tpSet = Set(lassoSelectedTapeIDs)
@@ -6367,6 +6626,7 @@ public struct NoteEditorView: View {
         showShapeActionFillPopover = false
         showShapeActionStrokePopover = false
         shapeDragStartRect = nil
+        shapeDragStartVertices = nil
         shapeRotateStartAngle = nil
         arrowDragStart = nil
         selectedShapeID = shape.id
@@ -6677,13 +6937,17 @@ public struct NoteEditorView: View {
     private func insertBuiltInSticker(_ sticker: VeritasBuiltInSticker) {
         let sz = sticker.defaultSize
         let pt = defaultCenterInsertionPoint(width: Double(sz.width), height: Double(sz.height))
+        let bounded = clampedEmbedRect(
+            RectD(x: pt.x, y: pt.y, width: Double(sz.width), height: Double(sz.height)),
+            preferredPageIndex: pageIndex(at: Vec2(pt.x + Double(sz.width) * 0.5, pt.y + Double(sz.height) * 0.5))
+        )
         pushUndoSnapshot()
         hideNewNoteQuickBar = true
         let obj = StickerObject(
             stickerKind: sticker.rawValue,
             customAssetFilename: nil,
-            rect: RectD(x: pt.x, y: pt.y, width: Double(sz.width), height: Double(sz.height)),
-            pageIndex: pageIndex(at: pt)
+            rect: bounded.rect,
+            pageIndex: bounded.pageIndex
         )
         document.stickers.append(obj)
         appendPageIfTouchedLastPage(pageIndex: obj.pageIndex)
@@ -6704,13 +6968,17 @@ public struct NoteEditorView: View {
             let w = 140.0
             let h = max(48.0, w * aspect)
             let pt = defaultCenterInsertionPoint(width: w, height: h)
+            let bounded = clampedEmbedRect(
+                RectD(x: pt.x, y: pt.y, width: w, height: h),
+                preferredPageIndex: pageIndex(at: Vec2(pt.x + w * 0.5, pt.y + h * 0.5))
+            )
             pushUndoSnapshot()
             hideNewNoteQuickBar = true
             let obj = StickerObject(
                 stickerKind: "custom",
                 customAssetFilename: assetName,
-                rect: RectD(x: pt.x, y: pt.y, width: w, height: h),
-                pageIndex: pageIndex(at: pt)
+                rect: bounded.rect,
+                pageIndex: bounded.pageIndex
             )
             document.stickers.append(obj)
             appendPageIfTouchedLastPage(pageIndex: obj.pageIndex)
@@ -6733,6 +7001,13 @@ public struct NoteEditorView: View {
         let w = kind == .webArticle ? 360.0 : 360.0
         let h = kind == .webArticle ? 270.0 : 220.0
         let pt = defaultCenterInsertionPoint(width: w, height: h)
+        let targetPage = document.layoutMode == .whiteboard
+            ? 0
+            : pageIndex(at: Vec2(pt.x + w * 0.5, pt.y + h * 0.5))
+        let bounded = clampedEmbedRect(
+            RectD(x: pt.x, y: pt.y, width: w, height: h),
+            preferredPageIndex: targetPage
+        )
         pushUndoSnapshot()
         hideNewNoteQuickBar = true
         let emb = MediaEmbedObject(
@@ -6741,8 +7016,8 @@ public struct NoteEditorView: View {
             urlString: urlString,
             assetFilename: assetFilename,
             thumbnailFilename: thumbFilename,
-            rect: RectD(x: pt.x, y: pt.y, width: w, height: h),
-            pageIndex: pageIndex(at: pt)
+            rect: bounded.rect,
+            pageIndex: bounded.pageIndex
         )
         document.mediaEmbeds.append(emb)
         appendPageIfTouchedLastPage(pageIndex: emb.pageIndex)
@@ -6799,14 +7074,41 @@ public struct NoteEditorView: View {
         if document.layoutMode == .whiteboard {
             return Vec2(visibleCenter.x - width * 0.5, visibleCenter.y - height * 0.5)
         }
-        return Vec2(max(16.0, visibleCenter.x - width * 0.5), max(16.0, visibleCenter.y - height * 0.5))
+        let targetPage = max(0, min(currentPageIndex, max(0, document.pages.count - 1)))
+        let bounds = pageBoundsRect(forPageIndex: targetPage)
+        let raw = RectD(
+            x: visibleCenter.x - width * 0.5,
+            y: visibleCenter.y - height * 0.5,
+            width: width,
+            height: height
+        )
+        let bounded = clampedEmbedRect(raw, preferredPageIndex: targetPage, margin: 16.0).rect
+        return Vec2(
+            min(max(bounds.x + 16.0, bounded.x), max(bounds.x + 16.0, bounds.maxX - 16.0 - bounded.width)),
+            min(max(bounds.y + 16.0, bounded.y), max(bounds.y + 16.0, bounds.maxY - 16.0 - bounded.height))
+        )
     }
 
-    private func jumpToCanvasRect(_ rect: RectD) {
-        let cx = containerSize.width * 0.5 - CGFloat(rect.midX) * viewport.zoom
-        let cy = containerSize.height * 0.45 - CGFloat(rect.midY) * viewport.zoom
-        withAnimation(.easeOut(duration: 0.25)) {
-            viewport = clampedViewport(CanvasViewportTransform(offset: CGPoint(x: cx, y: cy), zoom: viewport.zoom), containerWidth: containerSize.width)
+    private func jumpToCanvasRect(
+        _ rect: RectD,
+        containerSize overrideSize: CGSize? = nil,
+        minimumZoom: CGFloat? = nil,
+        animated: Bool = true
+    ) {
+        let size = overrideSize ?? containerSize
+        let targetZoom = minimumZoom.map { min(10.0, max(viewport.zoom, $0)) } ?? viewport.zoom
+        let cx = size.width * 0.5 - CGFloat(rect.midX) * targetZoom
+        let cy = size.height * 0.45 - CGFloat(rect.midY) * targetZoom
+        let targetVP = clampedViewport(
+            CanvasViewportTransform(offset: CGPoint(x: cx, y: cy), zoom: targetZoom),
+            containerWidth: size.width
+        )
+        if animated {
+            withAnimation(.easeOut(duration: 0.25)) {
+                viewport = targetVP
+            }
+        } else {
+            viewport = targetVP
         }
     }
 

@@ -1,7 +1,170 @@
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 import MetalKit
 import DocumentModel
 import InkEngineMath
+
+@MainActor
+public final class VeritasFingerModifierTracker {
+    public static let shared = VeritasFingerModifierTracker()
+
+    private let activeDirectTouches = NSHashTable<UITouch>.weakObjects()
+    private let activePencilTouches = NSHashTable<UITouch>.weakObjects()
+    private let listeners = NSHashTable<InkCanvasView>.weakObjects()
+    private weak var attachedWindow: UIWindow?
+    private var modifierRecognizer: WindowModifierRecognizer?
+    private var lastReportedShift = false
+
+    public var isShiftHeld: Bool {
+        pruneEndedTouches()
+        let directCount = activeDirectTouches.allObjects.count
+        let pencilCount = activePencilTouches.allObjects.count
+        return (pencilCount > 0 && directCount >= 1) || directCount >= 2
+    }
+
+    private init() {}
+
+    func attach(to window: UIWindow?, listener: InkCanvasView) {
+        if !listeners.contains(listener) {
+            listeners.add(listener)
+        }
+        guard let window else { return }
+        if attachedWindow !== window {
+            if let oldWin = attachedWindow, let oldRec = modifierRecognizer {
+                oldWin.removeGestureRecognizer(oldRec)
+            }
+            let rec = WindowModifierRecognizer(tracker: self)
+            window.addGestureRecognizer(rec)
+            attachedWindow = window
+            modifierRecognizer = rec
+            activeDirectTouches.removeAllObjects()
+            activePencilTouches.removeAllObjects()
+            lastReportedShift = false
+        }
+    }
+
+    fileprivate func handleTouchesBegan(_ touches: Set<UITouch>) {
+        for t in touches {
+            if t.type == .pencil {
+                if !activePencilTouches.contains(t) { activePencilTouches.add(t) }
+            } else if t.type == .direct, t.majorRadius <= 34.0 {
+                if !activeDirectTouches.contains(t) { activeDirectTouches.add(t) }
+            }
+        }
+        notifyIfNeeded()
+    }
+
+    fileprivate func handleTouchesEnded(_ touches: Set<UITouch>) {
+        for t in touches {
+            activePencilTouches.remove(t)
+            activeDirectTouches.remove(t)
+        }
+        notifyIfNeeded()
+    }
+
+    private func pruneEndedTouches() {
+        for t in activeDirectTouches.allObjects where t.phase == .ended || t.phase == .cancelled {
+            activeDirectTouches.remove(t)
+        }
+        for t in activePencilTouches.allObjects where t.phase == .ended || t.phase == .cancelled {
+            activePencilTouches.remove(t)
+        }
+    }
+
+    private func notifyIfNeeded() {
+        let now = isShiftHeld
+        guard now != lastReportedShift else { return }
+        lastReportedShift = now
+        for canvas in listeners.allObjects {
+            canvas.modifierStateDidChange()
+        }
+    }
+
+    private final class WindowModifierRecognizer: UIGestureRecognizer {
+        weak var tracker: VeritasFingerModifierTracker?
+
+        init(tracker: VeritasFingerModifierTracker) {
+            self.tracker = tracker
+            super.init(target: nil, action: nil)
+            allowedTouchTypes = [
+                NSNumber(value: UITouch.TouchType.direct.rawValue),
+                NSNumber(value: UITouch.TouchType.pencil.rawValue)
+            ]
+            cancelsTouchesInView = false
+            delaysTouchesBegan = false
+            delaysTouchesEnded = false
+        }
+
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+            tracker?.handleTouchesBegan(touches)
+        }
+
+        override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+            // Re-evaluate if a touch transitioned state unexpectedly
+        }
+
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+            tracker?.handleTouchesEnded(touches)
+        }
+
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+            tracker?.handleTouchesEnded(touches)
+        }
+
+        override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+        override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+        override func shouldRequireFailure(of otherGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+        override func shouldBeRequiredToFail(by otherGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+    }
+}
+
+public enum VeritasShapeConstraintHelper {
+    public static func snapEndpoint45(from start: Vec2, to end: Vec2, bounds: RectD? = nil) -> Vec2 {
+        let dx = end.x - start.x
+        let dy = end.y - start.y
+        let len = hypot(dx, dy)
+        guard len > 1e-3 else { return end }
+        let angle = atan2(dy, dx)
+        let step = Double.pi / 4.0
+        let snapped = (angle / step).rounded() * step
+        var out = Vec2(start.x + len * cos(snapped), start.y + len * sin(snapped))
+        if let bounds {
+            out = Vec2(min(max(out.x, bounds.minX), bounds.maxX), min(max(out.y, bounds.minY), bounds.maxY))
+        }
+        return out
+    }
+
+    public static func constrainedBoxEnd(
+        kind: GeometricShapeKind,
+        start: Vec2,
+        end: Vec2,
+        bounds: RectD? = nil
+    ) -> Vec2 {
+        if kind == .connector || kind == .arrow {
+            return snapEndpoint45(from: start, to: end, bounds: bounds)
+        }
+        let dx = end.x - start.x
+        let dy = end.y - start.y
+        let signX = dx >= 0 ? 1.0 : -1.0
+        let signY = dy >= 0 ? 1.0 : -1.0
+        let aspect: Double = (kind == .triangle) ? (sqrt(3.0) * 0.5) : 1.0
+        var w = max(12.0, max(abs(dx), abs(dy) / aspect))
+        var h = w * aspect
+        if let bounds {
+            let maxAvailW = signX > 0 ? max(12.0, bounds.maxX - start.x) : max(12.0, start.x - bounds.minX)
+            let maxAvailH = signY > 0 ? max(12.0, bounds.maxY - start.y) : max(12.0, start.y - bounds.minY)
+            if w > maxAvailW {
+                w = maxAvailW
+                h = w * aspect
+            }
+            if h > maxAvailH {
+                h = maxAvailH
+                w = h / aspect
+            }
+        }
+        return Vec2(start.x + signX * w, start.y + signY * h)
+    }
+}
 
 public enum ActiveEditorTool: String, CaseIterable {
     case pen
@@ -288,6 +451,19 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
         addInteraction(scribble)
     }
 
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        VeritasFingerModifierTracker.shared.attach(to: window, listener: self)
+    }
+
+    func modifierStateDidChange() {
+        if activeTool == .shapes && shapeStartPoint != nil {
+            updateShapePreviewOverlay()
+        } else if activeHoldLine != nil {
+            updateHoldLinePreviewOverlay()
+        }
+    }
+
     public override func layoutSubviews() {
         super.layoutSubviews()
         if let renderer {
@@ -570,8 +746,15 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
         var predictedSamples = makeSamples(from: predictedRaw, viewport: renderer.viewport, isPredicted: true)
 
         if var holdLine = activeHoldLine, let last = samples.last {
-            let clamped = holdLine.sheetBounds.map { clampPoint(last.position, to: $0) } ?? last.position
-            holdLine.end = clamped
+            var targetEnd = holdLine.sheetBounds.map { clampPoint(last.position, to: $0) } ?? last.position
+            if VeritasFingerModifierTracker.shared.isShiftHeld {
+                targetEnd = VeritasShapeConstraintHelper.snapEndpoint45(
+                    from: holdLine.start,
+                    to: targetEnd,
+                    bounds: holdLine.sheetBounds
+                )
+            }
+            holdLine.end = targetEnd
             activeHoldLine = holdLine
             updateHoldLinePreviewOverlay()
             return
@@ -677,7 +860,14 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
 
         if let holdLine = activeHoldLine {
             let rawEnd = samples.last?.position ?? holdLine.end
-            let finalEnd = holdLine.sheetBounds.map { clampPoint(rawEnd, to: $0) } ?? rawEnd
+            var finalEnd = holdLine.sheetBounds.map { clampPoint(rawEnd, to: $0) } ?? rawEnd
+            if VeritasFingerModifierTracker.shared.isShiftHeld {
+                finalEnd = VeritasShapeConstraintHelper.snapEndpoint45(
+                    from: holdLine.start,
+                    to: finalEnd,
+                    bounds: holdLine.sheetBounds
+                )
+            }
             activeHoldLine = nil
             activeDrawingPageBounds = nil
             liveBuilder = nil
@@ -763,7 +953,15 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
         case .shapes:
             shapePreviewLayer.path = nil
             if let start = shapeStartPoint, let rawEnd = samples.last?.position ?? shapeCurrentPoint {
-                let end = sheetBounds.map { clampPoint(rawEnd, to: $0) } ?? rawEnd
+                let clampedEnd = sheetBounds.map { clampPoint(rawEnd, to: $0) } ?? rawEnd
+                let end = VeritasFingerModifierTracker.shared.isShiftHeld
+                    ? VeritasShapeConstraintHelper.constrainedBoxEnd(
+                        kind: activeShapeKind,
+                        start: start,
+                        end: clampedEnd,
+                        bounds: sheetBounds
+                    )
+                    : clampedEnd
                 let minX = min(start.x, end.x)
                 let minY = min(start.y, end.y)
                 let w = abs(end.x - start.x)
@@ -1140,10 +1338,18 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
     }
 
     private func updateShapePreviewOverlay() {
-        guard let renderer, let start = shapeStartPoint, let end = shapeCurrentPoint else {
+        guard let renderer, let start = shapeStartPoint, let rawEnd = shapeCurrentPoint else {
             shapePreviewLayer.path = nil
             return
         }
+        let end = VeritasFingerModifierTracker.shared.isShiftHeld
+            ? VeritasShapeConstraintHelper.constrainedBoxEnd(
+                kind: activeShapeKind,
+                start: start,
+                end: rawEnd,
+                bounds: activeDrawingPageBounds
+            )
+            : rawEnd
         let pStart = renderer.viewport.canvasToView(start)
         let pEnd = renderer.viewport.canvasToView(end)
         let rect = CGRect(
@@ -1462,8 +1668,8 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
         if touch.type == .pencil {
             return false
         }
-        // Prevent palm rest from triggering pan while holding/writing with Pencil
-        if activePencilTouch != nil {
+        // Prevent palm rest or holding a Shift modifier finger while drawing a shape from panning/zooming
+        if activePencilTouch != nil || (activeFingerDrawTouch != nil && activeTool == .shapes) {
             return false
         }
         if gestureRecognizer == panGesture && touch.majorRadius > 30.0 {

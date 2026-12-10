@@ -38,14 +38,14 @@ public struct LibraryRootView: View {
     @ObservedObject public var backupManager: FilesFolderBackupManager
     @Binding public var activeDocument: VeritasDocument?
     @Binding public var pendingSearchJump: (pageIndex: Int, normRect: RectD)?
+    @Binding public var globalSearchQuery: String
+    @Binding public var globalSearchHits: [HandwritingSearchHit]
 
     @State private var sidebarDestination: LibrarySidebarDestination = .allNotes
     @State private var lastSelectedSubjectID: UUID?
     @State private var filterTab: NotesFilterTab = .all
     @State private var sortOption: NotesSortOption = .modifiedNewest
     @State private var isGridView = true
-    @State private var globalSearchQuery = ""
-    @State private var globalSearchHits: [HandwritingSearchHit] = []
 
     @State private var isSelectingNotes = false
     @State private var selectedNoteIDs: Set<UUID> = []
@@ -78,7 +78,9 @@ public struct LibraryRootView: View {
         audioManager: AudioSyncManager,
         backupManager: FilesFolderBackupManager,
         activeDocument: Binding<VeritasDocument?>,
-        pendingSearchJump: Binding<(pageIndex: Int, normRect: RectD)?>
+        pendingSearchJump: Binding<(pageIndex: Int, normRect: RectD)?>,
+        globalSearchQuery: Binding<String>,
+        globalSearchHits: Binding<[HandwritingSearchHit]>
     ) {
         self._manifest = manifest
         self._calibrationPreset = calibrationPreset
@@ -88,6 +90,8 @@ public struct LibraryRootView: View {
         self.backupManager = backupManager
         self._activeDocument = activeDocument
         self._pendingSearchJump = pendingSearchJump
+        self._globalSearchQuery = globalSearchQuery
+        self._globalSearchHits = globalSearchHits
     }
 
     private var palette: VeritasThemePalette {
@@ -185,6 +189,14 @@ public struct LibraryRootView: View {
                     for i in manifest.summaries.indices where idSet.contains(manifest.summaries[i].id) {
                         manifest.summaries[i].deletedAt = nil
                     }
+                    for id in idSet {
+                        if var doc = try? store.loadDocument(id: id) {
+                            doc.deletedAt = nil
+                            try? store.saveDocument(doc)
+                            ocrIndexer.indexEntireDocument(doc)
+                        }
+                        ThumbnailMemoryCache.shared.invalidate(noteID: id)
+                    }
                     persistManifest()
                 },
                 onPermanentDelete: { ids in
@@ -260,6 +272,12 @@ public struct LibraryRootView: View {
             Button("OK", role: .cancel) { importErrorAlertMessage = nil }
         } message: {
             Text(importErrorAlertMessage ?? "")
+        }
+        .onAppear {
+            let trimmed = globalSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                globalSearchHits = ocrIndexer.search(query: trimmed)
+            }
         }
     }
 
@@ -1357,14 +1375,23 @@ public struct LibraryRootView: View {
             }
             return
         }
-        if let loaded = try? store.loadDocument(id: card.id) {
+        if var loaded = try? store.loadDocument(id: card.id) {
+            if card.deletedAt == nil && loaded.deletedAt != nil {
+                loaded.deletedAt = nil
+                try? store.saveDocument(loaded)
+            }
             pendingSearchJump = nil
             activeDocument = loaded
         }
     }
 
     private func openSearchHit(_ hit: HandwritingSearchHit) {
-        if let loaded = try? store.loadDocument(id: hit.noteID) {
+        if var loaded = try? store.loadDocument(id: hit.noteID) {
+            let summary = manifest.summaries.first(where: { $0.id == hit.noteID })
+            if summary?.deletedAt == nil && loaded.deletedAt != nil {
+                loaded.deletedAt = nil
+                try? store.saveDocument(loaded)
+            }
             pendingSearchJump = (hit.pageIndex, hit.normalizedRect)
             activeDocument = loaded
         }

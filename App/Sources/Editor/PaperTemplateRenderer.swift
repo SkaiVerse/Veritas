@@ -612,11 +612,11 @@ public struct PaperCanvasUnderlayView: View {
                 seed = seed &* 6364136223846793005 &+ 1442695040888963407
                 return Double((seed >> 33) & 0xFFFF) / 65535.0
             }
-            for _ in 0..<260 {
+            for _ in 0..<320 {
                 let px = rnd() * Double(tileSide)
                 let py = rnd() * Double(tileSide)
-                let a = 0.22 + 0.62 * rnd()
-                let rad = 0.4 + 0.65 * rnd()
+                let a = 0.55 + 0.45 * rnd()
+                let rad = 0.42 + 0.62 * rnd()
                 cg.setFillColor(UIColor(red: CGFloat(baseColor.r), green: CGFloat(baseColor.g), blue: CGFloat(baseColor.b), alpha: CGFloat(a)).cgColor)
                 cg.fillEllipse(in: CGRect(x: px - rad, y: py - rad, width: rad * 2, height: rad * 2))
             }
@@ -753,7 +753,7 @@ public struct PaperCanvasUnderlayView: View {
                         with: .tiledImage(Image(uiImage: pencilTile), origin: viewport.offset, scale: max(0.35, viewport.zoom * 0.5)),
                         style: style
                     )
-                    layer.stroke(combined, with: .color(Color(rgba: resolvedStrokeRGBA).opacity(0.32)), style: StrokeStyle(lineWidth: max(1.0, lw * 0.65), lineCap: .round, lineJoin: .round, dash: dashArr))
+                    layer.stroke(combined, with: .color(Color(rgba: resolvedStrokeRGBA).opacity(0.12)), style: StrokeStyle(lineWidth: max(1.0, lw * 0.45), lineCap: .round, lineJoin: .round, dash: dashArr))
                     applyEraserMask(on: &layer)
                 }
             } else {
@@ -796,7 +796,7 @@ public struct PaperCanvasUnderlayView: View {
                     if isPencilShape {
                         let pencilTile = Self.makePencilTileImage(baseColor: resolvedStrokeRGBA)
                         inner.stroke(path, with: .tiledImage(Image(uiImage: pencilTile), origin: .zero, scale: max(0.35, viewport.zoom * 0.5)), style: style)
-                        inner.stroke(path, with: .color(Color(rgba: resolvedStrokeRGBA).opacity(0.30)), style: StrokeStyle(lineWidth: max(1.0, style.lineWidth * 0.65), lineCap: .round, lineJoin: .round, dash: dashArr))
+                        inner.stroke(path, with: .color(Color(rgba: resolvedStrokeRGBA).opacity(0.12)), style: StrokeStyle(lineWidth: max(1.0, style.lineWidth * 0.45), lineCap: .round, lineJoin: .round, dash: dashArr))
                     } else if isHighlighterShape {
                         inner.drawLayer { hiInner in
                             hiInner.opacity = resolvedStrokeRGBA.a
