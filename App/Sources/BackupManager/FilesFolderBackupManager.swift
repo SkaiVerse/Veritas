@@ -23,6 +23,34 @@ public final class FilesFolderBackupManager: ObservableObject {
         restoreSavedFolderDisplayName()
     }
 
+    /// Connects directly to `On My iPad -> Veritas -> Backups` so Auto-Sync works in 1 tap without Files picker restrictions.
+    @MainActor
+    public func connectBuiltInDocumentsFolder(store: VeritasLibraryStore) {
+        guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
+            statusMessage = "Documents folder unavailable"
+            return
+        }
+        let target = docs.appendingPathComponent("Backups", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+        } catch {
+            statusMessage = "Could not prepare Veritas Backups folder: \(error.localizedDescription)"
+            AppLogManager.shared.log(.error, category: "BACKUP", "Failed creating Backups folder: \(error.localizedDescription)")
+            return
+        }
+        if let prev = activeSecurityScopedURL {
+            prev.stopAccessingSecurityScopedResource()
+            activeSecurityScopedURL = nil
+        }
+        activeFallbackURL = target
+        UserDefaults.standard.set(target.path, forKey: fallbackPathKey)
+        UserDefaults.standard.removeObject(forKey: bookmarkKey)
+        destinationName = "On My iPad • Veritas/Backups"
+        statusMessage = "Connected to On My iPad -> Veritas -> Backups"
+        AppLogManager.shared.log(.info, category: "BACKUP", "Connected built-in On My iPad Backups folder")
+        backupLibrary(store: store)
+    }
+
     @MainActor
     public func presentNativeFolderPicker(store: VeritasLibraryStore? = nil) {
         guard !isPresentingPicker else { return }
@@ -36,6 +64,7 @@ public final class FilesFolderBackupManager: ObservableObject {
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder])
         picker.allowsMultipleSelection = false
         picker.shouldShowFileExtensions = true
+        picker.directoryURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
         picker.modalPresentationStyle = .formSheet
 
         let coordinator = NativeFolderPickerCoordinator(
@@ -108,6 +137,7 @@ public final class FilesFolderBackupManager: ObservableObject {
     }
 
     public var hasLegacyAppDocumentsBackup: Bool {
+        if destinationName == "On My iPad • Veritas/Backups" { return false }
         guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return false }
         let target = docs.appendingPathComponent("Backups/VeritasBackup", isDirectory: true)
         return FileManager.default.fileExists(atPath: target.path)
@@ -408,6 +438,16 @@ public final class FilesFolderBackupManager: ObservableObject {
 
     private func restoreSavedFolderDisplayName() {
         if let url = resolveBookmarkedURL() {
+            let isBuiltInBackups: Bool = {
+                guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return false }
+                let builtIn = docs.appendingPathComponent("Backups", isDirectory: true).standardizedFileURL.path
+                return url.standardizedFileURL.path == builtIn
+            }()
+            if isBuiltInBackups {
+                destinationName = "On My iPad • Veritas/Backups"
+                statusMessage = "Connected to On My iPad -> Veritas -> Backups"
+                return
+            }
             let rawName = url.lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
             let displayName = (!rawName.isEmpty && rawName != "/")
                 ? rawName

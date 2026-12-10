@@ -187,10 +187,20 @@ public struct SettingsSheetView: View {
                     backupManager.presentNativeFolderPicker(store: store)
                 } label: {
                     Label(
-                        backupManager.destinationName == nil ? "Connect Folder (Drive / iCloud / Files)..." : "Change Connected Folder...",
+                        backupManager.destinationName == nil ? "Connect Folder (iCloud Drive / On My iPad)..." : "Change Connected Folder...",
                         systemImage: "folder.badge.plus"
                     )
                 }
+
+                Button {
+                    backupManager.connectBuiltInDocumentsFolder(store: store)
+                } label: {
+                    Label("Use On My iPad -> Veritas Folder (1-Tap)", systemImage: "ipad.and.arrow.forward")
+                }
+
+                Text("Tip: In the Files popup, tap inside an iCloud Drive or On My iPad folder, then tap \"Open\" at top-right. (iPadOS blocks Google Drive / Dropbox in folder-open mode — use \"Save Copy to Files / Drive...\" below for Google Drive.)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
 
                 if backupManager.destinationName != nil {
                     Button {
