@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import PDFKit
 import DocumentModel
 
 /// Slide-out Page & Embedded Media Manager drawer on the right edge.
@@ -156,13 +157,39 @@ public struct PageManagerDrawer: View {
                     .listRowBackground(palette.cardBackground)
                 }
 
-                Section("Embedded Media (\(document.images.count + document.stickers.count + document.mediaEmbeds.count))") {
-                    if document.images.isEmpty && document.stickers.isEmpty && document.mediaEmbeds.isEmpty {
-                        Text("No embedded photos, stickers, articles, or videos yet.")
+                let whiteboardPDFPages = isWhiteboard
+                    ? document.pages.enumerated().filter { $0.element.pdfAssetFilename != nil }
+                    : []
+                let mediaCount = whiteboardPDFPages.count + document.images.count + document.stickers.count + document.mediaEmbeds.count
+
+                Section("Embedded Media (\(mediaCount))") {
+                    if mediaCount == 0 {
+                        Text("No embedded PDFs, photos, stickers, articles, or videos yet.")
                             .font(.caption)
                             .foregroundStyle(palette.secondaryText)
                             .listRowBackground(palette.cardBackground)
                     } else {
+                        ForEach(whiteboardPDFPages, id: \.element.id) { idx, pdfPage in
+                            let pdfRect = whiteboardPDFRect(for: pdfPage)
+                            let pdfThumb = pdfThumbnail(for: pdfPage)
+                            mediaRow(
+                                icon: "doc.richtext",
+                                thumbnail: pdfThumb,
+                                title: "PDF Page \((pdfPage.pdfPageIndex ?? idx) + 1)",
+                                subtitle: "\(Int(pdfPage.width.rounded()))×\(Int(pdfPage.height.rounded())) • Tap to select",
+                                rect: pdfRect,
+                                onTap: {
+                                    onSelectItemID?(pdfPage.id, "pdf")
+                                    onJumpToCanvasRect?(pdfRect)
+                                },
+                                onDelete: {
+                                    document.pages.removeAll { $0.id == pdfPage.id }
+                                    reindexPages()
+                                    document.modifiedAt = Date()
+                                    onSaveDocument?()
+                                }
+                            )
+                        }
                         ForEach(Array(document.images.enumerated()), id: \.element.id) { idx, img in
                             let thumb = assetDirectory.flatMap {
                                 UIImage(contentsOfFile: $0.appendingPathComponent(img.assetFilename).path)
@@ -221,6 +248,7 @@ public struct PageManagerDrawer: View {
                                     onJumpToCanvasRect?(emb.rect)
                                 },
                                 onDelete: {
+                                    NotificationCenter.default.post(name: .veritasStopMediaEmbed, object: Set([emb.id]))
                                     document.mediaEmbeds.removeAll { $0.id == emb.id }
                                     document.modifiedAt = Date()
                                     onSaveDocument?()
@@ -311,5 +339,26 @@ public struct PageManagerDrawer: View {
         for i in 0..<document.pages.count {
             document.pages[i].index = i
         }
+    }
+
+    private func whiteboardPDFRect(for page: VeritasPage) -> RectD {
+        RectD(x: page.originX ?? 0.0, y: page.originY ?? 0.0, width: page.width, height: page.height)
+    }
+
+    private static let pdfThumbCache = NSCache<NSString, UIImage>()
+
+    private func pdfThumbnail(for page: VeritasPage) -> UIImage? {
+        guard let assetDirectory,
+              let filename = page.pdfAssetFilename,
+              let pageIdx = page.pdfPageIndex else { return nil }
+        let key = "\(assetDirectory.path)/\(filename)#\(pageIdx)" as NSString
+        if let cached = Self.pdfThumbCache.object(forKey: key) {
+            return cached
+        }
+        guard let pdfDoc = PDFDocument(url: assetDirectory.appendingPathComponent(filename)),
+              let pdfPage = pdfDoc.page(at: pageIdx) else { return nil }
+        let img = pdfPage.thumbnail(of: CGSize(width: 56, height: 72), for: .cropBox)
+        Self.pdfThumbCache.setObject(img, forKey: key)
+        return img
     }
 }

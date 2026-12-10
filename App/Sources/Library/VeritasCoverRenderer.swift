@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 import DocumentModel
 
-/// Procedural Book Cover Renderer & Picker Sheet adapted from OwlLuna (`Cloth` bookbinding, `Riso Print`, and `First Page`),
+/// Procedural Book Cover Renderer & Picker Sheet (`Cloth` bookbinding, `Riso Print`, and `First Page`),
 /// enabling clean covers inside the Library long-press menu ("Add note cover") and thumbnails.
 public enum VeritasCoverRenderer {
     public static func render(

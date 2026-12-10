@@ -5,7 +5,34 @@ import AVFoundation
 import AVKit
 import WebKit
 import UniformTypeIdentifiers
+import Combine
 import DocumentModel
+
+public extension Notification.Name {
+    static let veritasStopMediaEmbed = Notification.Name("VeritasStopMediaEmbed")
+}
+
+private enum VeritasMediaControlHelpers {
+    static let speedRates: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
+
+    static func formatSpeed(_ rate: Double) -> String {
+        if abs(rate - Double(Int(rate))) < 0.01 {
+            return "\(Int(rate))x"
+        }
+        if abs(rate * 10.0 - Double(Int((rate * 10.0).rounded()))) < 0.01 {
+            return String(format: "%.1fx", rate)
+        }
+        return String(format: "%.2fx", rate)
+    }
+
+    static func shouldStop(notificationObject obj: Any?, embedID: UUID?) -> Bool {
+        guard let obj else { return true }
+        guard let embedID else { return false }
+        if let id = obj as? UUID { return id == embedID }
+        if let ids = obj as? Set<UUID> { return ids.contains(embedID) }
+        return false
+    }
+}
 
 // MARK: - Embed Web Article Sheet
 
@@ -199,61 +226,306 @@ public struct VideoFileDocumentPicker: UIViewControllerRepresentable {
 
 // MARK: - Inline Reader & Video Player Views + Fallback Sheets
 
-public struct VeritasInlineWebView: UIViewRepresentable {
+public struct VeritasInlineWebView: View {
     public let url: URL
+    public let embedID: UUID?
+    public let enableInlineVideoControls: Bool
+    public let onRequestFullscreen: (() -> Void)?
 
-    public init(url: URL) {
+    @State private var webViewRef: WKWebView?
+    @State private var isPlaying = false
+    @State private var isMuted = false
+    @State private var playbackSpeed: Double = 1.0
+    @State private var captionsEnabled = false
+    @State private var currentTime: Double = 0
+    @State private var duration: Double = 0
+    @State private var showControls = true
+    @State private var hideTask: DispatchWorkItem?
+
+    private var isYouTubeVideo: Bool {
+        Self.youtubeVideoID(from: url) != nil
+    }
+
+    public init(
+        url: URL,
+        embedID: UUID? = nil,
+        enableInlineVideoControls: Bool = false,
+        onRequestFullscreen: (() -> Void)? = nil
+    ) {
         self.url = url
+        self.embedID = embedID
+        self.enableInlineVideoControls = enableInlineVideoControls
+        self.onRequestFullscreen = onRequestFullscreen
     }
 
-    public func makeUIView(context: Context) -> WKWebView {
-        let config = WKWebViewConfiguration()
-        config.allowsInlineMediaPlayback = true
-        config.mediaTypesRequiringUserActionForPlayback = []
-        let wv = WKWebView(frame: .zero, configuration: config)
-        wv.isOpaque = false
-        wv.backgroundColor = .clear
-        wv.scrollView.contentInsetAdjustmentBehavior = .never
-        loadTarget(in: wv, coordinator: context.coordinator)
-        return wv
-    }
+    public var body: some View {
+        ZStack(alignment: .bottom) {
+            VeritasRawWebView(
+                url: url,
+                onWebViewReady: { wv in
+                    webViewRef = wv
+                },
+                onYouTubeState: { playing, muted, time, dur in
+                    let wasPlaying = isPlaying
+                    isPlaying = playing
+                    isMuted = muted
+                    currentTime = time
+                    if dur > 0 { duration = dur }
+                    if playing && !wasPlaying {
+                        if abs(playbackSpeed - 1.0) > 0.01 {
+                            sendYTCommand("setPlaybackRate", args: "[\(playbackSpeed)]")
+                        }
+                        if captionsEnabled {
+                            webViewRef?.evaluateJavaScript("if(window.veritasYTSetCaptions){window.veritasYTSetCaptions(true);}", completionHandler: nil)
+                        }
+                    }
+                    if playing && showControls {
+                        scheduleAutoHide()
+                    }
+                }
+            )
 
-    public func updateUIView(_ uiView: WKWebView, context: Context) {
-        let sig = url.absoluteString
-        if context.coordinator.lastLoaded != sig {
-            loadTarget(in: uiView, coordinator: context.coordinator)
+            if enableInlineVideoControls && isYouTubeVideo {
+                // Transparent top tap region so tapping video toggles auto-hiding controls cleanly
+                VStack(spacing: 0) {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            toggleControlsOverlay()
+                        }
+
+                    if showControls {
+                        mediaControlBar
+                            .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    }
+                }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .veritasStopMediaEmbed)) { note in
+            if VeritasMediaControlHelpers.shouldStop(notificationObject: note.object, embedID: embedID) {
+                stopAndCleanupWebView()
+            }
+        }
+        .onDisappear {
+            stopAndCleanupWebView()
         }
     }
 
-    private func loadTarget(in wv: WKWebView, coordinator: Coordinator) {
-        coordinator.lastLoaded = url.absoluteString
-        if let vid = Self.youtubeVideoID(from: url) {
-            // Wrap YouTube iframe in HTTPS baseURL with strict-origin referrer to eliminate Error 153 inside WKWebView
-            let html = """
-            <!doctype html>
-            <html>
-            <head>
-            <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-            <meta name="referrer" content="strict-origin-when-cross-origin">
-            <style>html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden;}iframe{width:100%;height:100%;border:0;}</style>
-            </head>
-            <body>
-            <iframe src="https://www.youtube.com/embed/\(vid)?playsinline=1&rel=0&origin=https://veritasnotes.app" referrerpolicy="strict-origin-when-cross-origin" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen" allowfullscreen></iframe>
-            </body>
-            </html>
-            """
-            wv.loadHTMLString(html, baseURL: URL(string: "https://veritasnotes.app"))
-            return
-        }
-        var req = URLRequest(url: Self.normalizedEmbedURL(url))
-        req.setValue("https://veritasnotes.app/", forHTTPHeaderField: "Referer")
-        wv.load(req)
+    private func stopAndCleanupWebView() {
+        hideTask?.cancel()
+        hideTask = nil
+        isPlaying = false
+        guard let wv = webViewRef else { return }
+        wv.evaluateJavaScript("if(window.veritasYTStopAll){window.veritasYTStopAll();}", completionHandler: nil)
+        wv.stopLoading()
+        wv.loadHTMLString("", baseURL: nil)
+        webViewRef = nil
     }
 
-    public func makeCoordinator() -> Coordinator { Coordinator() }
+    private var mediaControlBar: some View {
+        VStack(spacing: 4) {
+            if duration > 1 {
+                HStack(spacing: 6) {
+                    Text(Self.formatTime(currentTime))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.92))
+                    Slider(
+                        value: Binding(
+                            get: { min(currentTime, duration) },
+                            set: { t in
+                                currentTime = t
+                                sendYTCommand("seekTo", args: "[\(t), true]")
+                                resetAutoHideTimer()
+                            }
+                        ),
+                        in: 0...max(duration, 1)
+                    )
+                    .tint(.white)
+                    Text(Self.formatTime(duration))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.75))
+                }
+            }
 
-    public final class Coordinator {
-        var lastLoaded: String = ""
+            HStack(spacing: 6) {
+                Button {
+                    let target = max(0, currentTime - 10)
+                    currentTime = target
+                    sendYTCommand("seekTo", args: "[\(target), true]")
+                    resetAutoHideTimer()
+                } label: {
+                    Image(systemName: "gobackward.10")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 26, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    if isPlaying {
+                        sendYTCommand("pauseVideo", args: "[]")
+                        isPlaying = false
+                        hideTask?.cancel()
+                        showControls = true
+                    } else {
+                        sendYTCommand("playVideo", args: "[]")
+                        if abs(playbackSpeed - 1.0) > 0.01 {
+                            sendYTCommand("setPlaybackRate", args: "[\(playbackSpeed)]")
+                        }
+                        isPlaying = true
+                        scheduleAutoHide()
+                    }
+                } label: {
+                    Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    let target = duration > 1 ? min(duration, currentTime + 10) : (currentTime + 10)
+                    currentTime = target
+                    sendYTCommand("seekTo", args: "[\(target), true]")
+                    resetAutoHideTimer()
+                } label: {
+                    Image(systemName: "goforward.10")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 26, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Spacer(minLength: 2)
+
+                Menu {
+                    ForEach(VeritasMediaControlHelpers.speedRates, id: \.self) { rate in
+                        Button {
+                            playbackSpeed = rate
+                            sendYTCommand("setPlaybackRate", args: "[\(rate)]")
+                            resetAutoHideTimer()
+                        } label: {
+                            if abs(playbackSpeed - rate) < 0.01 {
+                                Label(VeritasMediaControlHelpers.formatSpeed(rate), systemImage: "checkmark")
+                            } else {
+                                Text(VeritasMediaControlHelpers.formatSpeed(rate))
+                            }
+                        }
+                    }
+                } label: {
+                    Text(VeritasMediaControlHelpers.formatSpeed(playbackSpeed))
+                        .font(.system(size: 11, weight: .bold).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(Color.white.opacity(0.18), in: Capsule())
+                        .frame(minWidth: 32, minHeight: 28)
+                        .contentShape(Rectangle())
+                }
+
+                Button {
+                    captionsEnabled.toggle()
+                    webViewRef?.evaluateJavaScript(
+                        "if(window.veritasYTSetCaptions){window.veritasYTSetCaptions(\(captionsEnabled ? "true" : "false"));}",
+                        completionHandler: nil
+                    )
+                    resetAutoHideTimer()
+                } label: {
+                    Image(systemName: captionsEnabled ? "captions.bubble.fill" : "captions.bubble")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(captionsEnabled ? Color.yellow : Color.white)
+                        .frame(width: 26, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    if isMuted {
+                        sendYTCommand("unMute", args: "[]")
+                    } else {
+                        sendYTCommand("mute", args: "[]")
+                    }
+                    isMuted.toggle()
+                    resetAutoHideTimer()
+                } label: {
+                    Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 26, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if let onRequestFullscreen {
+                    Button {
+                        onRequestFullscreen()
+                    } label: {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 26, height: 28)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(
+            LinearGradient(
+                colors: [Color.black.opacity(0.05), Color.black.opacity(0.78)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        )
+    }
+
+    private func toggleControlsOverlay() {
+        withAnimation(.easeInOut(duration: 0.20)) {
+            showControls.toggle()
+        }
+        if showControls && isPlaying {
+            scheduleAutoHide()
+        } else if !showControls {
+            hideTask?.cancel()
+        }
+    }
+
+    private func resetAutoHideTimer() {
+        if !showControls {
+            withAnimation(.easeInOut(duration: 0.18)) { showControls = true }
+        }
+        if isPlaying {
+            scheduleAutoHide()
+        }
+    }
+
+    private func scheduleAutoHide() {
+        hideTask?.cancel()
+        let item = DispatchWorkItem {
+            guard isPlaying else { return }
+            withAnimation(.easeInOut(duration: 0.25)) {
+                showControls = false
+            }
+        }
+        hideTask = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0, execute: item)
+    }
+
+    private func sendYTCommand(_ funcName: String, args: String) {
+        let js = "if (window.veritasYTCommand) { window.veritasYTCommand('\(funcName)', \(args)); }"
+        webViewRef?.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    fileprivate static func formatTime(_ seconds: Double) -> String {
+        let s = max(0, Int(seconds.rounded()))
+        let m = s / 60
+        let rem = s % 60
+        return String(format: "%d:%02d", m, rem)
     }
 
     public static func youtubeVideoID(from raw: URL) -> String? {
@@ -285,20 +557,505 @@ public struct VeritasInlineWebView: UIViewRepresentable {
     }
 }
 
+private struct VeritasRawWebView: UIViewRepresentable {
+    let url: URL
+    let onWebViewReady: (WKWebView) -> Void
+    let onYouTubeState: (Bool, Bool, Double, Double) -> Void
+
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.allowsInlineMediaPlayback = true
+        config.mediaTypesRequiringUserActionForPlayback = []
+        config.userContentController.add(WeakYTMessageHandler(target: context.coordinator), name: "ytState")
+        let wv = WKWebView(frame: .zero, configuration: config)
+        wv.isOpaque = false
+        wv.backgroundColor = .clear
+        wv.scrollView.contentInsetAdjustmentBehavior = .never
+        DispatchQueue.main.async {
+            onWebViewReady(wv)
+        }
+        loadTarget(in: wv, coordinator: context.coordinator)
+        return wv
+    }
+
+    func updateUIView(_ uiView: WKWebView, context: Context) {
+        let sig = url.absoluteString
+        if context.coordinator.lastLoaded != sig {
+            loadTarget(in: uiView, coordinator: context.coordinator)
+        }
+    }
+
+    static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        coordinator.lastLoaded = ""
+        uiView.configuration.userContentController.removeScriptMessageHandler(forName: "ytState")
+        uiView.evaluateJavaScript("if(window.veritasYTStopAll){window.veritasYTStopAll();}", completionHandler: nil)
+        uiView.stopLoading()
+        uiView.loadHTMLString("", baseURL: nil)
+    }
+
+    private func loadTarget(in wv: WKWebView, coordinator: Coordinator) {
+        coordinator.lastLoaded = url.absoluteString
+        if let vid = VeritasInlineWebView.youtubeVideoID(from: url) {
+            // Wrap YouTube iframe in HTTPS baseURL with strict-origin referrer + JS API hooks to eliminate Error 153 and allow custom auto-hiding media controls
+            let html = """
+            <!doctype html>
+            <html>
+            <head>
+            <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+            <meta name="referrer" content="strict-origin-when-cross-origin">
+            <style>html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden;}iframe{width:100%;height:100%;border:0;}</style>
+            </head>
+            <body>
+            <iframe id="ytplayer" src="https://www.youtube.com/embed/\(vid)?enablejsapi=1&playsinline=1&rel=0&modestbranding=1&controls=0&iv_load_policy=3&cc_load_policy=0&cc_lang_pref=en&origin=https://veritasnotes.app" referrerpolicy="strict-origin-when-cross-origin" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen" allowfullscreen></iframe>
+            <script src="https://www.youtube.com/iframe_api"></script>
+            <script>
+            var ytPlayer = null;
+            var ytPollTimer = null;
+            window.onYouTubeIframeAPIReady = function() {
+              try {
+                ytPlayer = new YT.Player('ytplayer', {
+                  events: {
+                    onStateChange: function() { postState(); },
+                    onReady: function() { postState(); }
+                  }
+                });
+              } catch(e) {}
+            };
+            function postState() {
+              if (!window.webkit || !window.webkit.messageHandlers || !window.webkit.messageHandlers.ytState) return;
+              var playing = false, muted = false, ct = 0, dur = 0;
+              try {
+                if (ytPlayer && typeof ytPlayer.getPlayerState === 'function') {
+                  playing = (ytPlayer.getPlayerState() === 1);
+                  muted = ytPlayer.isMuted ? ytPlayer.isMuted() : false;
+                  ct = ytPlayer.getCurrentTime ? ytPlayer.getCurrentTime() : 0;
+                  dur = ytPlayer.getDuration ? ytPlayer.getDuration() : 0;
+                }
+              } catch(e) {}
+              window.webkit.messageHandlers.ytState.postMessage({playing: playing, muted: muted, time: ct, duration: dur});
+            }
+            ytPollTimer = setInterval(postState, 500);
+            window.veritasYTCommand = function(fn, args) {
+              try {
+                if (ytPlayer && typeof ytPlayer[fn] === 'function') {
+                  ytPlayer[fn].apply(ytPlayer, args || []);
+                }
+              } catch(e) {}
+              try {
+                var iframe = document.getElementById('ytplayer');
+                if (iframe && iframe.contentWindow) {
+                  iframe.contentWindow.postMessage(JSON.stringify({event:'command', func:fn, args:args||[]}), '*');
+                }
+              } catch(e) {}
+            };
+            window.veritasYTSetCaptions = function(on) {
+              try {
+                if (ytPlayer) {
+                  if (on) {
+                    if (typeof ytPlayer.loadModule === 'function') { ytPlayer.loadModule('captions'); ytPlayer.loadModule('cc'); }
+                    setTimeout(function() {
+                      try {
+                        var list = (ytPlayer.getOption && ytPlayer.getOption('captions', 'tracklist')) || [];
+                        if (list && list.length > 0) {
+                          ytPlayer.setOption('captions', 'track', list[0]);
+                        } else if (typeof ytPlayer.setOption === 'function') {
+                          ytPlayer.setOption('captions', 'track', {languageCode: 'en'});
+                        }
+                      } catch(e) {}
+                    }, 180);
+                  } else {
+                    if (typeof ytPlayer.setOption === 'function') { ytPlayer.setOption('captions', 'track', {}); }
+                    if (typeof ytPlayer.unloadModule === 'function') { ytPlayer.unloadModule('captions'); ytPlayer.unloadModule('cc'); }
+                  }
+                }
+              } catch(e) {}
+            };
+            window.veritasYTStopAll = function() {
+              try { if (ytPollTimer) { clearInterval(ytPollTimer); ytPollTimer = null; } } catch(e) {}
+              try { if (ytPlayer && ytPlayer.stopVideo) ytPlayer.stopVideo(); } catch(e) {}
+              try { if (ytPlayer && ytPlayer.destroy) ytPlayer.destroy(); } catch(e) {}
+              try {
+                document.querySelectorAll('video,audio').forEach(function(m) {
+                  try { m.pause(); m.muted = true; m.src = ''; } catch(e) {}
+                });
+                var iframe = document.getElementById('ytplayer');
+                if (iframe) { iframe.src = 'about:blank'; }
+              } catch(e) {}
+              ytPlayer = null;
+            };
+            </script>
+            </body>
+            </html>
+            """
+            wv.loadHTMLString(html, baseURL: URL(string: "https://veritasnotes.app"))
+            return
+        }
+        var req = URLRequest(url: VeritasInlineWebView.normalizedEmbedURL(url))
+        req.setValue("https://veritasnotes.app/", forHTTPHeaderField: "Referer")
+        wv.load(req)
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(onYouTubeState: onYouTubeState) }
+
+    private final class WeakYTMessageHandler: NSObject, WKScriptMessageHandler {
+        weak var target: Coordinator?
+        init(target: Coordinator) { self.target = target }
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            target?.userContentController(userContentController, didReceive: message)
+        }
+    }
+
+    final class Coordinator: NSObject, WKScriptMessageHandler {
+        var lastLoaded: String = ""
+        let onYouTubeState: (Bool, Bool, Double, Double) -> Void
+
+        init(onYouTubeState: @escaping (Bool, Bool, Double, Double) -> Void) {
+            self.onYouTubeState = onYouTubeState
+        }
+
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard message.name == "ytState", let dict = message.body as? [String: Any] else { return }
+            let playing = (dict["playing"] as? Bool) ?? false
+            let muted = (dict["muted"] as? Bool) ?? false
+            let t = (dict["time"] as? Double) ?? 0
+            let dur = (dict["duration"] as? Double) ?? 0
+            DispatchQueue.main.async {
+                self.onYouTubeState(playing, muted, t, dur)
+            }
+        }
+    }
+}
+
 public struct VeritasInlineVideoView: View {
     public let videoURL: URL
-    @State private var player: AVPlayer
+    public let embedID: UUID?
+    public let onRequestFullscreen: (() -> Void)?
 
-    public init(videoURL: URL) {
+    @State private var player: AVPlayer
+    @State private var isPlaying = false
+    @State private var isMuted = false
+    @State private var playbackSpeed: Double = 1.0
+    @State private var captionsEnabled = false
+    @State private var currentTime: Double = 0
+    @State private var duration: Double = 0
+    @State private var isScrubbing = false
+    @State private var showControls = true
+    @State private var hideWorkItem: DispatchWorkItem?
+    @State private var timeObserver: Any?
+
+    public init(videoURL: URL, embedID: UUID? = nil, onRequestFullscreen: (() -> Void)? = nil) {
         self.videoURL = videoURL
+        self.embedID = embedID
+        self.onRequestFullscreen = onRequestFullscreen
         self._player = State(initialValue: AVPlayer(url: videoURL))
     }
 
     public var body: some View {
-        VideoPlayer(player: player)
-            .onDisappear {
-                player.pause()
+        ZStack {
+            AVPlayerLayerSurfaceView(player: player)
+                .background(Color.black)
+
+            // Tap video surface to toggle controls on/off
+            Color.black.opacity(0.001)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    toggleControls()
+                }
+
+            if showControls {
+                VStack(spacing: 0) {
+                    Spacer()
+
+                    Button {
+                        togglePlayPause()
+                    } label: {
+                        Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 20, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 44, height: 44)
+                            .background(Color.black.opacity(0.55), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+
+                    Spacer()
+
+                    VStack(spacing: 4) {
+                        HStack(spacing: 6) {
+                            Text(VeritasInlineWebView.formatTime(currentTime))
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.white.opacity(0.92))
+                            Slider(
+                                value: Binding(
+                                    get: { min(currentTime, max(duration, 1)) },
+                                    set: { newSec in
+                                        isScrubbing = true
+                                        currentTime = newSec
+                                        player.seek(to: CMTime(seconds: newSec, preferredTimescale: 600)) { _ in
+                                            isScrubbing = false
+                                        }
+                                        resetAutoHide()
+                                    }
+                                ),
+                                in: 0...max(duration, 1)
+                            )
+                            .tint(.white)
+                            Text(VeritasInlineWebView.formatTime(duration))
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.white.opacity(0.75))
+                        }
+
+                        HStack(spacing: 6) {
+                            Button {
+                                seekBy(-10)
+                            } label: {
+                                Image(systemName: "gobackward.10")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 26, height: 28)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                togglePlayPause()
+                            } label: {
+                                Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                                    .font(.system(size: 15, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 28, height: 28)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                seekBy(10)
+                            } label: {
+                                Image(systemName: "goforward.10")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 26, height: 28)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            Spacer(minLength: 2)
+
+                            Menu {
+                                ForEach(VeritasMediaControlHelpers.speedRates, id: \.self) { rate in
+                                    Button {
+                                        playbackSpeed = rate
+                                        if isPlaying {
+                                            player.rate = Float(rate)
+                                        }
+                                        resetAutoHide()
+                                    } label: {
+                                        if abs(playbackSpeed - rate) < 0.01 {
+                                            Label(VeritasMediaControlHelpers.formatSpeed(rate), systemImage: "checkmark")
+                                        } else {
+                                            Text(VeritasMediaControlHelpers.formatSpeed(rate))
+                                        }
+                                    }
+                                }
+                            } label: {
+                                Text(VeritasMediaControlHelpers.formatSpeed(playbackSpeed))
+                                    .font(.system(size: 11, weight: .bold).monospacedDigit())
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 3)
+                                    .background(Color.white.opacity(0.18), in: Capsule())
+                                    .frame(minWidth: 32, minHeight: 28)
+                                    .contentShape(Rectangle())
+                            }
+
+                            Button {
+                                captionsEnabled.toggle()
+                                applyCaptions(enabled: captionsEnabled)
+                                resetAutoHide()
+                            } label: {
+                                Image(systemName: captionsEnabled ? "captions.bubble.fill" : "captions.bubble")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(captionsEnabled ? Color.yellow : Color.white)
+                                    .frame(width: 26, height: 28)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                isMuted.toggle()
+                                player.isMuted = isMuted
+                                resetAutoHide()
+                            } label: {
+                                Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 26, height: 28)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            if let onRequestFullscreen {
+                                Button {
+                                    onRequestFullscreen()
+                                } label: {
+                                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 26, height: 28)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(
+                        LinearGradient(
+                            colors: [Color.black.opacity(0.05), Color.black.opacity(0.80)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                }
+                .transition(.opacity)
             }
+        }
+        .onAppear {
+            attachTimeObserver()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .veritasStopMediaEmbed)) { note in
+            if VeritasMediaControlHelpers.shouldStop(notificationObject: note.object, embedID: embedID) {
+                stopAndCleanupPlayer()
+            }
+        }
+        .onDisappear {
+            stopAndCleanupPlayer()
+        }
+    }
+
+    private func stopAndCleanupPlayer() {
+        hideWorkItem?.cancel()
+        hideWorkItem = nil
+        if let obs = timeObserver {
+            player.removeTimeObserver(obs)
+            timeObserver = nil
+        }
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        isPlaying = false
+    }
+
+    private func applyCaptions(enabled: Bool) {
+        guard let item = player.currentItem else { return }
+        Task { @MainActor in
+            guard let group = try? await item.asset.loadMediaSelectionGroup(for: .legible) else { return }
+            if enabled {
+                let preferred = group.options.first(where: { opt in
+                    opt.locale?.language.languageCode?.identifier == Locale.current.language.languageCode?.identifier
+                }) ?? group.options.first
+                item.select(preferred, in: group)
+            } else {
+                item.select(nil, in: group)
+            }
+        }
+    }
+
+    private func togglePlayPause() {
+        if isPlaying {
+            player.pause()
+            isPlaying = false
+            hideWorkItem?.cancel()
+            showControls = true
+        } else {
+            if duration > 0 && currentTime >= duration - 0.15 {
+                player.seek(to: .zero)
+                currentTime = 0
+            }
+            player.play()
+            if abs(playbackSpeed - 1.0) > 0.01 {
+                player.rate = Float(playbackSpeed)
+            }
+            isPlaying = true
+            scheduleAutoHide()
+        }
+    }
+
+    private func seekBy(_ delta: Double) {
+        let target = max(0, min(max(duration, currentTime + delta), currentTime + delta))
+        currentTime = target
+        player.seek(to: CMTime(seconds: target, preferredTimescale: 600))
+        resetAutoHide()
+    }
+
+    private func toggleControls() {
+        withAnimation(.easeInOut(duration: 0.20)) {
+            showControls.toggle()
+        }
+        if showControls && isPlaying {
+            scheduleAutoHide()
+        } else if !showControls {
+            hideWorkItem?.cancel()
+        }
+    }
+
+    private func resetAutoHide() {
+        if !showControls {
+            withAnimation(.easeInOut(duration: 0.18)) { showControls = true }
+        }
+        if isPlaying {
+            scheduleAutoHide()
+        }
+    }
+
+    private func scheduleAutoHide() {
+        hideWorkItem?.cancel()
+        let item = DispatchWorkItem {
+            guard isPlaying else { return }
+            withAnimation(.easeInOut(duration: 0.25)) {
+                showControls = false
+            }
+        }
+        hideWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0, execute: item)
+    }
+
+    private func attachTimeObserver() {
+        guard timeObserver == nil else { return }
+        let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
+        timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { t in
+            if !isScrubbing {
+                currentTime = max(0, t.seconds.isFinite ? t.seconds : 0)
+            }
+            if let itemDur = player.currentItem?.duration.seconds, itemDur.isFinite, itemDur > 0 {
+                duration = itemDur
+                if itemDur > 0 && currentTime >= itemDur - 0.1 && player.timeControlStatus == .paused {
+                    isPlaying = false
+                    showControls = true
+                }
+            }
+        }
+    }
+}
+
+private struct AVPlayerLayerSurfaceView: UIViewRepresentable {
+    let player: AVPlayer
+
+    func makeUIView(context: Context) -> PlayerLayerHostView {
+        let v = PlayerLayerHostView()
+        v.playerLayer.player = player
+        v.playerLayer.videoGravity = .resizeAspect
+        return v
+    }
+
+    func updateUIView(_ uiView: PlayerLayerHostView, context: Context) {
+        if uiView.playerLayer.player !== player {
+            uiView.playerLayer.player = player
+        }
+    }
+
+    final class PlayerLayerHostView: UIView {
+        override static var layerClass: AnyClass { AVPlayerLayer.self }
+        var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
     }
 }
 
@@ -314,7 +1071,7 @@ public struct EmbeddedWebViewerSheet: View {
 
     public var body: some View {
         NavigationStack {
-            VeritasInlineWebView(url: url)
+            VeritasInlineWebView(url: url, enableInlineVideoControls: true)
                 .navigationTitle(title)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -343,7 +1100,7 @@ public struct EmbeddedAVPlayerSheet: View {
 
     public var body: some View {
         NavigationStack {
-            VideoPlayer(player: AVPlayer(url: videoURL))
+            VeritasInlineVideoView(videoURL: videoURL)
                 .navigationTitle(title)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {

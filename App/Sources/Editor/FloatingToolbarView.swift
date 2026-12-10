@@ -12,8 +12,6 @@ public struct ToolbarToolStyleState {
     public var highlighterColor: ColorRGBA = .highlighterYellow
     public var highlighterWidth: Double = 15.9375
     public var dashPattern: InkDashPattern = .solid
-    public var penPressureSensitive: Bool = false
-    public var pencilPressureSensitive: Bool = true
     public var calligraphyAngleDegrees: Double = 45.0
 
     // Shapes
@@ -117,6 +115,8 @@ public struct FloatingToolbarView: View {
     @State private var showShapeStrokePopover = false
     @State private var showShapeFillPopover = false
     @State private var showTapePatternPopover = false
+    @State private var showInkColorPopover = false
+    @State private var showTapeColorPopover = false
     @State private var customColor: Color = .blue
     @State private var tapeCustomColor: Color = .yellow
     @State private var shapeFillCustomColor: Color = .blue
@@ -476,7 +476,10 @@ public struct FloatingToolbarView: View {
     private func rainbowColorButton(
         activeColor: ColorRGBA,
         selection: Binding<Color>,
-        onPick: @escaping (Color) -> Void
+        isPresented: Binding<Bool>,
+        alphaOverride: Double,
+        onSelectRGBA: @escaping (ColorRGBA) -> Void,
+        onPickCustom: @escaping (Color) -> Void
     ) -> some View {
         let isPresetColor: Bool = {
             if activeTool == .tape {
@@ -486,32 +489,73 @@ public struct FloatingToolbarView: View {
             }
             return styleState.quickPenColors.contains { colorsMatch($0, activeColor) }
         }()
-        return ZStack {
-            Circle()
-                .strokeBorder(
-                    AngularGradient(
-                        gradient: Gradient(colors: [.red, .orange, .yellow, .green, .cyan, .blue, .purple, .pink, .red]),
-                        center: .center
-                    ),
-                    lineWidth: isPresetColor ? 2.5 : 3.5
-                )
-                .frame(width: 28, height: 28)
+        return Button {
+            selection.wrappedValue = Color(rgba: displaySwatchColor(activeColor))
+            isPresented.wrappedValue.toggle()
+        } label: {
+            ZStack {
+                Circle()
+                    .strokeBorder(
+                        AngularGradient(
+                            gradient: Gradient(colors: [.red, .orange, .yellow, .green, .cyan, .blue, .purple, .pink, .red]),
+                            center: .center
+                        ),
+                        lineWidth: isPresetColor ? 2.5 : 3.5
+                    )
+                    .frame(width: 28, height: 28)
 
-            Circle()
-                .fill(Color(rgba: displaySwatchColor(activeColor)))
-                .frame(width: 19, height: 19)
-
-            ColorPicker("", selection: selection, supportsOpacity: false)
-                .labelsHidden()
-                .opacity(0.015)
-                .frame(width: 36, height: 36)
-                .contentShape(Circle())
-                .onChange(of: selection.wrappedValue) { _, newColor in
-                    onPick(newColor)
-                }
+                Circle()
+                    .fill(Color(rgba: displaySwatchColor(activeColor)))
+                    .frame(width: 19, height: 19)
+            }
+            .frame(width: 36, height: 36)
+            .contentShape(Rectangle())
         }
-        .frame(width: 36, height: 36)
-        .contentShape(Rectangle())
+        .buttonStyle(.plain)
+        .popover(isPresented: isPresented) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("Colors")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Done") {
+                        isPresented.wrappedValue = false
+                    }
+                    .font(.caption.weight(.semibold))
+                }
+
+                LazyVGrid(columns: Array(repeating: GridItem(.fixed(26), spacing: 8), count: 6), spacing: 8) {
+                    ForEach(ToolbarToolStyleState.palette24Hex, id: \.self) { hex in
+                        let base = ColorRGBA(hex: hex, alpha: alphaOverride)
+                        let disp = displaySwatchColor(base)
+                        let isSel = colorsMatch(base, activeColor)
+                        Button {
+                            onSelectRGBA(base)
+                            selection.wrappedValue = Color(rgba: disp)
+                        } label: {
+                            Circle()
+                                .fill(Color(rgba: disp))
+                                .frame(width: 22, height: 22)
+                                .overlay(
+                                    Circle().stroke(isSel ? palette.accentBlue : Color.primary.opacity(0.25), lineWidth: isSel ? 2.2 : 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                Divider()
+
+                ColorPicker("Custom Color", selection: selection, supportsOpacity: false)
+                    .font(.caption)
+                    .onChange(of: selection.wrappedValue) { _, newColor in
+                        onPickCustom(newColor)
+                    }
+            }
+            .padding(14)
+            .frame(width: 248)
+        }
     }
 
     private func inkSubTray(
@@ -549,13 +593,22 @@ public struct FloatingToolbarView: View {
                     .buttonStyle(.plain)
                 }
 
-                rainbowColorButton(activeColor: selectedColor.wrappedValue, selection: $customColor) { newColor in
-                    let resolved = UIColor(newColor)
-                    var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
-                    resolved.getRed(&r, green: &g, blue: &b, alpha: &a)
-                    selectedColor.wrappedValue = ColorRGBA(r: Double(r), g: Double(g), b: Double(b), a: activeTool == .highlighter ? 0.42 : 1.0)
-                    onColorPickCustom(newColor)
-                }
+                rainbowColorButton(
+                    activeColor: selectedColor.wrappedValue,
+                    selection: $customColor,
+                    isPresented: $showInkColorPopover,
+                    alphaOverride: activeTool == .highlighter ? 0.42 : 1.0,
+                    onSelectRGBA: { pickedRGBA in
+                        selectedColor.wrappedValue = pickedRGBA
+                    },
+                    onPickCustom: { newColor in
+                        let resolved = UIColor(newColor)
+                        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
+                        resolved.getRed(&r, green: &g, blue: &b, alpha: &a)
+                        selectedColor.wrappedValue = ColorRGBA(r: Double(r), g: Double(g), b: Double(b), a: activeTool == .highlighter ? 0.42 : 1.0)
+                        onColorPickCustom(newColor)
+                    }
+                )
             }
 
             if isVerticalDock {
@@ -863,12 +916,21 @@ public struct FloatingToolbarView: View {
                 .buttonStyle(.plain)
             }
 
-            rainbowColorButton(activeColor: styleState.tapeColor, selection: $tapeCustomColor) { picked in
-                let ui = UIColor(picked)
-                var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
-                ui.getRed(&r, green: &g, blue: &b, alpha: &a)
-                styleState.tapeColor = ColorRGBA(r: Double(r), g: Double(g), b: Double(b), a: 1.0)
-            }
+            rainbowColorButton(
+                activeColor: styleState.tapeColor,
+                selection: $tapeCustomColor,
+                isPresented: $showTapeColorPopover,
+                alphaOverride: 1.0,
+                onSelectRGBA: { pickedRGBA in
+                    styleState.tapeColor = pickedRGBA
+                },
+                onPickCustom: { picked in
+                    let ui = UIColor(picked)
+                    var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
+                    ui.getRed(&r, green: &g, blue: &b, alpha: &a)
+                    styleState.tapeColor = ColorRGBA(r: Double(r), g: Double(g), b: Double(b), a: 1.0)
+                }
+            )
 
             // Live tile pattern selector matching Tape tool video (0:19)
             Button {
@@ -1073,34 +1135,15 @@ public struct FloatingToolbarView: View {
     // MARK: - Popovers Matching Tools.mp4 & Tape Video
 
     private var styleAndStabilizationPopover: some View {
-        let isPencilTool = (activeTool == .pencil)
-        let supportsPressure = (activeTool != .highlighter && activeTool != .shapes)
-        let currentPressure = isPencilTool ? styleState.pencilPressureSensitive : styleState.penPressureSensitive
-
-        return VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 12) {
             Text("Style")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
 
-            if supportsPressure {
-                HStack(spacing: 8) {
-                    styleLineModeChip(isPressure: false, pattern: .solid, active: styleState.dashPattern == .solid && !currentPressure) {
-                        styleState.dashPattern = .solid
-                        if isPencilTool { styleState.pencilPressureSensitive = false } else { styleState.penPressureSensitive = false }
-                    }
-                    styleLineModeChip(isPressure: true, pattern: .solid, active: styleState.dashPattern == .solid && currentPressure) {
-                        styleState.dashPattern = .solid
-                        if isPencilTool { styleState.pencilPressureSensitive = true } else { styleState.penPressureSensitive = true }
-                    }
-                    dashStyleChip(.dashed, title: "Dashed")
-                    dashStyleChip(.dotted, title: "Dotted")
-                }
-            } else {
-                HStack(spacing: 8) {
-                    dashStyleChip(.solid, title: "Solid")
-                    dashStyleChip(.dashed, title: "Dashed")
-                    dashStyleChip(.dotted, title: "Dotted")
-                }
+            HStack(spacing: 8) {
+                dashStyleChip(.solid, title: "Solid")
+                dashStyleChip(.dashed, title: "Dashed")
+                dashStyleChip(.dotted, title: "Dotted")
             }
 
             Divider()
@@ -1123,36 +1166,7 @@ public struct FloatingToolbarView: View {
             }
         }
         .padding(14)
-        .frame(width: 280)
-    }
-
-    private func styleLineModeChip(isPressure: Bool, pattern: InkDashPattern, active: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 4) {
-                Canvas { ctx, sz in
-                    let cy = sz.height * 0.5
-                    if isPressure {
-                        var p = Path()
-                        p.move(to: CGPoint(x: 4, y: cy))
-                        p.addCurve(to: CGPoint(x: sz.width - 4, y: cy), control1: CGPoint(x: sz.width * 0.33, y: 4), control2: CGPoint(x: sz.width * 0.66, y: sz.height - 4))
-                        ctx.stroke(p, with: .foreground, style: StrokeStyle(lineWidth: 2.6, lineCap: .round))
-                    } else {
-                        var p = Path()
-                        p.move(to: CGPoint(x: 4, y: sz.height - 5))
-                        p.addLine(to: CGPoint(x: sz.width - 4, y: 5))
-                        ctx.stroke(p, with: .foreground, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
-                    }
-                }
-                .frame(width: 34, height: 18)
-                Text(isPressure ? "Pressure" : "Solid")
-                    .font(.caption2.weight(.medium))
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(active ? Color.blue.opacity(0.20) : Color.secondary.opacity(0.12)))
-            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(active ? Color.blue : Color.clear, lineWidth: 1.5))
-        }
-        .buttonStyle(.plain)
+        .frame(width: 265)
     }
 
     private func dashStyleChip(_ pattern: InkDashPattern, title: String) -> some View {
@@ -1251,6 +1265,14 @@ public struct FloatingToolbarView: View {
     private var shapeStrokePopover: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
+                Text("Shape Stroke")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("Done") { showShapeStrokePopover = false }
+                    .font(.caption.weight(.semibold))
+            }
+            HStack {
                 Text("Width")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
@@ -1269,6 +1291,7 @@ public struct FloatingToolbarView: View {
             LazyVGrid(columns: Array(repeating: GridItem(.fixed(26), spacing: 8), count: 6), spacing: 8) {
                 ForEach(ToolbarToolStyleState.palette24Hex, id: \.self) { hex in
                     let col = ColorRGBA(hex: hex)
+                    let isSel = colorsMatch(col, styleState.penColor) && styleState.shapeHasStroke
                     Button {
                         styleState.shapeHasStroke = true
                         styleState.penColor = col
@@ -1276,7 +1299,7 @@ public struct FloatingToolbarView: View {
                         Circle()
                             .fill(Color(rgba: col))
                             .frame(width: 22, height: 22)
-                            .overlay(Circle().stroke(Color.primary.opacity(0.25), lineWidth: 1))
+                            .overlay(Circle().stroke(isSel ? palette.accentBlue : Color.primary.opacity(0.25), lineWidth: isSel ? 2.2 : 1))
                     }
                     .buttonStyle(.plain)
                 }
@@ -1312,21 +1335,26 @@ public struct FloatingToolbarView: View {
 
     private var shapeFillPopover: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Colors")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+            HStack {
+                Text("Colors")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("Done") { showShapeFillPopover = false }
+                    .font(.caption.weight(.semibold))
+            }
 
             LazyVGrid(columns: Array(repeating: GridItem(.fixed(26), spacing: 8), count: 6), spacing: 8) {
                 ForEach(ToolbarToolStyleState.palette24Hex, id: \.self) { hex in
                     let col = ColorRGBA(hex: hex)
+                    let isSel = styleState.shapeFillColor.map { colorsMatch(col, $0) } ?? false
                     Button {
                         styleState.shapeFillColor = ColorRGBA(r: col.r, g: col.g, b: col.b, a: styleState.shapeFillOpacity)
-                        showShapeFillPopover = false
                     } label: {
                         Circle()
                             .fill(Color(rgba: col))
                             .frame(width: 22, height: 22)
-                            .overlay(Circle().stroke(Color.primary.opacity(0.25), lineWidth: 1))
+                            .overlay(Circle().stroke(isSel ? palette.accentBlue : Color.primary.opacity(0.25), lineWidth: isSel ? 2.2 : 1))
                     }
                     .buttonStyle(.plain)
                 }

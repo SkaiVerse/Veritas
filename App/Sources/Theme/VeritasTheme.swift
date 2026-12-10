@@ -113,7 +113,7 @@ public struct VeritasThemePalette {
                 defaultPaperBackground: ColorRGBA(hex: "#F8F1BF"),
                 defaultPaperPatternInk: ColorRGBA(r: 0.65, g: 0.58, b: 0.42, a: 0.45)
             )
-        case .owlLunaLight:
+        case .editorialPaper:
             return VeritasThemePalette(
                 id: id,
                 isDark: false,
@@ -133,7 +133,7 @@ public struct VeritasThemePalette {
                 defaultPaperBackground: ColorRGBA(hex: "#FDF9EC"),
                 defaultPaperPatternInk: ColorRGBA(r: 0.45, g: 0.48, b: 0.54, a: 0.45)
             )
-        case .owlLunaDark:
+        case .editorialNight:
             return VeritasThemePalette(
                 id: id,
                 isDark: true,

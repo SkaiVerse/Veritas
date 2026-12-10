@@ -5,7 +5,7 @@ import Vision
 import CoreImage
 import PhotosUI
 
-// MARK: - Built-In OwlLuna Vector Stickers (Crisp at Any Zoom & Exported PDFs)
+// MARK: - Built-In Veritas Vector Stickers (Crisp at Any Zoom & Exported PDFs)
 
 public enum VeritasBuiltInSticker: String, CaseIterable, Identifiable, Sendable {
     case noteYellow, notePink, noteBlue, noteMint, noteLavender, notePeach

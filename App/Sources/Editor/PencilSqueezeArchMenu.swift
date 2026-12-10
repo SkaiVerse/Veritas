@@ -32,6 +32,7 @@ public struct PencilSqueezeArchMenu: View {
 
     @State private var archMode: ArchMode = .tools
     @State private var customColor: Color = .blue
+    @State private var showFullColorSwatchPopover = false
 
     // Exact arc geometry fitted to reference screenshot:
     // Centerline radius R = 192pt, tube half-width = 27pt (54pt capsule), start = -168 deg, end = -53.5 deg
@@ -90,7 +91,7 @@ public struct PencilSqueezeArchMenu: View {
         let effectiveEnd = (archMode == .sizes || archMode == .colors) ? -42.0 : endAngleDeg
         let radius = baseRadius * scale
         let halfBand = baseHalfBand * scale
-        let arcCenter = clampedArcCenter(radius: radius, halfBand: halfBand)
+        let arcCenter = clampedArcCenter(radius: radius, halfBand: halfBand, endAngleDeg: effectiveEnd)
 
         let archShape = ArchCapsuleBandShape(
             center: arcCenter,
@@ -101,12 +102,18 @@ public struct PencilSqueezeArchMenu: View {
         )
 
         ZStack(alignment: .topLeading) {
-            // Transparent outside tap catcher so tapping away cleanly returns or closes the arch menu
+            // Transparent outside tap catcher so tapping away cleanly closes Colors panel first or dismisses the arch menu
             Color.black.opacity(0.001)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
                 .onTapGesture {
-                    onDismiss()
+                    if showFullColorSwatchPopover {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            showFullColorSwatchPopover = false
+                        }
+                    } else {
+                        onDismiss()
+                    }
                 }
 
             // Curved translucent pill band
@@ -207,6 +214,38 @@ public struct PencilSqueezeArchMenu: View {
                 inPlaceSizesArc(center: arcCenter, radius: radius, halfBand: halfBand, scale: scale, startDeg: effectiveStart, endDeg: effectiveEnd)
             } else if archMode == .eraserModes {
                 inPlaceEraserModesArc(center: arcCenter, radius: radius, halfBand: halfBand, scale: scale)
+            }
+
+            if archMode == .colors && showFullColorSwatchPopover {
+                let rainbowPt = slotPosition(angleDeg: effectiveEnd, center: arcCenter, radius: radius)
+                let panelW: CGFloat = min(312, max(260, containerSize.width - 28))
+                let panelH: CGFloat = 430
+                let desiredX = rainbowPt.x - panelW * 0.45
+                let minCenterX = panelW * 0.5 + 14
+                let maxCenterX = max(minCenterX, containerSize.width - panelW * 0.5 - 14)
+                let clampedX = min(max(desiredX + panelW * 0.5, minCenterX), maxCenterX)
+                let belowY = rainbowPt.y + 34 + panelH * 0.5
+                let fitsBelow = (belowY + panelH * 0.5 + 14) <= containerSize.height
+                let desiredCenterY = fitsBelow ? belowY : (rainbowPt.y - 34 - panelH * 0.5)
+                let minCenterY = panelH * 0.5 + 14
+                let maxCenterY = max(minCenterY, containerSize.height - panelH * 0.5 - 14)
+                let clampedY = min(max(desiredCenterY, minCenterY), maxCenterY)
+
+                AppleNotesColorsPanelView(
+                    selectedRGBA: activeColorBinding,
+                    defaultAlpha: activeTool == .highlighter ? 0.42 : 1.0,
+                    palette: palette,
+                    displaySwatchColor: { displaySwatchColor($0) },
+                    onPickedCustomColor: { onColorPickCustom($0) },
+                    onClose: {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            showFullColorSwatchPopover = false
+                        }
+                    }
+                )
+                .frame(width: panelW)
+                .position(x: clampedX, y: clampedY)
+                .transition(.scale(scale: 0.94).combined(with: .opacity))
             }
         }
         .frame(width: containerSize.width, height: containerSize.height, alignment: .topLeading)
@@ -465,6 +504,7 @@ public struct PencilSqueezeArchMenu: View {
         .allowsHitTesting(false)
 
         archToolSlot(angleDeg: startDeg, center: center, radius: radius, scale: scale, isActive: true) {
+            showFullColorSwatchPopover = false
             withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) { archMode = .tools }
         } icon: {
             Image(systemName: "chevron.left")
@@ -479,6 +519,7 @@ public struct PencilSqueezeArchMenu: View {
             let disp = displaySwatchColor(raw)
             Button {
                 colorBinding.wrappedValue = raw
+                showFullColorSwatchPopover = false
                 withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) { archMode = .tools }
             } label: {
                 Circle()
@@ -495,36 +536,33 @@ public struct PencilSqueezeArchMenu: View {
             .position(x: pt.x, y: pt.y)
         }
 
-        // Native Rainbow ColorPicker anchored directly at the rightmost slot ON the curved arch
+        // Rainbow Swatch Button anchored at the rightmost slot ON the curved arch -> opens Apple Notes Colors floating panel
         let rainbowPt = slotPosition(angleDeg: endDeg, center: center, radius: radius)
-        ZStack {
-            Circle()
-                .strokeBorder(
-                    AngularGradient(
-                        gradient: Gradient(colors: [.red, .orange, .yellow, .green, .cyan, .blue, .purple, .pink, .red]),
-                        center: .center
-                    ),
-                    lineWidth: 2.6
-                )
-                .frame(width: 25 * scale, height: 25 * scale)
-            ColorPicker("", selection: $customColor, supportsOpacity: false)
-                .labelsHidden()
-                .opacity(0.015)
-                .frame(width: 32 * scale, height: 32 * scale)
-                .onChange(of: customColor) { _, picked in
-                    let ui = UIColor(picked)
-                    var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
-                    ui.getRed(&r, green: &g, blue: &b, alpha: &a)
-                    colorBinding.wrappedValue = ColorRGBA(
-                        r: Double(r),
-                        g: Double(g),
-                        b: Double(b),
-                        a: activeTool == .highlighter ? 0.42 : 1.0
+        let currentSwatch = colorBinding.wrappedValue
+        Button {
+            customColor = Color(rgba: displaySwatchColor(currentSwatch))
+            withAnimation(.spring(response: 0.22, dampingFraction: 0.86)) {
+                showFullColorSwatchPopover.toggle()
+            }
+        } label: {
+            ZStack {
+                Circle()
+                    .strokeBorder(
+                        AngularGradient(
+                            gradient: Gradient(colors: [.red, .orange, .yellow, .green, .cyan, .blue, .purple, .pink, .red]),
+                            center: .center
+                        ),
+                        lineWidth: showFullColorSwatchPopover ? 3.2 : 2.8
                     )
-                    onColorPickCustom(picked)
-                }
+                    .frame(width: 25 * scale, height: 25 * scale)
+                Circle()
+                    .fill(Color(rgba: displaySwatchColor(currentSwatch)))
+                    .frame(width: 15 * scale, height: 15 * scale)
+            }
+            .frame(width: 34 * scale, height: 34 * scale)
+            .contentShape(Circle())
         }
-        .frame(width: 32 * scale, height: 32 * scale)
+        .buttonStyle(.plain)
         .position(x: rainbowPt.x, y: rainbowPt.y)
     }
 
@@ -627,13 +665,13 @@ public struct PencilSqueezeArchMenu: View {
         return CGFloat(6.5 + norm * 11.5) * scale
     }
 
-    private func clampedArcCenter(radius: CGFloat, halfBand: CGFloat) -> CGPoint {
+    private func clampedArcCenter(radius: CGFloat, halfBand: CGFloat, endAngleDeg: Double) -> CGPoint {
         // Position arc center so the hovering Pencil nib lands symmetrically under the crest between left Undo and right Size
         let desiredCx = anchorPoint.x + 37.0 * (radius / baseRadius)
         let desiredCy = anchorPoint.y + radius * 0.66
 
         let minCx = radius + halfBand + 14.0
-        let maxCx = max(minCx, containerSize.width - (radius * cos(CGFloat(53.5 * .pi / 180.0)) + halfBand + 14.0))
+        let maxCx = max(minCx, containerSize.width - (radius * cos(CGFloat(abs(endAngleDeg) * .pi / 180.0)) + halfBand + 14.0))
         let minCy = radius + halfBand + 16.0
         let maxCy = max(minCy, containerSize.height - 20.0)
 
@@ -731,5 +769,437 @@ private struct ArchRadialDividerShape: Shape {
             path.addLine(to: CGPoint(x: center.x + r1 * c, y: center.y + r1 * s))
         }
         return path
+    }
+}
+
+/// Floating Apple Notes-style Colors panel (`Grid | Spectrum | Sliders` + Opacity + Quick Swatches) anchored cleanly inside screen bounds.
+private struct AppleNotesColorsPanelView: View {
+    enum TabMode: String, CaseIterable {
+        case grid = "Grid"
+        case spectrum = "Spectrum"
+        case sliders = "Sliders"
+    }
+
+    @Binding var selectedRGBA: ColorRGBA
+    let defaultAlpha: Double
+    let palette: VeritasThemePalette
+    let displaySwatchColor: (ColorRGBA) -> ColorRGBA
+    let onPickedCustomColor: (Color) -> Void
+    let onClose: () -> Void
+
+    @State private var activeTab: TabMode = .grid
+    @State private var hue: Double = 0.6
+    @State private var saturation: Double = 0.85
+    @State private var brightness: Double = 0.9
+    @State private var alphaValue: Double = 1.0
+    @State private var hexInput: String = "007AFF"
+    @State private var initialized = false
+
+    private static let footerSwatchesHex: [String] = [
+        "#000000", "#8E8E93", "#FFFFFF", "#FF3B30", "#FF9500", "#FFCC00",
+        "#34C759", "#00C7BE", "#32ADE6", "#007AFF", "#AF52DE", "#FF2D55"
+    ]
+
+    var body: some View {
+        let disp = displaySwatchColor(selectedRGBA)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Circle()
+                    .fill(Color(rgba: disp))
+                    .frame(width: 22, height: 22)
+                    .overlay(Circle().stroke(palette.pillBorder, lineWidth: 1))
+
+                Spacer()
+
+                Text("Colors")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(palette.primaryText)
+
+                Spacer()
+
+                Button {
+                    onClose()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 20))
+                        .foregroundStyle(palette.secondaryText)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Done")
+            }
+
+            Picker("Mode", selection: $activeTab) {
+                ForEach(TabMode.allCases, id: \.self) { tab in
+                    Text(tab.rawValue).tag(tab)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            Group {
+                switch activeTab {
+                case .grid:
+                    colorMatrixGrid
+                case .spectrum:
+                    colorSpectrumPad
+                case .sliders:
+                    rgbHexSliders
+                }
+            }
+            .frame(height: 178)
+
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Text("OPACITY")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(palette.secondaryText)
+                    Spacer()
+                    Text("\(Int((alphaValue * 100.0).rounded()))%")
+                        .font(.caption.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(palette.primaryText)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background(palette.cardBackground.opacity(0.8), in: RoundedRectangle(cornerRadius: 6))
+                }
+
+                GeometryReader { geo in
+                    let w = max(40, geo.size.width)
+                    let norm = min(max((alphaValue - 0.10) / 0.90, 0.0), 1.0)
+                    let baseColor = Color(hue: hue, saturation: saturation, brightness: brightness)
+                    ZStack(alignment: .leading) {
+                        checkerboardStrip
+                            .clipShape(Capsule())
+                        Capsule()
+                            .fill(
+                                LinearGradient(
+                                    colors: [baseColor.opacity(0.08), baseColor.opacity(1.0)],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                            )
+                        Circle()
+                            .fill(baseColor.opacity(alphaValue))
+                            .overlay(Circle().stroke(Color.white, lineWidth: 2.5))
+                            .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
+                            .frame(width: 24, height: 24)
+                            .position(x: max(12, min(w - 12, CGFloat(norm) * (w - 24) + 12)), y: 13)
+                    }
+                    .frame(height: 26)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { val in
+                                let u = min(max(Double((val.location.x - 12) / max(w - 24, 1)), 0.0), 1.0)
+                                alphaValue = 0.10 + u * 0.90
+                                commitHSBToSelected()
+                            }
+                    )
+                }
+                .frame(height: 26)
+            }
+
+            Divider().overlay(palette.pillBorder)
+
+            HStack(spacing: 12) {
+                ZStack {
+                    checkerboardStrip
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(Color(rgba: disp))
+                }
+                .frame(width: 46, height: 46)
+                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(palette.pillBorder, lineWidth: 1))
+
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 7), count: 6), spacing: 7) {
+                    ForEach(Self.footerSwatchesHex, id: \.self) { hex in
+                        let col = ColorRGBA(hex: hex, alpha: alphaValue)
+                        let sDisp = displaySwatchColor(col)
+                        let isSel = colorApproxEqual(col, selectedRGBA)
+                        Button {
+                            applyRGBAChange(col)
+                        } label: {
+                            Circle()
+                                .fill(Color(rgba: sDisp))
+                                .frame(width: 20, height: 20)
+                                .overlay(
+                                    Circle().stroke(isSel ? Color.white : palette.pillBorder, lineWidth: isSel ? 2.2 : 0.8)
+                                )
+                                .overlay(
+                                    Circle().stroke(isSel ? palette.accentBlue : Color.clear, lineWidth: 1.0).padding(-1.5)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .background(palette.pillBackground.opacity(palette.isDark ? 0.80 : 0.86), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(palette.pillBorder, lineWidth: 1.0))
+        .shadow(color: Color.black.opacity(palette.isDark ? 0.55 : 0.22), radius: 18, y: 8)
+        .onAppear {
+            if !initialized {
+                syncFromSelectedRGBA()
+                initialized = true
+            }
+        }
+    }
+
+    private var colorMatrixGrid: some View {
+        let rows = 10
+        let cols = 12
+        return GeometryReader { geo in
+            let cellW = geo.size.width / CGFloat(cols)
+            let cellH = geo.size.height / CGFloat(rows)
+            ZStack(alignment: .topLeading) {
+                Canvas { ctx, _ in
+                    for r in 0..<rows {
+                        for c in 0..<cols {
+                            let rgba = matrixColor(row: r, col: c)
+                            let rect = CGRect(x: CGFloat(c) * cellW, y: CGFloat(r) * cellH, width: cellW + 0.5, height: cellH + 0.5)
+                            ctx.fill(Path(rect), with: .color(Color(rgba: rgba)))
+                            if colorApproxEqual(rgba, selectedRGBA) {
+                                ctx.stroke(Path(rect.insetBy(dx: 1, dy: 1)), with: .color(.white), lineWidth: 2)
+                            }
+                        }
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(palette.pillBorder, lineWidth: 0.8))
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { val in
+                            let c = min(max(Int(val.location.x / max(cellW, 1)), 0), cols - 1)
+                            let r = min(max(Int(val.location.y / max(cellH, 1)), 0), rows - 1)
+                            let picked = matrixColor(row: r, col: c)
+                            applyRGBAChange(ColorRGBA(r: picked.r, g: picked.g, b: picked.b, a: alphaValue))
+                        }
+                )
+            }
+        }
+    }
+
+    private var colorSpectrumPad: some View {
+        GeometryReader { geo in
+            let w = max(60, geo.size.width)
+            let h = max(60, geo.size.height)
+            let thumbX = CGFloat(hue) * w
+            let normY: CGFloat = saturation < 0.999
+                ? CGFloat(saturation * 0.5)
+                : CGFloat(0.5 + (1.0 - brightness) * 0.5)
+            let thumbY = min(max(normY * h, 10), h - 10)
+
+            ZStack {
+                LinearGradient(
+                    colors: [
+                        Color(hue: 0.0, saturation: 1, brightness: 1),
+                        Color(hue: 0.17, saturation: 1, brightness: 1),
+                        Color(hue: 0.33, saturation: 1, brightness: 1),
+                        Color(hue: 0.50, saturation: 1, brightness: 1),
+                        Color(hue: 0.67, saturation: 1, brightness: 1),
+                        Color(hue: 0.83, saturation: 1, brightness: 1),
+                        Color(hue: 1.0, saturation: 1, brightness: 1)
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+                LinearGradient(
+                    stops: [
+                        .init(color: .white, location: 0.0),
+                        .init(color: .clear, location: 0.5),
+                        .init(color: .black, location: 1.0)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+
+                Circle()
+                    .fill(Color(hue: hue, saturation: saturation, brightness: brightness))
+                    .overlay(Circle().stroke(Color.white, lineWidth: 2.5))
+                    .shadow(color: .black.opacity(0.4), radius: 2, y: 1)
+                    .frame(width: 22, height: 22)
+                    .position(x: min(max(thumbX, 11), w - 11), y: thumbY)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(palette.pillBorder, lineWidth: 0.8))
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { val in
+                        let u = min(max(Double(val.location.x / w), 0.0), 1.0)
+                        let v = min(max(Double(val.location.y / h), 0.0), 1.0)
+                        hue = u
+                        if v <= 0.5 {
+                            saturation = v * 2.0
+                            brightness = 1.0
+                        } else {
+                            saturation = 1.0
+                            brightness = max(0.02, 1.0 - (v - 0.5) * 2.0)
+                        }
+                        commitHSBToSelected()
+                    }
+            )
+        }
+    }
+
+    private var rgbHexSliders: some View {
+        let cur = selectedRGBA
+        return VStack(spacing: 8) {
+            channelSlider(label: "RED", value: selectedRGBA.r, left: Color(red: 0, green: selectedRGBA.g, blue: selectedRGBA.b), right: Color(red: 1, green: selectedRGBA.g, blue: selectedRGBA.b)) { nr in
+                applyRGBAChange(ColorRGBA(r: nr, g: cur.g, b: cur.b, a: alphaValue))
+            }
+            channelSlider(label: "GREEN", value: selectedRGBA.g, left: Color(red: selectedRGBA.r, green: 0, blue: selectedRGBA.b), right: Color(red: selectedRGBA.r, green: 1, blue: selectedRGBA.b)) { ng in
+                applyRGBAChange(ColorRGBA(r: cur.r, g: ng, b: cur.b, a: alphaValue))
+            }
+            channelSlider(label: "BLUE", value: selectedRGBA.b, left: Color(red: selectedRGBA.r, green: selectedRGBA.g, blue: 0), right: Color(red: selectedRGBA.r, green: selectedRGBA.g, blue: 1)) { nb in
+                applyRGBAChange(ColorRGBA(r: cur.r, g: cur.g, b: nb, a: alphaValue))
+            }
+            HStack {
+                Text("sRGB Hex Color #")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(palette.accentBlue)
+                Spacer()
+                TextField("007AFF", text: $hexInput)
+                    .font(.caption.monospaced().weight(.semibold))
+                    .multilineTextAlignment(.trailing)
+                    .textInputAutocapitalization(.characters)
+                    .autocorrectionDisabled()
+                    .frame(width: 78)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(palette.cardBackground.opacity(0.85), in: RoundedRectangle(cornerRadius: 6))
+                    .onChange(of: hexInput) { _, val in
+                        let clean = val.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+                        if clean.count == 6 {
+                            let parsed = ColorRGBA(hex: clean, alpha: alphaValue)
+                            applyRGBAChange(parsed, keepHexText: true)
+                        }
+                    }
+            }
+        }
+    }
+
+    private func channelSlider(label: String, value: Double, left: Color, right: Color, onChange: @escaping (Double) -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(label)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(palette.secondaryText)
+                Spacer()
+                Text("\(Int((value * 255.0).rounded()))")
+                    .font(.caption2.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(palette.primaryText)
+            }
+            GeometryReader { geo in
+                let w = max(40, geo.size.width)
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(LinearGradient(colors: [left, right], startPoint: .leading, endPoint: .trailing))
+                        .frame(height: 18)
+                    Circle()
+                        .fill(Color.white)
+                        .shadow(color: .black.opacity(0.3), radius: 2, y: 1)
+                        .frame(width: 20, height: 20)
+                        .position(x: max(10, min(w - 10, CGFloat(value) * (w - 20) + 10)), y: 10)
+                }
+                .frame(height: 20)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { val in
+                            let u = min(max(Double((val.location.x - 10) / max(w - 20, 1)), 0.0), 1.0)
+                            onChange(u)
+                        }
+                )
+            }
+            .frame(height: 20)
+        }
+    }
+
+    private var checkerboardStrip: some View {
+        Canvas { ctx, size in
+            let s: CGFloat = 6
+            var y: CGFloat = 0
+            var row = 0
+            while y < size.height {
+                var x: CGFloat = 0
+                var col = 0
+                while x < size.width {
+                    let light = (row + col) % 2 == 0
+                    ctx.fill(Path(CGRect(x: x, y: y, width: s, height: s)), with: .color(light ? Color.white : Color.gray.opacity(0.45)))
+                    x += s
+                    col += 1
+                }
+                y += s
+                row += 1
+            }
+        }
+    }
+
+    private func matrixColor(row: Int, col: Int) -> ColorRGBA {
+        if row == 0 {
+            let v = 1.0 - (Double(col) / 11.0)
+            return ColorRGBA(r: v, g: v, b: v, a: 1.0)
+        }
+        // 12 crisp hues arranged across the columns (cyan/blue -> purple -> red -> orange -> yellow -> green)
+        let hueDegs: [Double] = [196, 212, 238, 268, 304, 336, 4, 24, 42, 54, 78, 128]
+        let h = hueDegs[col] / 360.0
+        let t = Double(row - 1) / 8.0 // 0 = deep dark, 0.5 = vivid primary, 1.0 = light pastel
+        let sat: Double
+        let bri: Double
+        if t < 0.45 {
+            let k = t / 0.45
+            sat = 0.92 + 0.08 * (1.0 - k)
+            bri = 0.24 + 0.72 * k
+        } else {
+            let k = (t - 0.45) / 0.55
+            sat = max(0.14, 0.96 - 0.78 * k)
+            bri = 0.96 + 0.04 * k
+        }
+        let ui = UIColor(hue: CGFloat(h), saturation: CGFloat(sat), brightness: CGFloat(bri), alpha: 1.0)
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
+        ui.getRed(&r, green: &g, blue: &b, alpha: &a)
+        return ColorRGBA(r: Double(r), g: Double(g), b: Double(b), a: 1.0)
+    }
+
+    private func syncFromSelectedRGBA() {
+        let ui = UIColor(rgba: selectedRGBA)
+        var h: CGFloat = 0, s: CGFloat = 0, br: CGFloat = 0, a: CGFloat = 1
+        ui.getHue(&h, saturation: &s, brightness: &br, alpha: &a)
+        hue = Double(h)
+        saturation = Double(s)
+        brightness = Double(br)
+        alphaValue = max(0.10, selectedRGBA.a > 0.01 ? selectedRGBA.a : defaultAlpha)
+        hexInput = String(format: "%02X%02X%02X", Int((selectedRGBA.r * 255).rounded()), Int((selectedRGBA.g * 255).rounded()), Int((selectedRGBA.b * 255).rounded()))
+    }
+
+    private func commitHSBToSelected() {
+        let ui = UIColor(hue: CGFloat(hue), saturation: CGFloat(saturation), brightness: CGFloat(brightness), alpha: CGFloat(alphaValue))
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
+        ui.getRed(&r, green: &g, blue: &b, alpha: &a)
+        let rgba = ColorRGBA(r: Double(r), g: Double(g), b: Double(b), a: alphaValue)
+        selectedRGBA = rgba
+        hexInput = String(format: "%02X%02X%02X", Int((rgba.r * 255).rounded()), Int((rgba.g * 255).rounded()), Int((rgba.b * 255).rounded()))
+        onPickedCustomColor(Color(rgba: rgba))
+    }
+
+    private func applyRGBAChange(_ rgba: ColorRGBA, keepHexText: Bool = false) {
+        let clamped = ColorRGBA(r: rgba.r, g: rgba.g, b: rgba.b, a: alphaValue)
+        selectedRGBA = clamped
+        let ui = UIColor(rgba: clamped)
+        var h: CGFloat = 0, s: CGFloat = 0, br: CGFloat = 0, a: CGFloat = 1
+        ui.getHue(&h, saturation: &s, brightness: &br, alpha: &a)
+        hue = Double(h)
+        saturation = Double(s)
+        brightness = Double(br)
+        if !keepHexText {
+            hexInput = String(format: "%02X%02X%02X", Int((clamped.r * 255).rounded()), Int((clamped.g * 255).rounded()), Int((clamped.b * 255).rounded()))
+        }
+        onPickedCustomColor(Color(rgba: clamped))
+    }
+
+    private func colorApproxEqual(_ a: ColorRGBA, _ b: ColorRGBA) -> Bool {
+        abs(a.r - b.r) < 0.04 && abs(a.g - b.g) < 0.04 && abs(a.b - b.b) < 0.04
     }
 }

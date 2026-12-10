@@ -14,16 +14,10 @@ public enum InkWidthPhysics {
         azimuth: Double,
         tangentAngle: Double,
         nibAngle: Double,
-        preset: InkCalibrationPreset,
-        usePressure: Bool? = nil
+        preset: InkCalibrationPreset
     ) -> Double {
-        let effectiveForce = (usePressure == false) ? 1.0 : force
         switch tool {
         case .pen:
-            if usePressure == true {
-                let cf = min(max(effectiveForce, 0.15), 2.5)
-                return max(0.45, baseWidth * (0.68 + 0.42 * pow(min(cf, 1.5), 0.85)))
-            }
             // Ballpoint: uniform line width
             return baseWidth
 
@@ -45,12 +39,11 @@ public enum InkWidthPhysics {
             let vNorm = min(max((velocity * speedGain) / max(preset.velocityReferenceCeiling, 50.0), 0.0), 1.0)
             let velocityMultiplier = maxS + (minR - maxS) * vNorm
 
-            // Neutral pressure (force = 1.0) maps to 1.0x; explicit Pressure toggle or HUD forceWidthInfluence activates pressure response
-            let clampedForce = min(max(effectiveForce, 0.05), 3.0)
+            // Neutral pressure (force = 1.0) maps to 1.0x; optional pressure contribution scales smoothly via forceWidthInfluence
+            let clampedForce = min(max(force, 0.05), 3.0)
             let normalizedForce = min(max(clampedForce, 0.45), 1.65)
             let forceBlend = pow(normalizedForce, preset.pressureExponent)
-            let configuredInfluence = min(max(preset.forceWidthInfluence, 0.0), 1.0)
-            let forceInfluence = (usePressure == true) ? max(configuredInfluence, 0.48) : (usePressure == false ? 0.0 : configuredInfluence)
+            let forceInfluence = min(max(preset.forceWidthInfluence, 0.0), 1.0)
             let pressureMultiplier = 1.0 + (forceBlend - 1.0) * forceInfluence
 
             return max(0.55, baseWidth * velocityMultiplier * pressureMultiplier)
@@ -60,10 +53,8 @@ public enum InkWidthPhysics {
             let clampedAlt = min(max(altitude, 0.18), Double.pi * 0.5)
             let tiltNorm = min(max((0.92 - clampedAlt) / 0.68, 0.0), 1.0)
             let tiltCurve = pow(tiltNorm, 1.15)
-            let clampedForce = min(max(effectiveForce, 0.08), 2.0)
-            let forceFactor = (usePressure == false)
-                ? 0.96
-                : (0.68 + 0.38 * pow(min(clampedForce, 1.5), 0.85))
+            let clampedForce = min(max(force, 0.08), 2.0)
+            let forceFactor = 0.78 + 0.28 * pow(min(clampedForce, 1.5), 0.85)
             let tiltBroadening = 1.0 + tiltCurve * 3.80
             return max(0.55, baseWidth * forceFactor * tiltBroadening)
 
@@ -71,11 +62,7 @@ public enum InkWidthPhysics {
             // Smooth chisel-nib projection completely isolated from Ink Calibration HUD sliders (like Pencil)
             let sinDelta = abs(sin(tangentAngle - nibAngle))
             let squash = max(0.32, 0.34 + 0.66 * sinDelta)
-            let clampedForce = min(max(effectiveForce, 0.2), 2.5)
-            let forceTerm = (usePressure == false || usePressure == nil)
-                ? 1.0
-                : (0.78 + 0.28 * pow(min(clampedForce, 1.5), 0.88))
-            return max(0.55, baseWidth * squash * forceTerm)
+            return max(0.55, baseWidth * squash)
         }
     }
 
@@ -230,7 +217,6 @@ public final class LiveInkStrokeBuilder {
     private var rawStartTimestamp: TimeInterval?
     private var rawEntryArc: Double = 0.0
     private var earlyBackfilled = false
-    public var usePressure: Bool?
     private var smoothedCalligraphyDir: Vec2?
     private var calligraphyWidthEMA: Double?
 
@@ -278,8 +264,7 @@ public final class LiveInkStrokeBuilder {
         audioOffsetSeconds: Double? = nil,
         preset: InkCalibrationPreset = .notabilityDefault,
         zoomScale: Double = 1.0,
-        screenScale: Double = 2.0,
-        usePressure: Bool? = nil
+        screenScale: Double = 2.0
     ) {
         self.strokeID = strokeID
         self.tool = tool
@@ -292,7 +277,6 @@ public final class LiveInkStrokeBuilder {
         self.preset = preset
         self.zoomScale = max(zoomScale, 0.25)
         self.screenScale = max(screenScale, 1.0)
-        self.usePressure = usePressure
         self.pointFilter = (tool == .calligraphy || tool == .pencil)
             ? StrokePointFilter2D(minCutoff: 3.4, beta: 0.015, dCutoff: 2.0)
             : StrokePointFilter2D(
@@ -377,12 +361,9 @@ public final class LiveInkStrokeBuilder {
                 azimuth: s.azimuth,
                 tangentAngle: segAngle,
                 nibAngle: nibAngle,
-                preset: preset,
-                usePressure: usePressure
+                preset: preset
             )
-            committedWidths[i] = tool == .fountain
-                ? velocitySmoother.smooth(multiplier: rw, screenSpeed: entryScreenSpeed, allowFreeze: false)
-                : rw
+            committedWidths[i] = velocitySmoother.smooth(multiplier: rw, screenSpeed: entryScreenSpeed, allowFreeze: false)
         }
         if let staged = pendingTip {
             pendingTip = (staged.sample, committedWidths.last ?? staged.width)
@@ -430,8 +411,7 @@ public final class LiveInkStrokeBuilder {
                     azimuth: filtered.azimuth,
                     tangentAngle: nibAngle + .pi * 0.5,
                     nibAngle: nibAngle,
-                    preset: preset,
-                    usePressure: usePressure
+                    preset: preset
                 )
                 let w = tool == .fountain
                     ? velocitySmoother.smooth(multiplier: initialW, screenSpeed: seedSpeed, allowFreeze: false)
@@ -481,29 +461,49 @@ public final class LiveInkStrokeBuilder {
             } else {
                 angle = delta.lengthSquared > 1e-8 ? atan2(delta.y, delta.x) : nibAngle
             }
-            let rawWidth = InkWidthPhysics.computeWidth(
-                tool: tool,
-                baseWidth: baseWidth,
-                velocity: screenSpeed,
-                force: filtered.force,
-                altitude: filtered.altitude,
-                azimuth: filtered.azimuth,
-                tangentAngle: angle,
-                nibAngle: nibAngle,
-                preset: preset,
-                usePressure: usePressure
-            )
-            // Freeze width cleanly as pen slows toward a stop right before lift-off (and smooth calligraphy width jitter)
+            // Freeze width cleanly as pen slows toward a stop right before lift-off
             let w: Double
             if tool == .fountain {
+                let rawWidth = InkWidthPhysics.computeWidth(
+                    tool: tool,
+                    baseWidth: baseWidth,
+                    velocity: screenSpeed,
+                    force: filtered.force,
+                    altitude: filtered.altitude,
+                    azimuth: filtered.azimuth,
+                    tangentAngle: angle,
+                    nibAngle: nibAngle,
+                    preset: preset
+                )
                 w = velocitySmoother.smooth(multiplier: rawWidth, screenSpeed: screenSpeed, allowFreeze: earlyBackfilled)
             } else if tool == .calligraphy {
+                let rawWidth = InkWidthPhysics.computeWidth(
+                    tool: tool,
+                    baseWidth: baseWidth,
+                    velocity: screenSpeed,
+                    force: filtered.force,
+                    altitude: filtered.altitude,
+                    azimuth: filtered.azimuth,
+                    tangentAngle: angle,
+                    nibAngle: nibAngle,
+                    preset: preset
+                )
                 let prevCW = calligraphyWidthEMA ?? rawWidth
                 let smoothCW = prevCW + (rawWidth - prevCW) * 0.28
                 calligraphyWidthEMA = smoothCW
                 w = smoothCW
             } else {
-                w = rawWidth
+                w = InkWidthPhysics.computeWidth(
+                    tool: tool,
+                    baseWidth: baseWidth,
+                    velocity: screenSpeed,
+                    force: filtered.force,
+                    altitude: filtered.altitude,
+                    azimuth: filtered.azimuth,
+                    tangentAngle: angle,
+                    nibAngle: nibAngle,
+                    preset: preset
+                )
             }
 
             // Detect sharp corner at staged tip before inserting smoothed tail so M/N/W/7/Z vertices lock cleanly
@@ -1568,7 +1568,7 @@ public enum HoldToSnapRecognizer {
             return nil
         }
 
-        // Trim closure overshoot & sample uniformly around loop (OwlLuna ShapeSnap closedAtStart pipeline)
+        // Trim closure overshoot & sample uniformly around loop (closedAtStart pipeline)
         let resampled = resampleByArcLength(rawPts, count: 72)
         let loop = closedLoopWithoutOvershoot(resampled, fallbackDiag: rawDiag)
         guard loop.count >= 6 else { return nil }

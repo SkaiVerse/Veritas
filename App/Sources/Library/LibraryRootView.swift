@@ -538,40 +538,20 @@ public struct LibraryRootView: View {
     }
 
     private var mainHeaderToolbar: some View {
-        HStack(spacing: 14) {
-            Text(currentHeaderTitle)
-                .font(.system(size: 26, weight: .bold))
-                .foregroundStyle(palette.primaryText)
-
-            if sidebarDestination == .allNotes && globalSearchQuery.isEmpty {
-                HStack(spacing: 4) {
-                    ForEach(NotesFilterTab.allCases, id: \.self) { tab in
-                        Button {
-                            filterTab = tab
-                        } label: {
-                            Text(tab.rawValue)
-                                .font(.system(size: 13, weight: filterTab == tab ? .semibold : .medium))
-                                .foregroundStyle(filterTab == tab ? palette.primaryText : palette.secondaryText)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(
-                                    Capsule()
-                                        .fill(filterTab == tab ? palette.cardBackground : Color.clear)
-                                )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(3)
-                .background(palette.sidebarBackground.opacity(0.65), in: Capsule())
-            }
-
-            Spacer()
-
+        HStack(spacing: 12) {
             if isSelectingNotes {
+                let visibleList = sidebarDestination == .home
+                    ? Array(Set(activeNotes.filter { $0.isFavorite }.map(\.id)).union(filteredNotes.prefix(12).map(\.id)))
+                    : filteredNotes.map(\.id)
+                let visibleIDs = Set(visibleList)
+                let allSelected = !visibleIDs.isEmpty && visibleIDs.isSubset(of: selectedNoteIDs)
+
                 HStack(spacing: 10) {
-                    let visibleIDs = Set(filteredNotes.map(\.id))
-                    let allSelected = !visibleIDs.isEmpty && visibleIDs.isSubset(of: selectedNoteIDs)
+                    Text(selectedNoteIDs.isEmpty ? "Select Notes" : "\(selectedNoteIDs.count) Selected")
+                        .font(.system(size: 20, weight: .bold))
+                        .foregroundStyle(palette.primaryText)
+                        .lineLimit(1)
+
                     Button {
                         if allSelected {
                             selectedNoteIDs.subtract(visibleIDs)
@@ -582,59 +562,125 @@ public struct LibraryRootView: View {
                         Text(allSelected ? "Deselect All" : "Select All")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(palette.accentBlue)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(palette.accentBlue.opacity(0.11), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                     }
                     .buttonStyle(.plain)
+                    .fixedSize()
+                }
 
-                    Text("\(selectedNoteIDs.count) Selected")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(palette.primaryText)
-                        .padding(.horizontal, 8)
+                Spacer(minLength: 8)
 
-                    if !selectedNoteIDs.isEmpty {
-                        Menu {
-                            Button("Unfiled") { batchAssignSubject(nil) }
-                            ForEach(manifest.subjects) { subj in
-                                Button(subj.name) { batchAssignSubject(subj.id) }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        if !selectedNoteIDs.isEmpty {
+                            let allSelectedFavorited = !selectedNoteIDs.isEmpty && selectedNoteIDs.allSatisfy { sid in
+                                manifest.summaries.first(where: { $0.id == sid })?.isFavorite == true
                             }
-                        } label: {
-                            Label("Move", systemImage: "folder")
-                                .font(.system(size: 13, weight: .medium))
+                            Button {
+                                batchSetFavorite(!allSelectedFavorited)
+                            } label: {
+                                Label(allSelectedFavorited ? "Unfavorite" : "Favorite", systemImage: allSelectedFavorited ? "star.slash" : "star.fill")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(palette.primaryText)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(palette.cardBackground, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(palette.cardBorder, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+
+                            Menu {
+                                Button("Unfiled") { batchAssignSubject(nil) }
+                                ForEach(manifest.subjects) { subj in
+                                    Button(subj.name) { batchAssignSubject(subj.id) }
+                                }
+                            } label: {
+                                Label("Move", systemImage: "folder")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(palette.primaryText)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(palette.cardBackground, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(palette.cardBorder, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                for id in selectedNoteIDs { duplicateNote(id: id) }
+                                selectedNoteIDs.removeAll()
+                                isSelectingNotes = false
+                            } label: {
+                                Label("Duplicate", systemImage: "doc.on.doc")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(palette.primaryText)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(palette.cardBackground, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(palette.cardBorder, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+
+                            Button(role: .destructive) {
+                                batchMoveToTrash()
+                            } label: {
+                                Label("Trash (\(selectedNoteIDs.count))", systemImage: "trash")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(Color.red, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
 
                         Button {
-                            for id in selectedNoteIDs { duplicateNote(id: id) }
-                            selectedNoteIDs.removeAll()
                             isSelectingNotes = false
+                            selectedNoteIDs.removeAll()
                         } label: {
-                            Label("Duplicate", systemImage: "doc.on.doc")
-                                .font(.system(size: 13, weight: .medium))
+                            Text("Done")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 6)
+                                .background(palette.accentBlue, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-
-                        Button("Trash (\(selectedNoteIDs.count))", role: .destructive) {
-                            batchMoveToTrash()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .buttonStyle(.plain)
                     }
-
-                    Button {
-                        isSelectingNotes = false
-                        selectedNoteIDs.removeAll()
-                    } label: {
-                        Text("Done")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(palette.accentBlue, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
+                    .fixedSize()
                 }
             } else {
+                Text(currentHeaderTitle)
+                    .font(.system(size: 26, weight: .bold))
+                    .foregroundStyle(palette.primaryText)
+                    .lineLimit(1)
+
+                if sidebarDestination == .allNotes && globalSearchQuery.isEmpty {
+                    HStack(spacing: 4) {
+                        ForEach(NotesFilterTab.allCases, id: \.self) { tab in
+                            Button {
+                                filterTab = tab
+                            } label: {
+                                Text(tab.rawValue)
+                                    .font(.system(size: 13, weight: filterTab == tab ? .semibold : .medium))
+                                    .foregroundStyle(filterTab == tab ? palette.primaryText : palette.secondaryText)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(
+                                        Capsule()
+                                            .fill(filterTab == tab ? palette.cardBackground : Color.clear)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(3)
+                    .background(palette.sidebarBackground.opacity(0.65), in: Capsule())
+                }
+
+                Spacer(minLength: 8)
+
                 Button {
                     isGridView.toggle()
                 } label: {
@@ -663,6 +709,7 @@ public struct LibraryRootView: View {
                             .font(.system(size: 10, weight: .semibold))
                     }
                     .foregroundStyle(palette.secondaryText)
+                    .fixedSize()
                 }
 
                 Button {
@@ -683,58 +730,65 @@ public struct LibraryRootView: View {
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
                             .stroke(palette.accentBlue.opacity(0.45), lineWidth: 1)
                     )
+                    .fixedSize()
                 }
                 .buttonStyle(.plain)
-            }
 
-            // Blue "+ New" menu matching IMG_0239 / IMG_0242
-            Menu {
-                Button {
-                    createAndOpenNote(title: "Note", layout: manifest.settings.defaultLayoutMode, pattern: .dotsMedium)
+                // Blue "+ New" menu matching IMG_0239 / IMG_0242
+                Menu {
+                    Button {
+                        createAndOpenNote(title: "Note", layout: manifest.settings.defaultLayoutMode, pattern: .dotsMedium)
+                    } label: {
+                        Label("New Note", systemImage: "square.and.pencil")
+                    }
+                    Button {
+                        createAndOpenNote(title: "Whiteboard", layout: .whiteboard, size: .whiteboard, pattern: .dotsMedium)
+                    } label: {
+                        Label("Whiteboard", systemImage: "scribble.variable")
+                    }
+                    Button {
+                        createAndOpenNote(title: "Lecture Note", layout: .seamless, pattern: .linesCollege, startAudioRecording: true)
+                    } label: {
+                        Label("Record a Lecture", systemImage: "mic.fill")
+                    }
+                    Divider()
+                    Button {
+                        showUniversalImportPicker = true
+                    } label: {
+                        Label("Import (.ntb / .note / .veritas / .pdf)", systemImage: "square.and.arrow.down")
+                    }
+                    Button {
+                        sidebarDestination = .templates
+                    } label: {
+                        Label("Templates", systemImage: "doc.richtext")
+                    }
                 } label: {
-                    Label("New Note", systemImage: "square.and.pencil")
+                    HStack(spacing: 5) {
+                        Image(systemName: "plus")
+                        Text("New")
+                    }
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .background(palette.accentBlue, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .fixedSize()
                 }
-                Button {
-                    createAndOpenNote(title: "Whiteboard", layout: .whiteboard, size: .whiteboard, pattern: .dotsMedium)
-                } label: {
-                    Label("Whiteboard", systemImage: "scribble.variable")
-                }
-                Button {
-                    createAndOpenNote(title: "Lecture Note", layout: .seamless, pattern: .linesCollege, startAudioRecording: true)
-                } label: {
-                    Label("Record a Lecture", systemImage: "mic.fill")
-                }
-                Divider()
-                Button {
-                    showUniversalImportPicker = true
-                } label: {
-                    Label("Import (.ntb / .note / .veritas / .pdf)", systemImage: "square.and.arrow.down")
-                }
-                Button {
-                    sidebarDestination = .templates
-                } label: {
-                    Label("Templates", systemImage: "doc.richtext")
-                }
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "plus")
-                    Text("New")
-                }
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
-                .background(palette.accentBlue, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
         }
         .padding(.horizontal, 24)
         .padding(.vertical, 14)
     }
 
-    // MARK: - Home Dashboard (IMG_0239 Quick-Action Cards + Recent Notes)
+    // MARK: - Home Dashboard (IMG_0239 Quick-Action Cards, Favorites & Recent Notes)
 
     private var homeDashboardSection: some View {
-        VStack(alignment: .leading, spacing: 24) {
+        let favoriteNotes = activeNotes
+            .filter { $0.isFavorite }
+            .sorted { $0.modifiedAt > $1.modifiedAt }
+        let recentNotes = Array(filteredNotes.prefix(12))
+
+        return VStack(alignment: .leading, spacing: 24) {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 185, maximum: 240), spacing: 14)], spacing: 14) {
                 quickActionCard(
                     title: "Create a whiteboard",
@@ -774,11 +828,53 @@ public struct LibraryRootView: View {
             }
 
             VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 6) {
+                    Image(systemName: "star.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.yellow)
+                    Text("Favorites")
+                        .font(.headline)
+                        .foregroundStyle(palette.primaryText)
+                    if !favoriteNotes.isEmpty {
+                        Text("\(favoriteNotes.count)")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.secondaryText)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(palette.sidebarBackground.opacity(0.8), in: Capsule())
+                    }
+                    Spacer()
+                }
+
+                if favoriteNotes.isEmpty {
+                    HStack(spacing: 10) {
+                        Image(systemName: "star")
+                            .foregroundStyle(palette.secondaryText)
+                        Text("Long-press any note or use Select Notes to star your favorites.")
+                            .font(.subheadline)
+                            .foregroundStyle(palette.secondaryText)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(14)
+                    .background(palette.cardBackground.opacity(0.7), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(palette.cardBorder, lineWidth: 1))
+                } else if isGridView {
+                    notesGrid(notes: Array(favoriteNotes.prefix(8)))
+                } else {
+                    notesList(notes: Array(favoriteNotes.prefix(8)))
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 12) {
                 Text("Recent notes")
                     .font(.headline)
                     .foregroundStyle(palette.primaryText)
 
-                notesGrid(notes: Array(filteredNotes.prefix(12)))
+                if isGridView {
+                    notesGrid(notes: recentNotes)
+                } else {
+                    notesList(notes: recentNotes)
+                }
             }
         }
     }
@@ -1011,51 +1107,56 @@ public struct LibraryRootView: View {
     private func noteCardView(_ card: NoteCardSummary) -> some View {
         let isSelected = selectedNoteIDs.contains(card.id)
         let cardContent = VStack(alignment: .leading, spacing: 8) {
-            ZStack {
-                Color(rgba: card.paperColor.lightColor)
-                    .frame(height: 145)
-                    .overlay(
-                        GeometryReader { geo in
-                            CachedNoteThumbnailView(
-                                card: card,
-                                store: store,
-                                contentMatchesTheme: manifest.settings.contentMatchesTheme
-                            )
-                            .frame(width: geo.size.width, height: geo.size.height)
-                            .clipped()
-                        }
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .stroke(palette.cardBorder, lineWidth: 1)
-                    )
-                    .overlay(alignment: .topLeading) {
-                        if isSelectingNotes {
-                            selectionIndicator(for: card.id)
-                                .padding(8)
-                        }
+            Color(rgba: card.paperColor.lightColor)
+                .frame(height: 145)
+                .frame(maxWidth: .infinity)
+                .overlay(
+                    GeometryReader { geo in
+                        CachedNoteThumbnailView(
+                            card: card,
+                            store: store,
+                            contentMatchesTheme: manifest.settings.contentMatchesTheme
+                        )
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
                     }
-                    .overlay(alignment: .topTrailing) {
-                        if !isSelectingNotes && card.isFavorite {
-                            Image(systemName: "star.fill")
-                                .font(.caption)
-                                .foregroundStyle(.yellow)
-                                .padding(8)
-                        }
+                )
+                .overlay {
+                    if isSelected {
+                        palette.accentBlue.opacity(0.14)
                     }
-            }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(palette.cardBorder, lineWidth: 1)
+                )
+                .overlay(alignment: .topLeading) {
+                    if isSelectingNotes {
+                        selectionIndicator(for: card.id)
+                            .padding(8)
+                    }
+                }
+                .overlay(alignment: .topTrailing) {
+                    if card.isFavorite {
+                        Image(systemName: "star.fill")
+                            .font(.caption)
+                            .foregroundStyle(.yellow)
+                            .padding(8)
+                    }
+                }
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(card.title)
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(palette.primaryText)
                     .lineLimit(1)
+                    .truncationMode(.tail)
                 HStack(spacing: 5) {
                     if let subj = subjectInfo(for: card.subjectId) {
                         HStack(spacing: 3) {
                             Circle().fill(Color(hex: subj.colorHex)).frame(width: 6, height: 6)
-                            Text(subj.name).lineLimit(1)
+                            Text(subj.name).lineLimit(1).truncationMode(.tail)
                         }
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(palette.primaryText.opacity(0.82))
@@ -1072,7 +1173,9 @@ public struct LibraryRootView: View {
                         .font(.caption2)
                         .foregroundStyle(palette.secondaryText)
                         .lineLimit(1)
+                        .truncationMode(.tail)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .padding(10)
@@ -1085,6 +1188,7 @@ public struct LibraryRootView: View {
                 .stroke(isSelected ? palette.accentBlue : palette.cardBorder, lineWidth: isSelected ? 2.2 : 1)
         )
         .contentShape(Rectangle())
+        .animation(nil, value: isSelected)
         .onTapGesture { handleCardTap(card) }
         .contextMenu { noteContextMenu(card) }
 
@@ -1472,6 +1576,19 @@ public struct LibraryRootView: View {
         for id in selectedNoteIDs { moveNoteToTrash(id: id) }
         selectedNoteIDs.removeAll()
         isSelectingNotes = false
+    }
+
+    private func batchSetFavorite(_ isFavorite: Bool) {
+        for id in selectedNoteIDs {
+            if let idx = manifest.summaries.firstIndex(where: { $0.id == id }) {
+                manifest.summaries[idx].isFavorite = isFavorite
+            }
+            if var doc = try? store.loadDocument(id: id) {
+                doc.isFavorite = isFavorite
+                try? store.saveDocument(doc)
+            }
+        }
+        persistManifest()
     }
 
     private func toggleFavorite(id: UUID) {

@@ -279,6 +279,7 @@ public struct InkStroke: Identifiable, Codable, Hashable, Sendable {
     public var pageIndex: Int
     public var createdAtMs: UInt64
     public var audioOffsetSeconds: Double?
+    public var parentStickerID: UUID?
     public var segments: [CubicInkSegment]
     public var bounds: RectD
 
@@ -293,6 +294,7 @@ public struct InkStroke: Identifiable, Codable, Hashable, Sendable {
         pageIndex: Int = 0,
         createdAtMs: UInt64 = UInt64(Date().timeIntervalSince1970 * 1000.0),
         audioOffsetSeconds: Double? = nil,
+        parentStickerID: UUID? = nil,
         segments: [CubicInkSegment]
     ) {
         self.id = id
@@ -305,6 +307,7 @@ public struct InkStroke: Identifiable, Codable, Hashable, Sendable {
         self.pageIndex = pageIndex
         self.createdAtMs = createdAtMs
         self.audioOffsetSeconds = audioOffsetSeconds
+        self.parentStickerID = parentStickerID
         self.segments = segments
         self.bounds = Self.computeBounds(segments: segments, baseWidth: baseWidth)
     }
@@ -381,6 +384,8 @@ public struct ShapeObject: Identifiable, Codable, Hashable, Sendable {
     public var toolKind: InkToolKind
     /// Unified canvas stacking order (relative to `VeritasDocument.inkZOrder`).
     public var zOrder: Double
+    /// Optional ID of a `Family.paper` ("Notes and Tape") sticker that acts as this shape's mini-canvas parent.
+    public var parentStickerID: UUID?
 
     public init(
         id: UUID = UUID(),
@@ -402,7 +407,8 @@ public struct ShapeObject: Identifiable, Codable, Hashable, Sendable {
         controlPoint: Vec2? = nil,
         erasedPaths: [ErasedMaskPath] = [],
         toolKind: InkToolKind = .pen,
-        zOrder: Double = -10.0
+        zOrder: Double = -10.0,
+        parentStickerID: UUID? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -424,12 +430,13 @@ public struct ShapeObject: Identifiable, Codable, Hashable, Sendable {
         self.erasedPaths = erasedPaths
         self.toolKind = toolKind
         self.zOrder = zOrder
+        self.parentStickerID = parentStickerID
     }
 
     enum CodingKeys: String, CodingKey {
         case id, kind, rect, rotation, strokeColor, fillColor, strokeWidth, dashPattern
         case pageIndex, labelText, customVertices, polygonSides, cornerRadius, isLocked
-        case lineStart, lineEnd, controlPoint, erasedPaths, toolKind, zOrder
+        case lineStart, lineEnd, controlPoint, erasedPaths, toolKind, zOrder, parentStickerID
     }
 
     public init(from decoder: Decoder) throws {
@@ -454,6 +461,7 @@ public struct ShapeObject: Identifiable, Codable, Hashable, Sendable {
         erasedPaths = try c.decodeIfPresent([ErasedMaskPath].self, forKey: .erasedPaths) ?? []
         toolKind = try c.decodeIfPresent(InkToolKind.self, forKey: .toolKind) ?? .pen
         zOrder = try c.decodeIfPresent(Double.self, forKey: .zOrder) ?? -10.0
+        parentStickerID = try c.decodeIfPresent(UUID.self, forKey: .parentStickerID)
     }
 }
 
@@ -540,6 +548,8 @@ public struct NoteTextBox: Identifiable, Codable, Hashable, Sendable {
     public var isLocked: Bool
     public var audioOffsetSeconds: Double?
     public var zOrder: Double
+    /// Optional ID of a `Family.paper` ("Notes and Tape") sticker that acts as this text box's mini-canvas parent.
+    public var parentStickerID: UUID?
 
     public init(
         id: UUID = UUID(),
@@ -559,7 +569,8 @@ public struct NoteTextBox: Identifiable, Codable, Hashable, Sendable {
         cornerRadius: Double = 0,
         isLocked: Bool = false,
         audioOffsetSeconds: Double? = nil,
-        zOrder: Double = 10.0
+        zOrder: Double = 10.0,
+        parentStickerID: UUID? = nil
     ) {
         self.id = id
         self.rect = rect
@@ -579,12 +590,13 @@ public struct NoteTextBox: Identifiable, Codable, Hashable, Sendable {
         self.isLocked = isLocked
         self.audioOffsetSeconds = audioOffsetSeconds
         self.zOrder = zOrder
+        self.parentStickerID = parentStickerID
     }
 
     enum CodingKeys: String, CodingKey {
         case id, rect, text, fontFamily, fontSize, color, isBold, isItalic, isUnderline
         case textAlignmentRaw, isRTL, narrowMargins, isDocumentFlow, pageIndex
-        case cornerRadius, isLocked, audioOffsetSeconds, zOrder
+        case cornerRadius, isLocked, audioOffsetSeconds, zOrder, parentStickerID
     }
 
     public init(from decoder: Decoder) throws {
@@ -607,6 +619,7 @@ public struct NoteTextBox: Identifiable, Codable, Hashable, Sendable {
         isLocked = try c.decodeIfPresent(Bool.self, forKey: .isLocked) ?? false
         audioOffsetSeconds = try c.decodeIfPresent(Double.self, forKey: .audioOffsetSeconds)
         zOrder = try c.decodeIfPresent(Double.self, forKey: .zOrder) ?? 10.0
+        parentStickerID = try c.decodeIfPresent(UUID.self, forKey: .parentStickerID)
     }
 }
 
@@ -772,7 +785,7 @@ public enum PaperSizePreset: String, Codable, CaseIterable, Sendable {
     case widescreen
     case whiteboard
 
-    /// Exact dimensions in points from Notability PaperTemplates PDF MediaBoxes + OwlLuna Widescreen.
+    /// Exact dimensions in points from standard paper PDF MediaBoxes + Widescreen (16:9).
     public var pointSize: (width: Double, height: Double) {
         switch self {
         case .letter: return (612.0, 792.0)
@@ -811,7 +824,7 @@ public enum PaperTemplatePattern: String, Codable, CaseIterable, Sendable {
     case gridEngineering
     case cornell
     case isometric
-    // Imported non-conflicting styles from OwlLuna
+    // Extended paper patterns
     case music
     case checklist
     case penmanship
@@ -845,7 +858,7 @@ public enum PaperThemeColor: String, Codable, CaseIterable, Sendable {
     case white
     case cream
     case dark
-    // Imported non-conflicting paper tones from OwlLuna
+    // Extended paper tones
     case ivory
     case legalPad
     case slateGray
@@ -902,7 +915,7 @@ public enum PaperThemeColor: String, Codable, CaseIterable, Sendable {
     }
 }
 
-// MARK: - OwlLuna Note Cover Models
+// MARK: - Veritas Note Cover Models
 
 public enum VeritasCoverStyle: String, Codable, CaseIterable, Sendable {
     case firstPage
@@ -1300,14 +1313,24 @@ public enum VeritasThemeID: String, Codable, CaseIterable, Sendable {
     case darkBlue = "Dark Blue"
     case jetBlack = "Jet Black"
     case sepia = "Sepia"
-    // Imported non-conflicting editorial UI themes from OwlLuna
-    case owlLunaLight = "OwlLuna Paper"
-    case owlLunaDark = "OwlLuna Night"
+    // Editorial UI themes
+    case editorialPaper = "Editorial Paper"
+    case editorialNight = "Editorial Night"
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        switch raw {
+        case "OwlLuna Paper", "Editorial Paper": self = .editorialPaper
+        case "OwlLuna Night", "Editorial Night": self = .editorialNight
+        default:
+            self = VeritasThemeID(rawValue: raw) ?? .coreLight
+        }
+    }
 
     public var isDark: Bool {
         switch self {
-        case .coreLight, .sepia, .owlLunaLight: return false
-        case .coreDark, .darkBlue, .jetBlack, .owlLunaDark: return true
+        case .coreLight, .sepia, .editorialPaper: return false
+        case .coreDark, .darkBlue, .jetBlack, .editorialNight: return true
         }
     }
 }

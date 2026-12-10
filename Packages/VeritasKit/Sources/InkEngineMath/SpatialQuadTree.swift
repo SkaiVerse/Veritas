@@ -135,6 +135,7 @@ public final class SpatialStrokeIndex {
                         pageIndex: stroke.pageIndex,
                         createdAtMs: stroke.createdAtMs,
                         audioOffsetSeconds: stroke.audioOffsetSeconds,
+                        parentStickerID: stroke.parentStickerID,
                         segments: run
                     )
                     added.append(sub)
