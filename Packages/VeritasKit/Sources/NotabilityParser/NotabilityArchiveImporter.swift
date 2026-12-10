@@ -106,22 +106,101 @@ public final class NotabilityArchiveImporter {
             var isDeleted: Bool = false
         }
 
+        struct DecodedShapeRecord {
+            let opID: UInt64
+            var timestamp: UInt64
+            var pageEntityID: UInt64?
+            var origin: Vec2
+            var rotation: Double = 0
+            var scale: Vec2 = Vec2(1, 1)
+            var rawShapeType: UInt8
+            var rawTool: UInt8
+            var rawStyle: UInt8
+            var colorRaw: UInt32
+            var width: Double
+            var startLocal: Vec2 = .zero
+            var controlLocal: Vec2?
+            var endLocal: Vec2 = .zero
+            var hasArrowhead: Bool = false
+            var localVertices: [Vec2] = []
+            var ellipseSize: Vec2 = .zero
+            var isDeleted: Bool = false
+        }
+
+        struct DecodedImageRecord {
+            let opID: UInt64
+            var pageEntityID: UInt64?
+            var origin: Vec2
+            var size: Vec2
+            var hashPrefix: String?
+            var isDeleted: Bool = false
+        }
+
+        struct CRDTTextNode {
+            let opID: UInt64
+            let offset: UInt32
+            let anchorID: UInt64?
+            let anchorOffset: UInt32
+            let char: Character
+            var isDeleted: Bool = false
+        }
+
         var inkOrder: [UInt64] = []
         var inkRecords: [UInt64: DecodedInkRecord] = [:]
+        var shapeOrder: [UInt64] = []
+        var shapeRecords: [UInt64: DecodedShapeRecord] = [:]
+        var imageOrder: [UInt64] = []
+        var imageRecords: [UInt64: DecodedImageRecord] = [:]
+        var orderedPageIDs: [UInt64] = []
         var pageIDToIndex: [UInt64: Int] = [:]
+        var crdtNodes: [CRDTTextNode] = []
         var decodedTextBoxes: [NoteTextBox] = []
         var extractedTextBlocks: [UInt64: (origin: Vec2, width: Double, text: String, pageEntityID: UInt64?)] = [:]
         var textBlockOrder: [UInt64] = []
 
+        func rebuildPagesAndIndex() {
+            let sz = layoutMode == .whiteboard ? PaperSizePreset.whiteboard.pointSize : paperSize.pointSize
+            pageIDToIndex.removeAll(keepingCapacity: true)
+            pages = orderedPageIDs.enumerated().map { idx, pageID in
+                pageIDToIndex[pageID] = idx
+                return VeritasPage(index: idx, width: sz.width, height: sz.height)
+            }
+        }
+
+        func registerPage(_ id: UInt64, after afterPageID: UInt64? = nil) {
+            guard !orderedPageIDs.contains(id) else { return }
+            if let afterPageID, afterPageID != 0, let anchorIdx = orderedPageIDs.firstIndex(of: afterPageID) {
+                orderedPageIDs.insert(id, at: anchorIdx + 1)
+            } else {
+                orderedPageIDs.append(id)
+            }
+            rebuildPagesAndIndex()
+        }
+
+        func ensurePageRegistered(_ pageEntityID: UInt64?) {
+            if let pid = pageEntityID, pid != 0, pageIDToIndex[pid] == nil {
+                registerPage(pid, after: nil)
+            }
+        }
+
         for (opIndex, op) in ops.enumerated() {
             let payloadType = op.uint8(slot: 4)
-            guard let payload = op.indirectTable(slot: 5) else {
-                skippedUnknownOps += 1
-                continue
-            }
             // Model.Op exact FlatBuffer slots: 0=id, 1=serverTime, 2=clientTime, 4=op_type, 5=op_payload
             let opEntityID = op.uint64(slot: 0) ?? UInt64(opIndex)
             let opTimestamp = op.uint64(slot: 1) ?? op.uint64(slot: 2) ?? createdAtMs
+            let maybePayload = op.indirectTable(slot: 5)
+
+            if payloadType == 3 {
+                // CreatePage: initial Page 1 often uses an empty stub payload; never skip opEntityID registration.
+                let afterID = maybePayload?.uint64(slot: 0)
+                registerPage(opEntityID, after: afterID)
+                continue
+            }
+
+            guard let payload = maybePayload else {
+                skippedUnknownOps += 1
+                continue
+            }
 
             switch payloadType {
             case 1:
@@ -147,16 +226,87 @@ public final class NotabilityArchiveImporter {
                 } else if rawLayout == 1 {
                     layoutMode = .singlePage
                 }
+                if !orderedPageIDs.isEmpty {
+                    rebuildPagesAndIndex()
+                }
 
-            case 3:
-                // CreatePage
-                let sz = layoutMode == .whiteboard ? PaperSizePreset.whiteboard.pointSize : paperSize.pointSize
-                pageIDToIndex[opEntityID] = pages.count
-                pages.append(VeritasPage(index: pages.count, width: sz.width, height: sz.height))
+            case 7, 8:
+                // InsertChar (7) & InsertString (8) in Notability's RGA text CRDT
+                let anchorField = payload.fieldOffset(slot: 0)
+                var anchorID: UInt64? = nil
+                var anchorOffset: UInt32 = 0
+                if let af = anchorField,
+                   let rawID = fb.u64(at: af),
+                   rawID != 0 {
+                    anchorID = rawID
+                    anchorOffset = fb.u32(at: af + 8) ?? 0
+                }
+                let insertedChars: [Character]
+                if payloadType == 7 {
+                    if let code = payload.uint32(slot: 1), let scalar = UnicodeScalar(code) {
+                        insertedChars = [Character(scalar)]
+                    } else {
+                        insertedChars = []
+                    }
+                } else {
+                    let s = payload.string(slot: 1) ?? ""
+                    insertedChars = Array(s)
+                }
+                if !insertedChars.isEmpty {
+                    var insertPos: Int
+                    if let aid = anchorID {
+                        if let anchorIdx = crdtNodes.firstIndex(where: { $0.opID == aid && $0.offset == anchorOffset }) {
+                            insertPos = anchorIdx + 1
+                        } else {
+                            insertPos = crdtNodes.count
+                        }
+                    } else {
+                        insertPos = 0
+                    }
+                    while insertPos < crdtNodes.count,
+                          crdtNodes[insertPos].anchorID == anchorID,
+                          crdtNodes[insertPos].anchorOffset == anchorOffset,
+                          crdtNodes[insertPos].opID > opEntityID {
+                        insertPos += 1
+                    }
+                    let newNodes = insertedChars.enumerated().map { idx, ch in
+                        CRDTTextNode(
+                            opID: opEntityID,
+                            offset: UInt32(idx),
+                            anchorID: anchorID,
+                            anchorOffset: anchorOffset,
+                            char: ch,
+                            isDeleted: false
+                        )
+                    }
+                    crdtNodes.insert(contentsOf: newNodes, at: insertPos)
+                }
+
+            case 9:
+                // DeleteText CRDT tombstone: slot 0 = { targetEntityID: UInt64, targetOffset: UInt32 }
+                if let f0 = payload.fieldOffset(slot: 0),
+                   let targetID = fb.u64(at: f0),
+                   let targetOffset = fb.u32(at: f0 + 8) {
+                    let spanCount: UInt32
+                    if payload.tableSize - (f0 - payload.offset) >= 16, let len = fb.u32(at: f0 + 12), len > 0 && len < 10_000 {
+                        spanCount = len
+                    } else {
+                        spanCount = 1
+                    }
+                    let endOffset = targetOffset &+ spanCount
+                    for idx in crdtNodes.indices {
+                        if crdtNodes[idx].opID == targetID,
+                           crdtNodes[idx].offset >= targetOffset,
+                           crdtNodes[idx].offset < endOffset {
+                            crdtNodes[idx].isDeleted = true
+                        }
+                    }
+                }
 
             case 15:
                 // CreateInk (exact Model.framework slots: 0=parentPageID, 1=origin, 2=rotation, 3=scale, 4=tool, 5=style, 6=tapePattern, 7=color, 8=width, 9=centerPath, 10=customPath)
                 let parentPageID = payload.uint64(slot: 0)
+                ensurePageRegistered(parentPageID)
                 let originTuple = payload.pointF32(slot: 1) ?? (0, 0)
                 let origin = Vec2(originTuple.0, originTuple.1)
                 let rawRot = payload.float32(slot: 2)
@@ -211,7 +361,7 @@ public final class NotabilityArchiveImporter {
                 }
 
             case 17:
-                // ModifyInk (replaces path elements on Partial Eraser, transforms, moves origin, or restyles strokes)
+                // ModifyInk (replaces path elements on Partial Eraser, transforms, moves origin, or restyles strokes/shapes)
                 let targetIDs = payload.u64Vector(slot: 0)
                 guard !targetIDs.isEmpty else { continue }
                 let newOrigin = payload.pointF32(slot: 2).map { Vec2($0.0, $0.1) }
@@ -233,40 +383,172 @@ public final class NotabilityArchiveImporter {
                 }
                 let hasTapePat = payload.fieldOffset(slot: 16) != nil
                 let newTapePat = payload.uint8(slot: 16, default: 0)
+                let movedPageID = payload.uint64(slot: 1)
 
-                for id in targetIDs where inkRecords[id] != nil {
-                    if let movedPageID = payload.uint64(slot: 1), pageIDToIndex[movedPageID] != nil {
-                        inkRecords[id]?.pageEntityID = movedPageID
+                for id in targetIDs {
+                    if inkRecords[id] != nil {
+                        if let movedPageID, pageIDToIndex[movedPageID] != nil {
+                            inkRecords[id]?.pageEntityID = movedPageID
+                        }
+                        if let newOrigin { inkRecords[id]?.origin = newOrigin }
+                        if let newRotation { inkRecords[id]?.rotation = newRotation }
+                        if let newScale { inkRecords[id]?.scale = newScale }
+                        if hasStyle { inkRecords[id]?.rawStyle = newStyle }
+                        if let newColor { inkRecords[id]?.colorRaw = newColor }
+                        if let newWidth { inkRecords[id]?.width = newWidth }
+                        if let replacedElements { inkRecords[id]?.elements = replacedElements }
+                        if hasTapePat { inkRecords[id]?.rawTapePattern = newTapePat }
                     }
-                    if let newOrigin { inkRecords[id]?.origin = newOrigin }
-                    if let newRotation { inkRecords[id]?.rotation = newRotation }
-                    if let newScale { inkRecords[id]?.scale = newScale }
-                    if hasStyle { inkRecords[id]?.rawStyle = newStyle }
-                    if let newColor { inkRecords[id]?.colorRaw = newColor }
-                    if let newWidth { inkRecords[id]?.width = newWidth }
-                    if let replacedElements { inkRecords[id]?.elements = replacedElements }
-                    if hasTapePat { inkRecords[id]?.rawTapePattern = newTapePat }
+                    if shapeRecords[id] != nil {
+                        if let movedPageID, pageIDToIndex[movedPageID] != nil {
+                            shapeRecords[id]?.pageEntityID = movedPageID
+                        }
+                        if let newOrigin { shapeRecords[id]?.origin = newOrigin }
+                        if let newRotation { shapeRecords[id]?.rotation = newRotation }
+                        if let newScale { shapeRecords[id]?.scale = newScale }
+                        if hasStyle { shapeRecords[id]?.rawStyle = newStyle }
+                        if let newColor { shapeRecords[id]?.colorRaw = newColor }
+                        if let newWidth { shapeRecords[id]?.width = newWidth }
+                    }
                 }
+
+            case 18:
+                // CreateShape (0=parentPageID, 1=origin, 2=rotation, 3=scale, 4=shapeType, 5=geom, 6=tool, 7=style, 9=color, 10=width)
+                let parentPageID = payload.uint64(slot: 0)
+                ensurePageRegistered(parentPageID)
+                let originTuple = payload.pointF32(slot: 1) ?? (0, 0)
+                let origin = Vec2(originTuple.0, originTuple.1)
+                let rawRot = payload.float32(slot: 2)
+                let rotation = (rawRot.map { $0.isFinite ? Double($0) : 0 }) ?? 0
+                let rawScale = payload.pointF32(slot: 3)
+                let scale: Vec2 = rawScale.flatMap {
+                    ($0.0.isFinite && $0.1.isFinite && abs($0.0) > 1e-4 && abs($0.1) > 1e-4)
+                        ? Vec2(Double($0.0), Double($0.1))
+                        : nil
+                } ?? Vec2(1, 1)
+                let rawShapeType = payload.uint8(slot: 4, default: 0)
+                let rawTool = payload.uint8(slot: 6, default: 0)
+                let rawStyle = payload.uint8(slot: 7, default: 0)
+                let colorRaw = payload.uint32(slot: 9) ?? 0xFF000000
+                let width = Double(payload.float32(slot: 10) ?? 3.1875)
+
+                guard let geomTable = payload.indirectTable(slot: 5) else { continue }
+                var shapeRec = DecodedShapeRecord(
+                    opID: opEntityID,
+                    timestamp: opTimestamp,
+                    pageEntityID: parentPageID,
+                    origin: origin,
+                    rotation: rotation,
+                    scale: scale,
+                    rawShapeType: rawShapeType,
+                    rawTool: rawTool,
+                    rawStyle: rawStyle,
+                    colorRaw: colorRaw,
+                    width: width
+                )
+                switch rawShapeType {
+                case 1:
+                    // Line / straight or quadratic curved arrow
+                    let sPt = geomTable.pointF32(slot: 0) ?? (0, 0)
+                    let cPt = geomTable.pointF32(slot: 1)
+                    let ePt = geomTable.pointF32(slot: 3) ?? (0, 0)
+                    shapeRec.startLocal = Vec2(sPt.0, sPt.1)
+                    shapeRec.controlLocal = cPt.map { Vec2($0.0, $0.1) }
+                    shapeRec.endLocal = Vec2(ePt.0, ePt.1)
+                    shapeRec.hasArrowhead = geomTable.uint8(slot: 4, default: 0) != 0
+                case 2:
+                    // Closed polygon (square/rectangle, triangle, star, polygon)
+                    let pts = geomTable.pointF32Vector(slot: 0)
+                    guard pts.count >= 3 else { continue }
+                    shapeRec.localVertices = pts.map { Vec2($0.0, $0.1) }
+                case 3:
+                    // Circle / ellipse (origin = top-left, slot 1 = (width, height))
+                    guard let sz = geomTable.pointF32(slot: 1) ?? geomTable.pointF32(slot: 0),
+                          sz.0.isFinite, sz.1.isFinite, abs(sz.0) > 0.5, abs(sz.1) > 0.5 else { continue }
+                    shapeRec.ellipseSize = Vec2(abs(sz.0), abs(sz.1))
+                default:
+                    continue
+                }
+                if shapeRecords[opEntityID] == nil {
+                    shapeOrder.append(opEntityID)
+                }
+                shapeRecords[opEntityID] = shapeRec
+
+            case 22:
+                // CreateImage (2=parentPageID, 3=origin, 6=size, 10=mediaMeta -> 0=assetInfo -> 0=raw 64-byte hash)
+                let parentPageID = payload.uint64(slot: 2)
+                ensurePageRegistered(parentPageID)
+                guard let originTuple = payload.pointF32(slot: 3),
+                      let sizeTuple = payload.pointF32(slot: 6),
+                      originTuple.0.isFinite, originTuple.1.isFinite,
+                      sizeTuple.0.isFinite, sizeTuple.1.isFinite,
+                      sizeTuple.0 > 1.0, sizeTuple.1 > 1.0 else { continue }
+                var hashHex: String? = nil
+                if let mediaTbl = payload.indirectTable(slot: 10),
+                   let assetRef = mediaTbl.indirectTable(slot: 0),
+                   let f0 = assetRef.fieldOffset(slot: 0),
+                   let rawHash = fb.bytes(at: f0, count: 64) {
+                    hashHex = rawHash.map { ($0 < 16 ? "0" : "") + String($0, radix: 16) }.joined()
+                }
+                let imgRec = DecodedImageRecord(
+                    opID: opEntityID,
+                    pageEntityID: parentPageID,
+                    origin: Vec2(originTuple.0, originTuple.1),
+                    size: Vec2(sizeTuple.0, sizeTuple.1),
+                    hashPrefix: hashHex,
+                    isDeleted: false
+                )
+                if imageRecords[opEntityID] == nil {
+                    imageOrder.append(opEntityID)
+                }
+                imageRecords[opEntityID] = imgRec
 
             case 24:
                 // ModifyPositions (updates moved entity origins via table vector or delta translation)
                 let entryTables = payload.tableVector(slot: 0)
                 if !entryTables.isEmpty {
                     for entry in entryTables {
-                        guard let entityID = entry.uint64(slot: 0),
-                              let pt = entry.pointF32(slot: 1) ?? entry.pointF32(slot: 2),
-                              pt.0.isFinite, pt.1.isFinite,
-                              abs(pt.0) < 250_000, abs(pt.1) < 250_000 else { continue }
-                        inkRecords[entityID]?.origin = Vec2(Double(pt.0), Double(pt.1))
+                        guard let entityID = entry.uint64(slot: 0) else { continue }
+                        let movedPageID = entry.uint64(slot: 1)
+                        // Slot 1 stores parentPageID in Notability v24 ModifyPositions entries while slot 2 holds (x, y).
+                        let pt: (Double, Double)?
+                        if let p2 = entry.pointF32(slot: 2) {
+                            pt = p2
+                        } else if movedPageID == nil || pageIDToIndex[movedPageID!] == nil {
+                            pt = entry.pointF32(slot: 1)
+                        } else {
+                            pt = nil
+                        }
+                        if let pt, pt.0.isFinite, pt.1.isFinite, abs(pt.0) < 250_000, abs(pt.1) < 250_000 {
+                            let newPos = Vec2(Double(pt.0), Double(pt.1))
+                            inkRecords[entityID]?.origin = newPos
+                            shapeRecords[entityID]?.origin = newPos
+                            imageRecords[entityID]?.origin = newPos
+                        }
+                        if let movedPageID, pageIDToIndex[movedPageID] != nil {
+                            inkRecords[entityID]?.pageEntityID = movedPageID
+                            shapeRecords[entityID]?.pageEntityID = movedPageID
+                            imageRecords[entityID]?.pageEntityID = movedPageID
+                        }
                     }
                 } else {
                     let targetIDs = payload.u64Vector(slot: 0)
-                    if let delta = payload.pointF32(slot: 1) ?? payload.pointF32(slot: 2),
+                    if let delta = payload.pointF32(slot: 2) ?? payload.pointF32(slot: 1),
                        delta.0.isFinite, delta.1.isFinite,
                        abs(delta.0) < 50_000, abs(delta.1) < 50_000 {
-                        for id in targetIDs where inkRecords[id] != nil {
-                            inkRecords[id]?.origin.x += Double(delta.0)
-                            inkRecords[id]?.origin.y += Double(delta.1)
+                        for id in targetIDs {
+                            if inkRecords[id] != nil {
+                                inkRecords[id]?.origin.x += Double(delta.0)
+                                inkRecords[id]?.origin.y += Double(delta.1)
+                            }
+                            if shapeRecords[id] != nil {
+                                shapeRecords[id]?.origin.x += Double(delta.0)
+                                shapeRecords[id]?.origin.y += Double(delta.1)
+                            }
+                            if imageRecords[id] != nil {
+                                imageRecords[id]?.origin.x += Double(delta.0)
+                                imageRecords[id]?.origin.y += Double(delta.1)
+                            }
                         }
                     }
                 }
@@ -275,14 +557,18 @@ public final class NotabilityArchiveImporter {
                 // DeleteEntities (Whole Eraser / Lasso Delete / Undo-Delete CRDT tombs)
                 for delID in payload.u64Vector(slot: 0) {
                     inkRecords[delID]?.isDeleted = true
+                    shapeRecords[delID]?.isDeleted = true
+                    imageRecords[delID]?.isDeleted = true
                     extractedTextBlocks.removeValue(forKey: delID)
                 }
                 for revID in payload.u64Vector(slot: 1) {
                     inkRecords[revID]?.isDeleted = false
+                    shapeRecords[revID]?.isDeleted = false
+                    imageRecords[revID]?.isDeleted = false
                 }
 
-            case 4...14, 18...23:
-                // Structural / text block operations in Notability FlatBuffer archives
+            case 4...6, 10...14, 19...21, 23:
+                // Other structural / floating text block operations in Notability FlatBuffer archives
                 if let candidateText = Self.extractReadableText(from: payload) {
                     let pt = payload.pointF32(slot: 0) ?? payload.pointF32(slot: 1) ?? payload.pointF32(slot: 2)
                     let origin = pt.flatMap { ($0.0.isFinite && $0.1.isFinite && abs($0.0) < 100_000 && abs($0.1) < 100_000) ? Vec2(Double($0.0), Double($0.1)) : nil }
@@ -312,10 +598,33 @@ public final class NotabilityArchiveImporter {
             }
         }
 
+        // Collect extra embedded assets (PDFs / images / audio) early so image records can resolve hashed asset names
+        var assets: [String: Data] = [:]
+        var imageBasenameByHash: [String: String] = [:]
+        for entry in zip.entries {
+            let lower = entry.name.lowercased()
+            if lower.hasSuffix(".pdf") || lower.hasSuffix(".m4a") || lower.hasSuffix(".mp3")
+                || lower.hasSuffix(".jpg") || lower.hasSuffix(".jpeg")
+                || lower.hasSuffix(".png") || lower.hasSuffix(".webp") {
+                if let assetData = try? zip.readEntry(entry) {
+                    let basename = (entry.name as NSString).lastPathComponent
+                    assets[basename] = assetData
+                    let stem = (basename as NSString).deletingPathExtension.lowercased()
+                    if !stem.isEmpty {
+                        imageBasenameByHash[stem] = basename
+                    }
+                }
+            }
+        }
+
         var strokes: [InkStroke] = []
         var strokePageEntityIDs: [UInt64?] = []
         var tapes: [TapeStrip] = []
         var tapePageEntityIDs: [UInt64?] = []
+        var shapes: [ShapeObject] = []
+        var shapePageEntityIDs: [UInt64?] = []
+        var images: [VeritasImageObject] = []
+        var imagePageEntityIDs: [UInt64?] = []
 
         for entityID in inkOrder {
             guard let record = inkRecords[entityID],
@@ -370,23 +679,9 @@ public final class NotabilityArchiveImporter {
             )
             guard !subpathGroups.isEmpty else { continue }
 
-            let inferredTool: InkToolKind
-            if record.rawTool == 2 || color.a < 0.92 {
-                inferredTool = .highlighter
-            } else if record.rawTool == 1 || record.rawStyle == 5 {
-                inferredTool = .pencil
-            } else if record.rawStyle == 4 {
-                inferredTool = .calligraphy
-            } else if record.elements.contains(where: { abs($0.widthFraction - 1.0) > 0.02 || abs($0.force - 1.0) > 0.02 }) {
-                inferredTool = .fountain
-            } else {
-                inferredTool = .pen
-            }
-
-            let dash: InkDashPattern
-            if record.rawStyle == 2 { dash = .dashed }
-            else if record.rawStyle == 3 { dash = .dotted }
-            else { dash = .solid }
+            let hasVarWidth = record.elements.contains { abs($0.widthFraction - 1.0) > 0.02 || abs($0.force - 1.0) > 0.02 }
+            let inferredTool = Self.mapTool(rawTool: record.rawTool, rawStyle: record.rawStyle, color: color, hasVariableWidth: hasVarWidth)
+            let dash = Self.mapDash(rawStyle: record.rawStyle)
 
             for segs in subpathGroups where !segs.isEmpty {
                 strokes.append(InkStroke(
@@ -403,26 +698,158 @@ public final class NotabilityArchiveImporter {
             }
         }
 
-        // Map strokes onto pages in seamless paged documents
+        for shapeID in shapeOrder {
+            guard let rec = shapeRecords[shapeID], !rec.isDeleted else { continue }
+            let color = ColorRGBA(notabilityABGR: rec.colorRaw)
+            let effectiveScale = 0.5 * (abs(rec.scale.x) + abs(rec.scale.y))
+            let effectiveWidth = max(0.5, (rec.width.isFinite && rec.width > 0.05 ? rec.width : 3.1875) * effectiveScale)
+            let shapeTool = Self.mapTool(rawTool: rec.rawTool, rawStyle: rec.rawStyle, color: color, hasVariableWidth: false)
+            let dash = Self.mapDash(rawStyle: rec.rawStyle)
+
+            switch rec.rawShapeType {
+            case 1:
+                let sWorld = PathElementDecoder.transformPoint(rec.startLocal, origin: rec.origin, rotation: rec.rotation, scale: rec.scale)
+                let eWorld = PathElementDecoder.transformPoint(rec.endLocal, origin: rec.origin, rotation: rec.rotation, scale: rec.scale)
+                let cWorld = rec.controlLocal.map {
+                    PathElementDecoder.transformPoint($0, origin: rec.origin, rotation: rec.rotation, scale: rec.scale)
+                }
+                let pts = cWorld.map { [sWorld, eWorld, $0] } ?? [sWorld, eWorld]
+                let b = RectD.bounding(points: pts, padding: 6.0)
+                let rect = RectD(x: b.x, y: b.y, width: max(16.0, b.width), height: max(16.0, b.height))
+                shapes.append(ShapeObject(
+                    kind: rec.hasArrowhead ? .arrow : .connector,
+                    rect: rect,
+                    strokeColor: color,
+                    fillColor: nil,
+                    strokeWidth: effectiveWidth,
+                    dashPattern: dash,
+                    pageIndex: 0,
+                    lineStart: sWorld,
+                    lineEnd: eWorld,
+                    controlPoint: cWorld,
+                    toolKind: shapeTool
+                ))
+                shapePageEntityIDs.append(rec.pageEntityID)
+
+            case 2:
+                let worldPts = rec.localVertices.map {
+                    PathElementDecoder.transformPoint($0, origin: rec.origin, rotation: rec.rotation, scale: rec.scale)
+                }
+                guard worldPts.count >= 3,
+                      let minX = worldPts.map(\.x).min(),
+                      let maxX = worldPts.map(\.x).max(),
+                      let minY = worldPts.map(\.y).min(),
+                      let maxY = worldPts.map(\.y).max() else { continue }
+                let w = max(4.0, maxX - minX)
+                let h = max(4.0, maxY - minY)
+                let rect = RectD(x: minX, y: minY, width: w, height: h)
+                let normVerts = worldPts.map { Vec2(($0.x - minX) / w, ($0.y - minY) / h) }
+                let kind: GeometricShapeKind
+                var polygonSides: Int? = nil
+                var customVertices: [Vec2]? = normVerts
+                if worldPts.count == 3 {
+                    kind = .triangle
+                } else if worldPts.count == 4 {
+                    let tol = max(w, h) * 0.025 + 0.5
+                    let isAxisAlignedRect = worldPts.allSatisfy { p in
+                        (abs(p.x - minX) <= tol || abs(p.x - maxX) <= tol) &&
+                        (abs(p.y - minY) <= tol || abs(p.y - maxY) <= tol)
+                    }
+                    kind = .rectangle
+                    if isAxisAlignedRect {
+                        customVertices = nil
+                    }
+                } else if worldPts.count == 10 {
+                    kind = .star
+                } else {
+                    kind = .hexagon
+                    polygonSides = worldPts.count
+                }
+                shapes.append(ShapeObject(
+                    kind: kind,
+                    rect: rect,
+                    strokeColor: color,
+                    fillColor: nil,
+                    strokeWidth: effectiveWidth,
+                    dashPattern: dash,
+                    pageIndex: 0,
+                    customVertices: customVertices,
+                    polygonSides: polygonSides,
+                    toolKind: shapeTool
+                ))
+                shapePageEntityIDs.append(rec.pageEntityID)
+
+            case 3:
+                let w = max(4.0, abs(rec.ellipseSize.x * rec.scale.x))
+                let h = max(4.0, abs(rec.ellipseSize.y * rec.scale.y))
+                let rect = RectD(x: rec.origin.x, y: rec.origin.y, width: w, height: h)
+                shapes.append(ShapeObject(
+                    kind: .circle,
+                    rect: rect,
+                    rotation: rec.rotation,
+                    strokeColor: color,
+                    fillColor: nil,
+                    strokeWidth: effectiveWidth,
+                    dashPattern: dash,
+                    pageIndex: 0,
+                    toolKind: shapeTool
+                ))
+                shapePageEntityIDs.append(rec.pageEntityID)
+
+            default:
+                continue
+            }
+        }
+
+        for imageID in imageOrder {
+            guard let rec = imageRecords[imageID], !rec.isDeleted else { continue }
+            let resolvedFilename = rec.hashPrefix.flatMap { imageBasenameByHash[$0] }
+            guard let assetFilename = resolvedFilename else { continue }
+            images.append(VeritasImageObject(
+                assetFilename: assetFilename,
+                rect: RectD(x: rec.origin.x, y: rec.origin.y, width: rec.size.x, height: rec.size.y),
+                pageIndex: 0
+            ))
+            imagePageEntityIDs.append(rec.pageEntityID)
+        }
+
+        // Map strokes, shapes, tapes, and images onto sequential pages
         let usesPageLocalCoords: Bool
         if layoutMode != .whiteboard {
             let pageH = paperSize.pointSize.height
-            let hasLocalMultiPageInk = Swift.zip(strokes, strokePageEntityIDs).contains { st, peid in
-                guard let peid, let mappedIdx = pageIDToIndex[peid], mappedIdx > 0 else { return false }
-                return st.bounds.midY < Double(mappedIdx) * (pageH * 0.75)
-            }
-            usesPageLocalCoords = hasLocalMultiPageInk
-
-            if hasLocalMultiPageInk {
-                let maxMappedIdx = (strokePageEntityIDs + tapePageEntityIDs)
-                    .compactMap { $0.flatMap { pageIDToIndex[$0] } }
-                    .max() ?? 0
-                if pages.count <= maxMappedIdx {
-                    let sz = paperSize.pointSize
-                    for idx in pages.count...maxMappedIdx {
-                        pages.append(VeritasPage(index: idx, width: sz.width, height: sz.height))
-                    }
+            func containsPageLocalItem(_ yCoords: [Double], _ pageIDs: [UInt64?]) -> Bool {
+                Swift.zip(yCoords, pageIDs).contains { y, peid in
+                    guard let peid, let mappedIdx = pageIDToIndex[peid], mappedIdx > 0 else { return false }
+                    return y < Double(mappedIdx) * pageH
                 }
+            }
+            let hasLocalMultiPageContent =
+                containsPageLocalItem(strokes.map { $0.bounds.midY }, strokePageEntityIDs) ||
+                containsPageLocalItem(shapes.map { $0.rect.midY }, shapePageEntityIDs) ||
+                containsPageLocalItem(tapes.map { $0.start.y }, tapePageEntityIDs) ||
+                containsPageLocalItem(images.map { $0.rect.midY }, imagePageEntityIDs)
+            usesPageLocalCoords = hasLocalMultiPageContent
+
+            let maxMappedIdx = (strokePageEntityIDs + shapePageEntityIDs + tapePageEntityIDs + imagePageEntityIDs)
+                .compactMap { $0.flatMap { pageIDToIndex[$0] } }
+                .max() ?? 0
+            let maxGlobalY = [
+                strokes.map { $0.bounds.maxY }.max() ?? 0,
+                shapes.map { $0.rect.maxY }.max() ?? 0,
+                tapes.map { max($0.start.y, $0.end.y) }.max() ?? 0,
+                images.map { $0.rect.maxY }.max() ?? 0
+            ].max() ?? 0
+            let neededPages = hasLocalMultiPageContent
+                ? max(1, max(pages.count, maxMappedIdx + 1))
+                : max(1, max(pages.count, Int(ceil(max(pageH, maxGlobalY) / (pageH + 16.0)))))
+            if pages.count < neededPages {
+                let sz = paperSize.pointSize
+                for idx in pages.count..<neededPages {
+                    pages.append(VeritasPage(index: idx, width: sz.width, height: sz.height))
+                }
+            }
+
+            if hasLocalMultiPageContent {
                 for i in strokes.indices {
                     if let peid = strokePageEntityIDs[i], let pIdx = pageIDToIndex[peid] {
                         let yOffset = Double(pIdx) * (pageH + 16.0)
@@ -442,6 +869,21 @@ public final class NotabilityArchiveImporter {
                         strokes[i].pageIndex = min(max(0, pages.count - 1), Int(py / (pageH + 16.0)))
                     }
                 }
+                for k in shapes.indices {
+                    if let peid = shapePageEntityIDs[k], let pIdx = pageIDToIndex[peid] {
+                        let yOffset = Double(pIdx) * (pageH + 16.0)
+                        if yOffset > 0 {
+                            shapes[k].rect.y += yOffset
+                            if let s = shapes[k].lineStart { shapes[k].lineStart = Vec2(s.x, s.y + yOffset) }
+                            if let e = shapes[k].lineEnd { shapes[k].lineEnd = Vec2(e.x, e.y + yOffset) }
+                            if let c = shapes[k].controlPoint { shapes[k].controlPoint = Vec2(c.x, c.y + yOffset) }
+                        }
+                        shapes[k].pageIndex = pIdx
+                    } else {
+                        let py = max(0, shapes[k].rect.midY)
+                        shapes[k].pageIndex = min(max(0, pages.count - 1), Int(py / (pageH + 16.0)))
+                    }
+                }
                 for j in tapes.indices {
                     if let peid = tapePageEntityIDs[j], let pIdx = pageIDToIndex[peid] {
                         let yOffset = Double(pIdx) * (pageH + 16.0)
@@ -454,16 +896,17 @@ public final class NotabilityArchiveImporter {
                         tapes[j].pageIndex = pIdx
                     }
                 }
-            } else {
-                let maxY = strokes.map { $0.bounds.maxY }.max() ?? pageH
-                let neededPages = max(pages.count, max(1, Int(ceil(maxY / (pageH + 16.0)))))
-                if pages.count < neededPages {
-                    let sz = paperSize.pointSize
-                    for idx in pages.count..<neededPages {
-                        pages.append(VeritasPage(index: idx, width: sz.width, height: sz.height))
+                for m in images.indices {
+                    if let peid = imagePageEntityIDs[m], let pIdx = pageIDToIndex[peid] {
+                        let yOffset = Double(pIdx) * (pageH + 16.0)
+                        if yOffset > 0 {
+                            images[m].rect.y += yOffset
+                        }
+                        images[m].pageIndex = pIdx
                     }
                 }
-                for i in 0..<strokes.count {
+            } else {
+                for i in strokes.indices {
                     if let peid = strokePageEntityIDs[i], let pIdx = pageIDToIndex[peid], pages.indices.contains(pIdx) {
                         strokes[i].pageIndex = pIdx
                     } else {
@@ -471,15 +914,81 @@ public final class NotabilityArchiveImporter {
                         strokes[i].pageIndex = min(neededPages - 1, Int(py / (pageH + 16.0)))
                     }
                 }
+                for k in shapes.indices {
+                    if let peid = shapePageEntityIDs[k], let pIdx = pageIDToIndex[peid], pages.indices.contains(pIdx) {
+                        shapes[k].pageIndex = pIdx
+                    } else {
+                        let py = max(0, shapes[k].rect.midY)
+                        shapes[k].pageIndex = min(neededPages - 1, Int(py / (pageH + 16.0)))
+                    }
+                }
+                for m in images.indices {
+                    if let peid = imagePageEntityIDs[m], let pIdx = pageIDToIndex[peid], pages.indices.contains(pIdx) {
+                        images[m].pageIndex = pIdx
+                    } else {
+                        let py = max(0, images[m].rect.midY)
+                        images[m].pageIndex = min(neededPages - 1, Int(py / (pageH + 16.0)))
+                    }
+                }
+                for j in tapes.indices {
+                    if let peid = tapePageEntityIDs[j], let pIdx = pageIDToIndex[peid], pages.indices.contains(pIdx) {
+                        tapes[j].pageIndex = pIdx
+                    } else {
+                        let py = max(0, tapes[j].start.y)
+                        tapes[j].pageIndex = min(neededPages - 1, Int(py / (pageH + 16.0)))
+                    }
+                }
             }
         } else {
             usesPageLocalCoords = false
             let sz = PaperSizePreset.whiteboard.pointSize
-            let maxX = strokes.map { $0.bounds.maxX }.max() ?? sz.width
-            let maxY = strokes.map { $0.bounds.maxY }.max() ?? sz.height
+            let maxX = max(
+                strokes.map { $0.bounds.maxX }.max() ?? 0,
+                max(shapes.map { $0.rect.maxX }.max() ?? 0, images.map { $0.rect.maxX }.max() ?? sz.width)
+            )
+            let maxY = max(
+                strokes.map { $0.bounds.maxY }.max() ?? 0,
+                max(shapes.map { $0.rect.maxY }.max() ?? 0, images.map { $0.rect.maxY }.max() ?? sz.height)
+            )
             let wbW = max(sz.width, ceil(maxX + 256))
             let wbH = max(sz.height, ceil(maxY + 256))
             pages = [VeritasPage(index: 0, width: wbW, height: wbH)]
+        }
+
+        // Materialize Notability CRDT flow text (ops 7, 8, 9) before legacy extracted text blocks
+        if !crdtNodes.isEmpty {
+            let fullText = String(crdtNodes.lazy.filter { !$0.isDeleted }.map(\.char))
+            let leadingNewlines = fullText.prefix(while: { $0 == "\n" || $0 == "\r" }).count
+            let trimmedText = String(fullText.dropFirst(leadingNewlines))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedText.isEmpty {
+                let pageW = pages.first?.width ?? paperSize.pointSize.width
+                let lineStep = defaultFontSize * 1.5
+                let topY = 28.0 + Double(leadingNewlines) * lineStep
+                let boxW = layoutMode == .whiteboard ? 560.0 : max(180.0, pageW - 72.0)
+                let estLines = trimmedText.split(separator: "\n", omittingEmptySubsequences: false).reduce(0) { acc, line in
+                    let wrapped = max(1, Int(ceil(Double(line.count) * defaultFontSize * 0.56 / max(120.0, boxW - 16.0))))
+                    return acc + wrapped
+                }
+                let boxH = max(44.0, Double(estLines) * (defaultFontSize * 1.45) + 16.0)
+                let boxPageIdx: Int
+                if layoutMode != .whiteboard, !pages.isEmpty {
+                    let pageH = paperSize.pointSize.height
+                    boxPageIdx = min(pages.count - 1, max(0, Int(topY / (pageH + 16.0))))
+                } else {
+                    boxPageIdx = 0
+                }
+                decodedTextBoxes.append(NoteTextBox(
+                    rect: RectD(x: 36.0, y: topY, width: boxW, height: boxH),
+                    text: trimmedText,
+                    fontFamily: defaultFontFamily,
+                    fontSize: defaultFontSize,
+                    color: .black,
+                    narrowMargins: false,
+                    isDocumentFlow: true,
+                    pageIndex: boxPageIdx
+                ))
+            }
         }
 
         for bid in textBlockOrder {
@@ -508,17 +1017,6 @@ public final class NotabilityArchiveImporter {
             ))
         }
 
-        // Collect extra embedded assets (PDFs / images / audio) gracefully
-        var assets: [String: Data] = [:]
-        for entry in zip.entries {
-            let lower = entry.name.lowercased()
-            if lower.hasSuffix(".pdf") || lower.hasSuffix(".m4a") || lower.hasSuffix(".mp3") || lower.hasSuffix(".jpg") {
-                if let assetData = try? zip.readEntry(entry) {
-                    assets[entry.name] = assetData
-                }
-            }
-        }
-
         let doc = VeritasDocument(
             id: noteID,
             title: title,
@@ -533,8 +1031,10 @@ public final class NotabilityArchiveImporter {
             handwritingLanguage: handwritingLanguage,
             pages: pages,
             strokes: strokes,
+            shapes: shapes,
             tapes: tapes,
-            textBoxes: decodedTextBoxes
+            textBoxes: decodedTextBoxes,
+            images: images
         )
 
         let report = NotabilityImportReport(
@@ -646,6 +1146,31 @@ public final class NotabilityArchiveImporter {
             )
         }
         throw NotabilityImportError.missingPayload("Unsupported package structure")
+    }
+
+    private static func mapTool(
+        rawTool: UInt8,
+        rawStyle: UInt8,
+        color: ColorRGBA,
+        hasVariableWidth: Bool
+    ) -> InkToolKind {
+        if rawTool == 2 || color.a < 0.92 {
+            return .highlighter
+        } else if rawTool == 1 || rawStyle == 5 {
+            return .pencil
+        } else if rawStyle == 4 {
+            return .calligraphy
+        } else if hasVariableWidth {
+            return .fountain
+        } else {
+            return .pen
+        }
+    }
+
+    private static func mapDash(rawStyle: UInt8) -> InkDashPattern {
+        if rawStyle == 2 { return .dashed }
+        if rawStyle == 3 { return .dotted }
+        return .solid
     }
 
     private static func extractReadableText(from payload: FlatBufferReader.Table) -> String? {
