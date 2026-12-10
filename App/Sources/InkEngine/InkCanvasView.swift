@@ -369,7 +369,9 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
 
     public override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         holdSnapWorkItem?.cancel()
+        holdSnapWorkItem = nil
         holdFillWorkItem?.cancel()
+        holdFillWorkItem = nil
 
         if let pencil = activePencilTouch, touches.contains(pencil) {
             endDrawingTouch(pencil, event: event)
@@ -384,7 +386,9 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
 
     public override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         holdSnapWorkItem?.cancel()
+        holdSnapWorkItem = nil
         holdFillWorkItem?.cancel()
+        holdFillWorkItem = nil
 
         if let pencil = activePencilTouch, touches.contains(pencil) {
             commitPartialOnCancelOrClear()
@@ -433,6 +437,9 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
 
     private func beginDrawingTouch(_ touch: UITouch, event: UIEvent?) {
         guard let renderer else { return }
+        holdSnapWorkItem?.cancel()
+        holdSnapWorkItem = nil
+        activeHoldLine = nil
         let coalesced = event?.coalescedTouches(for: touch) ?? [touch]
         var samples = makeSamples(from: coalesced, viewport: renderer.viewport, isPredicted: false)
         guard let first = samples.first else { return }
@@ -981,10 +988,12 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
         guard snappedRulerEdge == nil, activeHoldLine == nil, activeTool != .shapes, let builder = liveBuilder else { return }
         let item = DispatchWorkItem { [weak self] in
             guard let self, let activeBuilder = self.liveBuilder, activeBuilder === builder else { return }
-            let previewStroke = activeBuilder.finalizeStroke()
-            let totalArc = previewStroke.segments.reduce(0.0) { $0 + $1.p0.distance(to: $1.p1) }
+            let candidateStroke = activeBuilder.previewStrokeSnapshot()
+            let totalArc = candidateStroke.segments.reduce(0.0) { $0 + $1.p0.distance(to: $1.p1) }
             guard totalArc >= 30.0 else { return }
-            if let recognized = HoldToSnapRecognizer.recognize(stroke: previewStroke) {
+            if let recognized = HoldToSnapRecognizer.recognize(stroke: candidateStroke) {
+                self.holdSnapWorkItem = nil
+                let previewStroke = activeBuilder.finalizeStroke()
                 self.liveBuilder = nil
                 self.renderer?.activeStrokeSnapshot = nil
                 self.mtkView.setNeedsDisplay()

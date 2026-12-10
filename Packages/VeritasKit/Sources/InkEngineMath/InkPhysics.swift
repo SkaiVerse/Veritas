@@ -660,6 +660,21 @@ public final class LiveInkStrokeBuilder {
         predictedSegments
     }
 
+    /// Non-mutating snapshot for Hold-to-Snap recognition so failed holds leave live stroke state untouched.
+    public func previewStrokeSnapshot() -> InkStroke {
+        InkStroke(
+            id: strokeID,
+            tool: tool,
+            dashPattern: dashPattern,
+            color: color,
+            baseWidth: baseWidth,
+            nibAngle: nibAngle,
+            pageIndex: pageIndex,
+            audioOffsetSeconds: audioOffsetSeconds,
+            segments: currentCommittedSegments()
+        )
+    }
+
     public func finalizeStroke() -> InkStroke {
         predictedSamples.removeAll()
         predictedSegments.removeAll()
