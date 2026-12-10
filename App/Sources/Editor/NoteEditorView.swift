@@ -2530,43 +2530,6 @@ public struct NoteEditorView: View {
         }
     }
 
-    private var hasContextualFloatingActionPill: Bool {
-        if let imgSelID = selectedImageID, document.images.contains(where: { $0.id == imgSelID }) { return true }
-        if let stSelID = selectedStickerID, document.stickers.contains(where: { $0.id == stSelID }) { return true }
-        if let embSelID = selectedMediaEmbedID, document.mediaEmbeds.contains(where: { $0.id == embSelID }) { return true }
-        if let pdfSelID = selectedWhiteboardPDFPageID,
-           document.layoutMode == .whiteboard,
-           document.pages.contains(where: { $0.id == pdfSelID && $0.pdfAssetFilename != nil }) { return true }
-        if let selID = selectedShapeID, document.shapes.contains(where: { $0.id == selID }), editingShapeLabelID == nil { return true }
-        if let boxSelID = selectedTextBoxID, document.textBoxes.contains(where: { $0.id == boxSelID }), editingTextBoxID == nil { return true }
-        if hasLassoSelection { return true }
-        if shouldShowNewNoteQuickBar { return true }
-        return false
-    }
-
-    @ViewBuilder
-    private var contextualFloatingActionPill: some View {
-        if let imgSelID = selectedImageID, document.images.contains(where: { $0.id == imgSelID }) {
-            imageSelectedActionPill(imageID: imgSelID)
-        } else if let stSelID = selectedStickerID, document.stickers.contains(where: { $0.id == stSelID }) {
-            stickerSelectedActionPill(stickerID: stSelID)
-        } else if let embSelID = selectedMediaEmbedID, document.mediaEmbeds.contains(where: { $0.id == embSelID }) {
-            mediaEmbedSelectedActionPill(embedID: embSelID)
-        } else if let pdfSelID = selectedWhiteboardPDFPageID,
-                  document.layoutMode == .whiteboard,
-                  document.pages.contains(where: { $0.id == pdfSelID && $0.pdfAssetFilename != nil }) {
-            whiteboardPDFSelectedActionPill(pageID: pdfSelID)
-        } else if let selID = selectedShapeID, document.shapes.contains(where: { $0.id == selID }), editingShapeLabelID == nil {
-            shapeSelectedActionPill(shapeID: selID)
-        } else if let boxSelID = selectedTextBoxID, document.textBoxes.contains(where: { $0.id == boxSelID }), editingTextBoxID == nil {
-            textBoxSelectedActionPill(boxID: boxSelID)
-        } else if hasLassoSelection {
-            lassoActionPill
-        } else if shouldShowNewNoteQuickBar {
-            newNoteQuickBar
-        }
-    }
-
     private func editorChromeLayer(containerSize: CGSize) -> some View {
         let isEditingRichText = (editingTextBoxID != nil || editingShapeLabelID != nil)
         let isVerticalDock = (settings.toolbarDock == .left || settings.toolbarDock == .right)
@@ -2620,7 +2583,7 @@ public struct NoteEditorView: View {
                                 .overlay(Circle().stroke(palette.pillBorder, lineWidth: 1))
                         }
                     }
-                    .layoutPriority(1)
+                    .fixedSize()
 
                     Spacer(minLength: 4)
 
@@ -2740,7 +2703,7 @@ public struct NoteEditorView: View {
                     .background(palette.pillBackground, in: Capsule())
                     .overlay(Capsule().stroke(palette.pillBorder, lineWidth: 1))
                     .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
-                    .layoutPriority(1)
+                    .fixedSize()
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 12)
@@ -2764,23 +2727,25 @@ public struct NoteEditorView: View {
 
                 Spacer()
 
-                // Contextual action bars (Image / Shape / Text Box / Lasso / Empty Note Quick Setup) — bounded cleanly against side docks and narrow Split View widths
-                if hasContextualFloatingActionPill {
-                    let contextualPillMaxWidth = max(200, containerSize.width - (isVerticalDock ? (pillLeadingClearance + pillTrailingClearance) : 24))
-                    Group {
-                        if contextualPillMaxWidth < 680 {
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                contextualFloatingActionPill
-                                    .padding(.horizontal, 4)
-                            }
-                            .frame(maxWidth: contextualPillMaxWidth)
-                        } else {
-                            contextualFloatingActionPill
-                        }
-                    }
-                    .padding(.leading, isVerticalDock ? pillLeadingClearance : 12)
-                    .padding(.trailing, isVerticalDock ? pillTrailingClearance : 12)
-                    .transaction { $0.animation = nil }
+                // Contextual action bars (Image / Shape / Text Box / Lasso / Empty Note Quick Setup) — direct VStack children
+                if let imgSelID = selectedImageID, document.images.contains(where: { $0.id == imgSelID }) {
+                    imageSelectedActionPill(imageID: imgSelID)
+                } else if let stSelID = selectedStickerID, document.stickers.contains(where: { $0.id == stSelID }) {
+                    stickerSelectedActionPill(stickerID: stSelID)
+                } else if let embSelID = selectedMediaEmbedID, document.mediaEmbeds.contains(where: { $0.id == embSelID }) {
+                    mediaEmbedSelectedActionPill(embedID: embSelID)
+                } else if let pdfSelID = selectedWhiteboardPDFPageID,
+                          document.layoutMode == .whiteboard,
+                          document.pages.contains(where: { $0.id == pdfSelID && $0.pdfAssetFilename != nil }) {
+                    whiteboardPDFSelectedActionPill(pageID: pdfSelID)
+                } else if let selID = selectedShapeID, document.shapes.contains(where: { $0.id == selID }), editingShapeLabelID == nil {
+                    shapeSelectedActionPill(shapeID: selID)
+                } else if let boxSelID = selectedTextBoxID, document.textBoxes.contains(where: { $0.id == boxSelID }), editingTextBoxID == nil {
+                    textBoxSelectedActionPill(boxID: boxSelID)
+                } else if hasLassoSelection {
+                    lassoActionPill
+                } else if shouldShowNewNoteQuickBar {
+                    newNoteQuickBar
                 }
 
                 // Single-row flush bottom baseline (`floatingToolbar` sits right at the bottom edge with zero dead space; `zoomPillControl` shifts cleanly when overlapped)
@@ -3168,7 +3133,8 @@ public struct NoteEditorView: View {
                 Button("Triangle") { if let i = document.shapes.firstIndex(where: { $0.id == shapeID }) { updateShapeKind(at: i, kind: .triangle, sides: nil, cornerRadius: 0) } }
                 Button("Diamond") { if let i = document.shapes.firstIndex(where: { $0.id == shapeID }) { updateShapeKind(at: i, kind: .diamond, sides: nil, cornerRadius: 0) } }
                 Button("Star") { if let i = document.shapes.firstIndex(where: { $0.id == shapeID }) { updateShapeKind(at: i, kind: .star, sides: nil, cornerRadius: 0) } }
-                Section("Polygon Sides") {
+                Divider()
+                Menu("Polygon Sides") {
                     ForEach([5, 6, 7, 8], id: \.self) { sides in
                         Button("\(sides) Sides") { if let i = document.shapes.firstIndex(where: { $0.id == shapeID }) { updateShapeKind(at: i, kind: .hexagon, sides: sides, cornerRadius: 0) } }
                     }
@@ -5492,7 +5458,7 @@ public struct NoteEditorView: View {
             lassoSelectionRect = .zero
             lassoSelectionPolygon.removeAll()
         }
-        AppLogManager.shared.log(.info, category: "LASSO", "Selected strokes=\(lassoSelectedStrokeIDs.count), shapes=\(lassoSelectedShapeIDs.count), textBoxes=\(lassoSelectedTextBoxIDs.count), images=\(lassoSelectedImageIDs.count), tapes=\(lassoSelectedTapeIDs.count)")
+        AppLogManager.shared.logSync(.info, category: "LASSO", "Selected strokes=\(lassoSelectedStrokeIDs.count), shapes=\(lassoSelectedShapeIDs.count), textBoxes=\(lassoSelectedTextBoxIDs.count), images=\(lassoSelectedImageIDs.count), tapes=\(lassoSelectedTapeIDs.count)")
     }
 
     private func commitLassoTranslation() {
