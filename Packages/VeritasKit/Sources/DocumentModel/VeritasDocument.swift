@@ -607,6 +607,12 @@ public struct NoteTextBox: Identifiable, Codable, Hashable, Sendable {
     }
 }
 
+public enum TextFlowWrapMode: String, Codable, CaseIterable, Sendable {
+    case wrapSquare
+    case breakText
+    case inFront
+}
+
 /// An embedded raster photo, scanned page image, or PNG/JPEG asset placed on a note canvas.
 public struct VeritasImageObject: Identifiable, Codable, Hashable, Sendable {
     public var id: UUID
@@ -615,6 +621,7 @@ public struct VeritasImageObject: Identifiable, Codable, Hashable, Sendable {
     public var rotation: Double
     public var pageIndex: Int
     public var zOrder: Double
+    public var textWrapMode: TextFlowWrapMode
 
     public init(
         id: UUID = UUID(),
@@ -622,7 +629,8 @@ public struct VeritasImageObject: Identifiable, Codable, Hashable, Sendable {
         rect: RectD,
         rotation: Double = 0,
         pageIndex: Int = 0,
-        zOrder: Double = -20.0
+        zOrder: Double = -20.0,
+        textWrapMode: TextFlowWrapMode = .wrapSquare
     ) {
         self.id = id
         self.assetFilename = assetFilename
@@ -630,10 +638,11 @@ public struct VeritasImageObject: Identifiable, Codable, Hashable, Sendable {
         self.rotation = rotation
         self.pageIndex = pageIndex
         self.zOrder = zOrder
+        self.textWrapMode = textWrapMode
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, assetFilename, rect, rotation, pageIndex, zOrder
+        case id, assetFilename, rect, rotation, pageIndex, zOrder, textWrapMode
     }
 
     public init(from decoder: Decoder) throws {
@@ -644,6 +653,7 @@ public struct VeritasImageObject: Identifiable, Codable, Hashable, Sendable {
         rotation = try c.decodeIfPresent(Double.self, forKey: .rotation) ?? 0
         pageIndex = try c.decodeIfPresent(Int.self, forKey: .pageIndex) ?? 0
         zOrder = try c.decodeIfPresent(Double.self, forKey: .zOrder) ?? -20.0
+        textWrapMode = try c.decodeIfPresent(TextFlowWrapMode.self, forKey: .textWrapMode) ?? .wrapSquare
     }
 }
 
@@ -1028,6 +1038,7 @@ public struct VeritasTableObject: Identifiable, Codable, Hashable, Sendable {
     public var pageIndex: Int
     public var zOrder: Double
     public var isLocked: Bool
+    public var textWrapMode: TextFlowWrapMode
 
     public init(
         id: UUID = UUID(),
@@ -1039,7 +1050,8 @@ public struct VeritasTableObject: Identifiable, Codable, Hashable, Sendable {
         borderWidth: Double = 1.25,
         pageIndex: Int = 0,
         zOrder: Double = 12.0,
-        isLocked: Bool = false
+        isLocked: Bool = false,
+        textWrapMode: TextFlowWrapMode = .breakText
     ) {
         self.id = id
         self.rect = rect
@@ -1063,6 +1075,26 @@ public struct VeritasTableObject: Identifiable, Codable, Hashable, Sendable {
         self.pageIndex = pageIndex
         self.zOrder = zOrder
         self.isLocked = isLocked
+        self.textWrapMode = textWrapMode
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, rect, rows, columns, cells, borderColor, borderWidth, pageIndex, zOrder, isLocked, textWrapMode
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        rect = try c.decode(RectD.self, forKey: .rect)
+        rows = try c.decode(Int.self, forKey: .rows)
+        columns = try c.decode(Int.self, forKey: .columns)
+        cells = try c.decode([VeritasTableCell].self, forKey: .cells)
+        borderColor = try c.decode(ColorRGBA.self, forKey: .borderColor)
+        borderWidth = try c.decode(Double.self, forKey: .borderWidth)
+        pageIndex = try c.decodeIfPresent(Int.self, forKey: .pageIndex) ?? 0
+        zOrder = try c.decodeIfPresent(Double.self, forKey: .zOrder) ?? 12.0
+        isLocked = try c.decodeIfPresent(Bool.self, forKey: .isLocked) ?? false
+        textWrapMode = try c.decodeIfPresent(TextFlowWrapMode.self, forKey: .textWrapMode) ?? .breakText
     }
 
     public func cell(row: Int, col: Int) -> VeritasTableCell {

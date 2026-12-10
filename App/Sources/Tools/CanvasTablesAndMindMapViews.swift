@@ -1,6 +1,110 @@
 import SwiftUI
 import DocumentModel
 
+public struct VeritasTableCellSelection: Equatable, Hashable, Sendable {
+    public var tableID: UUID
+    public var row: Int
+    public var col: Int
+    public init(tableID: UUID, row: Int, col: Int) {
+        self.tableID = tableID
+        self.row = row
+        self.col = col
+    }
+}
+
+public struct VeritasMindMapNodeSelection: Equatable, Hashable, Sendable {
+    public var mapID: UUID
+    public var nodeID: UUID
+    public init(mapID: UUID, nodeID: UUID) {
+        self.mapID = mapID
+        self.nodeID = nodeID
+    }
+}
+
+/// Combined canvas layer for Tables, Mind Maps, and Pins so `NoteEditorView` stays compact.
+public struct CanvasRichObjectsOverlayLayer: View {
+    @Binding public var document: VeritasDocument
+    public let viewport: CanvasViewportTransform
+    public let palette: VeritasThemePalette
+    public let isDarkPaper: Bool
+    public let contentMatchesTheme: Bool
+    @Binding public var selectedTableID: UUID?
+    @Binding public var editingCell: VeritasTableCellSelection?
+    @Binding public var selectedNodeRef: VeritasMindMapNodeSelection?
+    @Binding public var editingPinID: UUID?
+    public let clampTableRect: (RectD) -> RectD
+    public let onPushUndo: () -> Void
+    public let onSave: () -> Void
+
+    public init(
+        document: Binding<VeritasDocument>,
+        viewport: CanvasViewportTransform,
+        palette: VeritasThemePalette,
+        isDarkPaper: Bool,
+        contentMatchesTheme: Bool,
+        selectedTableID: Binding<UUID?>,
+        editingCell: Binding<VeritasTableCellSelection?>,
+        selectedNodeRef: Binding<VeritasMindMapNodeSelection?>,
+        editingPinID: Binding<UUID?>,
+        clampTableRect: @escaping (RectD) -> RectD = { $0 },
+        onPushUndo: @escaping () -> Void,
+        onSave: @escaping () -> Void
+    ) {
+        self._document = document
+        self.viewport = viewport
+        self.palette = palette
+        self.isDarkPaper = isDarkPaper
+        self.contentMatchesTheme = contentMatchesTheme
+        self._selectedTableID = selectedTableID
+        self._editingCell = editingCell
+        self._selectedNodeRef = selectedNodeRef
+        self._editingPinID = editingPinID
+        self.clampTableRect = clampTableRect
+        self.onPushUndo = onPushUndo
+        self.onSave = onSave
+    }
+
+    public var body: some View {
+        ZStack(alignment: .topLeading) {
+            if !document.tables.isEmpty {
+                VeritasTableOverlayLayer(
+                    document: $document,
+                    viewport: viewport,
+                    palette: palette,
+                    isDarkPaper: isDarkPaper,
+                    contentMatchesTheme: contentMatchesTheme,
+                    selectedTableID: $selectedTableID,
+                    editingCell: $editingCell,
+                    clampTableRect: clampTableRect,
+                    onPushUndo: onPushUndo,
+                    onSave: onSave
+                )
+            }
+            if !document.mindMaps.isEmpty {
+                VeritasMindMapOverlayLayer(
+                    document: $document,
+                    viewport: viewport,
+                    palette: palette,
+                    isDarkPaper: isDarkPaper,
+                    selectedNodeRef: $selectedNodeRef,
+                    onPushUndo: onPushUndo,
+                    onSave: onSave
+                )
+            }
+            if !document.pins.isEmpty {
+                CanvasPinsOverlayLayer(
+                    document: $document,
+                    viewport: viewport,
+                    palette: palette,
+                    editingPinID: $editingPinID,
+                    onPushUndo: onPushUndo,
+                    onSave: onSave
+                )
+            }
+        }
+    }
+}
+
 /// Interactive Tables and Mind Maps layer for both Paged/Whiteboard canvas notes.
 public struct VeritasTableOverlayLayer: View {
     @Binding public var document: VeritasDocument
@@ -9,7 +113,7 @@ public struct VeritasTableOverlayLayer: View {
     public let isDarkPaper: Bool
     public let contentMatchesTheme: Bool
     @Binding public var selectedTableID: UUID?
-    @Binding public var editingCell: (tableID: UUID, row: Int, col: Int)?
+    @Binding public var editingCell: VeritasTableCellSelection?
     public let clampTableRect: (RectD) -> RectD
     public let onPushUndo: () -> Void
     public let onSave: () -> Void
@@ -25,7 +129,7 @@ public struct VeritasTableOverlayLayer: View {
         isDarkPaper: Bool,
         contentMatchesTheme: Bool,
         selectedTableID: Binding<UUID?>,
-        editingCell: Binding<(tableID: UUID, row: Int, col: Int)?>,
+        editingCell: Binding<VeritasTableCellSelection?>,
         clampTableRect: @escaping (RectD) -> RectD = { $0 },
         onPushUndo: @escaping () -> Void,
         onSave: @escaping () -> Void
@@ -261,7 +365,7 @@ public struct VeritasTableOverlayLayer: View {
         .onTapGesture {
             selectedTableID = table.id
             if isSel {
-                editingCell = (table.id, row, col)
+                editingCell = VeritasTableCellSelection(tableID: table.id, row: row, col: col)
             }
         }
     }
@@ -269,7 +373,7 @@ public struct VeritasTableOverlayLayer: View {
     private func tableActionPill(table: VeritasTableObject) -> some View {
         HStack(spacing: 10) {
             Button {
-                editingCell = (table.id, 0, 0)
+                editingCell = VeritasTableCellSelection(tableID: table.id, row: 0, col: 0)
             } label: {
                 Image(systemName: "pencil")
                     .font(.system(size: 13, weight: .semibold))
@@ -497,7 +601,7 @@ public struct VeritasMindMapOverlayLayer: View {
     public let viewport: CanvasViewportTransform
     public let palette: VeritasThemePalette
     public let isDarkPaper: Bool
-    @Binding public var selectedNodeRef: (mapID: UUID, nodeID: UUID)?
+    @Binding public var selectedNodeRef: VeritasMindMapNodeSelection?
     public let onPushUndo: () -> Void
     public let onSave: () -> Void
 
@@ -511,7 +615,7 @@ public struct VeritasMindMapOverlayLayer: View {
         viewport: CanvasViewportTransform,
         palette: VeritasThemePalette,
         isDarkPaper: Bool,
-        selectedNodeRef: Binding<(mapID: UUID, nodeID: UUID)?>,
+        selectedNodeRef: Binding<VeritasMindMapNodeSelection?>,
         onPushUndo: @escaping () -> Void,
         onSave: @escaping () -> Void
     ) {
@@ -634,17 +738,17 @@ public struct VeritasMindMapOverlayLayer: View {
             )
             .shadow(color: nodeColor.opacity(0.32), radius: isSel ? 8 : 4, y: 2)
             .onTapGesture(count: 2) {
-                selectedNodeRef = (map.id, node.id)
+                selectedNodeRef = VeritasMindMapNodeSelection(mapID: map.id, nodeID: node.id)
                 editingNodeTitle = node.text
                 showEditNodeAlert = true
             }
             .onTapGesture(count: 1) {
-                selectedNodeRef = (map.id, node.id)
+                selectedNodeRef = VeritasMindMapNodeSelection(mapID: map.id, nodeID: node.id)
             }
             .gesture(
                 DragGesture(minimumDistance: 3, coordinateSpace: .named("EditorCanvasSpace"))
                     .onChanged { val in
-                        selectedNodeRef = (map.id, node.id)
+                        selectedNodeRef = VeritasMindMapNodeSelection(mapID: map.id, nodeID: node.id)
                         guard !map.isLocked else { return }
                         if dragStartPositions[node.id] == nil {
                             onPushUndo()
@@ -786,7 +890,7 @@ public struct VeritasMindMapOverlayLayer: View {
             color: parentNode.parentId == nil ? ColorRGBA(hex: "#009688") : parentNode.color
         )
         document.mindMaps[mIdx].nodes.append(newNode)
-        selectedNodeRef = (mapID, newNode.id)
+        selectedNodeRef = VeritasMindMapNodeSelection(mapID: mapID, nodeID: newNode.id)
         document.modifiedAt = Date()
         onSave()
     }

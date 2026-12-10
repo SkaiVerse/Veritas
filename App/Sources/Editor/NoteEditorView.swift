@@ -200,8 +200,8 @@ public struct NoteEditorView: View {
     @State private var showPinsPanel = false
     @State private var editingPinID: UUID?
     @State private var selectedTableID: UUID?
-    @State private var editingTableCell: (tableID: UUID, row: Int, col: Int)?
-    @State private var selectedMindMapNodeRef: (mapID: UUID, nodeID: UUID)?
+    @State private var editingTableCell: VeritasTableCellSelection?
+    @State private var selectedMindMapNodeRef: VeritasMindMapNodeSelection?
     @State private var longPressCanvasMenuPoint: Vec2?
 
     @Environment(\.colorScheme) private var systemColorScheme
@@ -342,12 +342,7 @@ public struct NoteEditorView: View {
                             #endif
                         },
                         onExportPDF: { exportVectorPDFToShareSheet() },
-                        onExportVeritas: { exportVeritasNoteToShareSheet() },
-                        onSwitchLayoutMode: { newMode in
-                            document.layoutMode = newMode
-                            document.modifiedAt = Date()
-                            onSaveDocument(document)
-                        }
+                        onExportVeritas: { exportVeritasNoteToShareSheet() }
                     )
                     .overlay {
                         if showNoteSwitcher {
@@ -470,6 +465,11 @@ public struct NoteEditorView: View {
             .onChange(of: showRulerPersistent) { _, shown in
                 if shown {
                     rulerCenter = CGPoint(x: containerSize.width * 0.5, y: containerSize.height * 0.5)
+                }
+            }
+            .onChange(of: showCompassOverlay) { _, shown in
+                if shown && containerSize.width > 120 && containerSize.height > 120 {
+                    compassCenterCanvas = viewport.viewToCanvas(CGPoint(x: containerSize.width * 0.5, y: containerSize.height * 0.45))
                 }
             }
             .onChange(of: activeTool) { _, newTool in
@@ -839,7 +839,7 @@ public struct NoteEditorView: View {
                 interactiveOverlaysLayer
 
                 // 5a. Tables, Mind Maps & Pins
-                VeritasTableOverlayLayer(
+                CanvasRichObjectsOverlayLayer(
                     document: $document,
                     viewport: viewport,
                     palette: palette,
@@ -847,32 +847,9 @@ public struct NoteEditorView: View {
                     contentMatchesTheme: settings.contentMatchesTheme,
                     selectedTableID: $selectedTableID,
                     editingCell: $editingTableCell,
-                    clampTableRect: { rect in clampedEmbedRect(rect).rect },
-                    onPushUndo: { pushUndoSnapshot() },
-                    onSave: {
-                        document.modifiedAt = Date()
-                        onSaveDocument(document)
-                    }
-                )
-
-                VeritasMindMapOverlayLayer(
-                    document: $document,
-                    viewport: viewport,
-                    palette: palette,
-                    isDarkPaper: document.paperColor.isDarkPaper,
                     selectedNodeRef: $selectedMindMapNodeRef,
-                    onPushUndo: { pushUndoSnapshot() },
-                    onSave: {
-                        document.modifiedAt = Date()
-                        onSaveDocument(document)
-                    }
-                )
-
-                CanvasPinsOverlayLayer(
-                    document: $document,
-                    viewport: viewport,
-                    palette: palette,
                     editingPinID: $editingPinID,
+                    clampTableRect: { rect in clampedEmbedRect(rect).rect },
                     onPushUndo: { pushUndoSnapshot() },
                     onSave: {
                         document.modifiedAt = Date()
@@ -3038,7 +3015,6 @@ public struct NoteEditorView: View {
                                 .frame(width: 36, height: 36)
                                 .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
 
                         Menu {
                             Button {
@@ -3051,7 +3027,7 @@ public struct NoteEditorView: View {
                                     showCalculator.toggle()
                                 }
                             } label: {
-                                Label(showCalculator ? "Hide Calculator" : "Calculator", systemImage: "function")
+                                Label(showCalculator ? "Hide Calculator" : "Calculator", systemImage: "plus.forwardslash.minus")
                             }
                             Divider()
                             Button { insertTableAtViewportCenter() } label: {
@@ -3096,12 +3072,6 @@ public struct NoteEditorView: View {
                                     } label: {
                                         Label("Single Page Swipe", systemImage: document.layoutMode == .singlePage ? "checkmark" : "arrow.left.and.right")
                                     }
-                                    Button {
-                                        document.layoutMode = .textDocument
-                                        onSaveDocument(document)
-                                    } label: {
-                                        Label("Text Document", systemImage: document.layoutMode == .textDocument ? "checkmark" : "doc.text")
-                                    }
                                 }
                             }
                             Button {
@@ -3124,7 +3094,6 @@ public struct NoteEditorView: View {
                                 .frame(width: 36, height: 36)
                                 .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
                     }
                     .padding(.horizontal, 6)
                     .frame(height: 40)
@@ -3333,16 +3302,7 @@ public struct NoteEditorView: View {
         FloatingToolbarView(
             activeTool: $activeTool,
             isRulerVisible: $showRulerPersistent,
-            isCompassVisible: Binding(
-                get: { showCompassOverlay },
-                set: { show in
-                    showCompassOverlay = show
-                    if show {
-                        let center = viewport.viewToCanvas(CGPoint(x: containerSize.width * 0.5, y: containerSize.height * 0.45))
-                        compassCenterCanvas = center
-                    }
-                }
-            ),
+            isCompassVisible: $showCompassOverlay,
             eraserMode: $eraserMode,
             eraserRadius: $eraserRadius,
             styleState: $styleState,
@@ -7057,7 +7017,13 @@ public struct NoteEditorView: View {
             let imgX: Double
             let imgY: Double
 
-            if document.layoutMode == .whiteboard {
+            if document.layoutMode == .textDocument {
+                targetPage = 0
+                targetW = 280.0
+                targetH = min(360.0, targetW * aspect)
+                imgX = 0.0
+                imgY = 60.0 + Double(document.images.count) * 44.0
+            } else if document.layoutMode == .whiteboard {
                 targetPage = 0
                 targetW = 360.0
                 targetH = targetW * aspect
@@ -7091,7 +7057,8 @@ public struct NoteEditorView: View {
             let obj = VeritasImageObject(
                 assetFilename: filename,
                 rect: RectD(x: imgX, y: imgY, width: targetW, height: targetH),
-                pageIndex: targetPage
+                pageIndex: targetPage,
+                textWrapMode: .wrapSquare
             )
             document.images.append(obj)
             appendPageIfTouchedLastPage(pageIndex: targetPage)
@@ -7894,7 +7861,7 @@ public struct NoteEditorView: View {
         )
         document.tables.append(tbl)
         selectedTableID = tbl.id
-        editingTableCell = (tbl.id, 0, 0)
+        editingTableCell = VeritasTableCellSelection(tableID: tbl.id, row: 0, col: 0)
         document.modifiedAt = Date()
         onSaveDocument(document)
     }
@@ -8015,7 +7982,7 @@ public struct NoteEditorView: View {
         let map = VeritasMindMapObject.starterMap(centeredAt: center, pageIndex: pIdx)
         document.mindMaps.append(map)
         if let root = map.nodes.first(where: { $0.parentId == nil }) {
-            selectedMindMapNodeRef = (map.id, root.id)
+            selectedMindMapNodeRef = VeritasMindMapNodeSelection(mapID: map.id, nodeID: root.id)
         }
         document.modifiedAt = Date()
         onSaveDocument(document)
