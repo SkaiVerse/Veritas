@@ -33,7 +33,7 @@ public enum ToolbarVectorIcon: View {
                 .resizable()
                 .interpolation(.high)
                 .scaledToFit()
-                .frame(width: 22, height: 22)
+                .frame(width: 23, height: 23)
 
         case .pencil:
             Image("ToolPencilIcon")
@@ -41,7 +41,7 @@ public enum ToolbarVectorIcon: View {
                 .resizable()
                 .interpolation(.high)
                 .scaledToFit()
-                .frame(width: 22, height: 22)
+                .frame(width: 23, height: 23)
 
         case .highlighter:
             Image("ToolHighlighterIcon")
