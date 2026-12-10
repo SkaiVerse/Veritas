@@ -761,12 +761,15 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
 
         case .eraser:
             activeDrawingPageBounds = nil
+            snappedRulerEdge = matchingRulerEdge(near: first.position)
+            snappedCompassArc = nil
+            let startPt = snappedRulerEdge.map { projectSample(first, onto: $0).position } ?? first.position
             if !isErasingActive {
                 isErasingActive = true
                 interactionDelegate?.canvasDidBeginEraseGesture()
             }
-            lastErasePoint = first.position
-            performErase(from: first.position, to: first.position)
+            lastErasePoint = startPt
+            performErase(from: startPt, to: startPt)
 
         case .lasso:
             activeDrawingPageBounds = nil
@@ -883,9 +886,10 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
 
         case .eraser:
             for s in samples {
-                let prev = lastErasePoint ?? s.position
-                performErase(from: prev, to: s.position)
-                lastErasePoint = s.position
+                let pt = snappedRulerEdge.map { projectSample(s, onto: $0).position } ?? s.position
+                let prev = lastErasePoint ?? pt
+                performErase(from: prev, to: pt)
+                lastErasePoint = pt
             }
 
         case .lasso:
@@ -1080,6 +1084,13 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
             shapeCurrentPoint = nil
 
         case .eraser:
+            for s in samples {
+                let pt = snappedRulerEdge.map { projectSample(s, onto: $0).position } ?? s.position
+                let prev = lastErasePoint ?? pt
+                performErase(from: prev, to: pt)
+                lastErasePoint = pt
+            }
+            snappedRulerEdge = nil
             lastErasePoint = nil
             if isErasingActive {
                 isErasingActive = false

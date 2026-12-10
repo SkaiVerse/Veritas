@@ -27,6 +27,9 @@ public struct TextDocumentEditorView: View {
     public let onScanDocument: (() -> Void)?
     public let onExportPDF: () -> Void
     public let onExportVeritas: () -> Void
+    public let isSplitSecondary: Bool
+    public let onSwapSplit: (() -> Void)?
+    public let onCloseSplit: (() -> Void)?
 
     @State private var showCalculator = false
     @State private var showSearchBar = false
@@ -108,7 +111,10 @@ public struct TextDocumentEditorView: View {
         onInsertImageFile: @escaping () -> Void,
         onScanDocument: (() -> Void)?,
         onExportPDF: @escaping () -> Void,
-        onExportVeritas: @escaping () -> Void
+        onExportVeritas: @escaping () -> Void,
+        isSplitSecondary: Bool = false,
+        onSwapSplit: (() -> Void)? = nil,
+        onCloseSplit: (() -> Void)? = nil
     ) {
         self._document = document
         self._settings = settings
@@ -129,6 +135,9 @@ public struct TextDocumentEditorView: View {
         self.onScanDocument = onScanDocument
         self.onExportPDF = onExportPDF
         self.onExportVeritas = onExportVeritas
+        self.isSplitSecondary = isSplitSecondary
+        self.onSwapSplit = onSwapSplit
+        self.onCloseSplit = onCloseSplit
     }
 
     public var body: some View {
@@ -384,24 +393,49 @@ public struct TextDocumentEditorView: View {
 
         return HStack(spacing: 8) {
             HStack(spacing: 4) {
-                Button(action: { onBack() }) {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(palette.primaryText)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-
-                if hasNoteSwitcherTarget {
-                    Button(action: onToggleSwitcher) {
-                        Image(systemName: "sidebar.left")
-                            .font(.system(size: 16, weight: .medium))
+                if isSplitSecondary {
+                    if let onSwapSplit {
+                        Button(action: onSwapSplit) {
+                            Image(systemName: "arrow.left.arrow.right")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(palette.accentBlue)
+                                .frame(width: 38, height: 38)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Swap split panes")
+                    }
+                    if let onCloseSplit {
+                        Button(action: onCloseSplit) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(palette.secondaryText)
+                                .frame(width: 38, height: 38)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Close split pane")
+                    }
+                } else {
+                    Button(action: { onBack() }) {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 17, weight: .semibold))
                             .foregroundStyle(palette.primaryText)
-                            .frame(width: 40, height: 40)
+                            .frame(width: 44, height: 44)
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
+
+                    if hasNoteSwitcherTarget {
+                        Button(action: onToggleSwitcher) {
+                            Image(systemName: "sidebar.left")
+                                .font(.system(size: 16, weight: .medium))
+                                .foregroundStyle(palette.primaryText)
+                                .frame(width: 40, height: 40)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
             }
             .padding(.horizontal, 4)
@@ -2173,6 +2207,8 @@ private struct TextDocRichTextView: UIViewRepresentable {
         tv.textContainerInset = UIEdgeInsets(top: 6, left: 0, bottom: 160, right: 0)
         tv.textContainer.lineFragmentPadding = 0
         tv.allowsEditingTextAttributes = true
+        tv.inputAssistantItem.leadingBarButtonGroups = []
+        tv.inputAssistantItem.trailingBarButtonGroups = []
         tv.linkTextAttributes = [
             .foregroundColor: UIColor.systemBlue,
             .underlineStyle: NSUnderlineStyle.single.rawValue

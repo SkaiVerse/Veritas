@@ -32,7 +32,11 @@ public struct CanvasRichObjectsOverlayLayer: View {
     @Binding public var editingCell: VeritasTableCellSelection?
     @Binding public var selectedNodeRef: VeritasMindMapNodeSelection?
     @Binding public var editingPinID: UUID?
+    public var lassoShiftedMindMapIDs: Set<UUID> = []
+    public var lassoShiftedPinIDs: Set<UUID> = []
+    public var lassoDragTranslation: Vec2 = .zero
     public let clampTableRect: (RectD) -> RectD
+    public var onDuplicatePin: ((UUID) -> Void)? = nil
     public let onPushUndo: () -> Void
     public let onSave: () -> Void
 
@@ -46,7 +50,11 @@ public struct CanvasRichObjectsOverlayLayer: View {
         editingCell: Binding<VeritasTableCellSelection?>,
         selectedNodeRef: Binding<VeritasMindMapNodeSelection?>,
         editingPinID: Binding<UUID?>,
+        lassoShiftedMindMapIDs: Set<UUID> = [],
+        lassoShiftedPinIDs: Set<UUID> = [],
+        lassoDragTranslation: Vec2 = .zero,
         clampTableRect: @escaping (RectD) -> RectD = { $0 },
+        onDuplicatePin: ((UUID) -> Void)? = nil,
         onPushUndo: @escaping () -> Void,
         onSave: @escaping () -> Void
     ) {
@@ -59,7 +67,11 @@ public struct CanvasRichObjectsOverlayLayer: View {
         self._editingCell = editingCell
         self._selectedNodeRef = selectedNodeRef
         self._editingPinID = editingPinID
+        self.lassoShiftedMindMapIDs = lassoShiftedMindMapIDs
+        self.lassoShiftedPinIDs = lassoShiftedPinIDs
+        self.lassoDragTranslation = lassoDragTranslation
         self.clampTableRect = clampTableRect
+        self.onDuplicatePin = onDuplicatePin
         self.onPushUndo = onPushUndo
         self.onSave = onSave
     }
@@ -87,6 +99,8 @@ public struct CanvasRichObjectsOverlayLayer: View {
                     palette: palette,
                     isDarkPaper: isDarkPaper,
                     selectedNodeRef: $selectedNodeRef,
+                    lassoShiftedMindMapIDs: lassoShiftedMindMapIDs,
+                    lassoDragTranslation: lassoDragTranslation,
                     onPushUndo: onPushUndo,
                     onSave: onSave
                 )
@@ -97,6 +111,9 @@ public struct CanvasRichObjectsOverlayLayer: View {
                     viewport: viewport,
                     palette: palette,
                     editingPinID: $editingPinID,
+                    lassoShiftedPinIDs: lassoShiftedPinIDs,
+                    lassoDragTranslation: lassoDragTranslation,
+                    onDuplicate: onDuplicatePin,
                     onPushUndo: onPushUndo,
                     onSave: onSave
                 )
@@ -679,6 +696,8 @@ public struct VeritasMindMapOverlayLayer: View {
     public let palette: VeritasThemePalette
     public let isDarkPaper: Bool
     @Binding public var selectedNodeRef: VeritasMindMapNodeSelection?
+    public var lassoShiftedMindMapIDs: Set<UUID> = []
+    public var lassoDragTranslation: Vec2 = .zero
     public let onPushUndo: () -> Void
     public let onSave: () -> Void
 
@@ -693,6 +712,8 @@ public struct VeritasMindMapOverlayLayer: View {
         palette: VeritasThemePalette,
         isDarkPaper: Bool,
         selectedNodeRef: Binding<VeritasMindMapNodeSelection?>,
+        lassoShiftedMindMapIDs: Set<UUID> = [],
+        lassoDragTranslation: Vec2 = .zero,
         onPushUndo: @escaping () -> Void,
         onSave: @escaping () -> Void
     ) {
@@ -701,6 +722,8 @@ public struct VeritasMindMapOverlayLayer: View {
         self.palette = palette
         self.isDarkPaper = isDarkPaper
         self._selectedNodeRef = selectedNodeRef
+        self.lassoShiftedMindMapIDs = lassoShiftedMindMapIDs
+        self.lassoDragTranslation = lassoDragTranslation
         self.onPushUndo = onPushUndo
         self.onSave = onSave
     }
@@ -710,12 +733,13 @@ public struct VeritasMindMapOverlayLayer: View {
             // Smooth cubic Bezier branch connectors
             Canvas { ctx, _ in
                 for map in document.mindMaps {
+                    let delta = lassoShiftedMindMapIDs.contains(map.id) ? lassoDragTranslation : .zero
                     let visible = visibleNodes(in: map)
                     let nodeByID = Dictionary(uniqueKeysWithValues: visible.map { ($0.id, $0) })
                     for node in visible {
                         guard let pid = node.parentId, let parent = nodeByID[pid] else { continue }
-                        let p0 = viewport.canvasToView(parent.position)
-                        let p1 = viewport.canvasToView(node.position)
+                        let p0 = viewport.canvasToView(parent.position + delta)
+                        let p1 = viewport.canvasToView(node.position + delta)
                         let midX = (p0.x + p1.x) * 0.5
                         var path = Path()
                         path.move(to: p0)
@@ -776,7 +800,9 @@ public struct VeritasMindMapOverlayLayer: View {
 
     @ViewBuilder
     private func mindMapNodeBubble(map: VeritasMindMapObject, node: VeritasMindMapNode) -> some View {
-        let pos = viewport.canvasToView(node.position)
+        let isLassoSelected = lassoShiftedMindMapIDs.contains(map.id)
+        let delta = isLassoSelected ? lassoDragTranslation : .zero
+        let pos = viewport.canvasToView(node.position + delta)
         let isSel = (selectedNodeRef?.mapID == map.id && selectedNodeRef?.nodeID == node.id)
         let isRoot = (node.parentId == nil)
         let nodeColor = Color(rgba: node.color)
@@ -811,7 +837,10 @@ public struct VeritasMindMapOverlayLayer: View {
             )
             .overlay(
                 RoundedRectangle(cornerRadius: cornerR, style: .continuous)
-                    .stroke(isSel ? Color.white : Color.black.opacity(0.18), lineWidth: isSel ? 2.5 : 1)
+                    .stroke(
+                        isLassoSelected ? palette.accentBlue : (isSel ? Color.white : Color.black.opacity(0.18)),
+                        lineWidth: (isLassoSelected || isSel) ? 2.5 : 1
+                    )
             )
             .shadow(color: nodeColor.opacity(0.32), radius: isSel ? 8 : 4, y: 2)
             .onTapGesture(count: 2) {

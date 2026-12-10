@@ -160,10 +160,12 @@ public struct NoteEditorView: View {
     @State private var lassoSelectedMediaIDs: [UUID] = []
     @State private var lassoSelectedTapeIDs: [UUID] = []
     @State private var lassoSelectedPDFPageIDs: [UUID] = []
+    @State private var lassoSelectedMindMapIDs: [UUID] = []
+    @State private var lassoSelectedPinIDs: [UUID] = []
     @State private var lassoSelectionPolygon: [Vec2] = []
     @State private var lassoSelectionRect: RectD = .zero
     @State private var lassoDragTranslationCanvas: Vec2 = .zero
-    @State private var copiedLassoPayload: (strokes: [InkStroke], shapes: [ShapeObject], textBoxes: [NoteTextBox], images: [VeritasImageObject], stickers: [StickerObject], mediaEmbeds: [MediaEmbedObject], tapes: [TapeStrip])?
+    @State private var copiedLassoPayload: (strokes: [InkStroke], shapes: [ShapeObject], textBoxes: [NoteTextBox], images: [VeritasImageObject], stickers: [StickerObject], mediaEmbeds: [MediaEmbedObject], tapes: [TapeStrip], mindMaps: [VeritasMindMapObject], pins: [VeritasPinObject])?
     @State private var pendingPasteCanvasPoint: Vec2? = nil
     @State private var showLassoStylePopover = false
     @State private var lassoStrokeWidthSlider: Double = 3.1875
@@ -393,83 +395,89 @@ public struct NoteEditorView: View {
             )
             if let secondaryBinding = secondaryDocumentBinding {
                 Divider().overlay(palette.accentBlue)
-                SecondarySplitPaneView(
-                    document: secondaryBinding,
-                    palette: palette,
-                    contentMatchesTheme: settings.contentMatchesTheme,
-                    assetDirectory: store.assetDirectory(for: secondaryBinding.wrappedValue.id),
-                    stickersDirectory: store.stickersDirectory,
-                    activeTool: activeTool,
-                    eraserMode: eraserMode,
-                    eraserRadius: eraserRadius,
-                    activeColor: activeStrokeColor,
-                    activeBaseWidth: activeStrokeWidth,
-                    activeDashPattern: styleState.dashPattern,
-                    activeNibAngle: styleState.calligraphyAngleDegrees * .pi / 180.0,
-                    activeShapeKind: styleState.activeShapeKind,
-                    activeShapeHasStroke: styleState.shapeHasStroke,
-                    activeShapeFillColor: styleState.shapeFillColor,
-                    activeTapeColor: styleState.tapeColor,
-                    activeTapeThickness: styleState.tapeThickness,
-                    activePointerColor: styleState.pointerColor,
-                    activePointerHasTail: styleState.pointerHasTail,
-                    lassoBoxMode: styleState.lassoBoxMode,
-                    calibrationPreset: calibrationPreset,
-                    settings: settings,
-                    isFocusedPane: focusedSplitPaneIsSecondary,
-                    canUndoExternal: $canSplitUndo,
-                    canRedoExternal: $canSplitRedo,
-                    externalUndoTrigger: splitUndoNonce,
-                    externalRedoTrigger: splitRedoNonce,
-                    onFocusPane: {
-                        focusedSplitPaneIsSecondary = true
-                    },
-                    onSaveDebounced: { updated in
-                        store.scheduleSaveDocument(updated, debounce: 0.35)
-                    },
-                    onSwapWithPrimary: {
-                        guard let currentSec = secondaryDocument else { return }
-                        let currentPri = document
-                        onSaveDocument(currentPri)
-                        try? store.saveDocument(currentSec)
-                        undoStack.removeAll()
-                        redoStack.removeAll()
-                        canSplitUndo = false
-                        canSplitRedo = false
-                        clearLassoSelection()
-                        selectedShapeID = nil
-                        selectedTextBoxID = nil
-                        selectedImageID = nil
-                        selectedStickerID = nil
-                        selectedMediaEmbedID = nil
-                        selectedWhiteboardPDFPageID = nil
-                        document = currentSec
-                        secondaryDocument = currentPri
-                        focusedSplitPaneIsSecondary = false
-                        spatialIndex.rebuild(from: document.strokes)
-                        ocrIndexer.indexEntireDocument(document)
-                        showToast("Swapped split panes")
-                    },
-                    onClose: {
-                        if let sec = secondaryDocument {
-                            try? store.saveDocument(sec)
+                LazyTypeErasedNode {
+                    SecondarySplitPaneView(
+                        document: secondaryBinding,
+                        settingsBinding: $settings,
+                        store: store,
+                        ocrIndexer: ocrIndexer,
+                        audioManager: audioManager,
+                        palette: palette,
+                        contentMatchesTheme: settings.contentMatchesTheme,
+                        assetDirectory: store.assetDirectory(for: secondaryBinding.wrappedValue.id),
+                        stickersDirectory: store.stickersDirectory,
+                        activeTool: activeTool,
+                        eraserMode: eraserMode,
+                        eraserRadius: eraserRadius,
+                        activeColor: activeStrokeColor,
+                        activeBaseWidth: activeStrokeWidth,
+                        activeDashPattern: styleState.dashPattern,
+                        activeNibAngle: styleState.calligraphyAngleDegrees * .pi / 180.0,
+                        activeShapeKind: styleState.activeShapeKind,
+                        activeShapeHasStroke: styleState.shapeHasStroke,
+                        activeShapeFillColor: styleState.shapeFillColor,
+                        activeTapeColor: styleState.tapeColor,
+                        activeTapeThickness: styleState.tapeThickness,
+                        activePointerColor: styleState.pointerColor,
+                        activePointerHasTail: styleState.pointerHasTail,
+                        lassoBoxMode: styleState.lassoBoxMode,
+                        calibrationPreset: calibrationPreset,
+                        settings: settings,
+                        isFocusedPane: focusedSplitPaneIsSecondary,
+                        canUndoExternal: $canSplitUndo,
+                        canRedoExternal: $canSplitRedo,
+                        externalUndoTrigger: splitUndoNonce,
+                        externalRedoTrigger: splitRedoNonce,
+                        onFocusPane: {
+                            focusedSplitPaneIsSecondary = true
+                        },
+                        onSaveDebounced: { updated in
+                            store.scheduleSaveDocument(updated, debounce: 0.35)
+                        },
+                        onSwapWithPrimary: {
+                            guard let currentSec = secondaryDocument else { return }
+                            let currentPri = document
+                            onSaveDocument(currentPri)
+                            try? store.saveDocument(currentSec)
+                            undoStack.removeAll()
+                            redoStack.removeAll()
+                            canSplitUndo = false
+                            canSplitRedo = false
+                            clearLassoSelection()
+                            selectedShapeID = nil
+                            selectedTextBoxID = nil
+                            selectedImageID = nil
+                            selectedStickerID = nil
+                            selectedMediaEmbedID = nil
+                            selectedWhiteboardPDFPageID = nil
+                            document = currentSec
+                            secondaryDocument = currentPri
+                            focusedSplitPaneIsSecondary = false
+                            spatialIndex.rebuild(from: document.strokes)
+                            ocrIndexer.indexEntireDocument(document)
+                            showToast("Swapped split panes")
+                        },
+                        onClose: {
+                            if let sec = secondaryDocument {
+                                try? store.saveDocument(sec)
+                            }
+                            focusedSplitPaneIsSecondary = false
+                            canSplitUndo = false
+                            canSplitRedo = false
+                            secondaryDocument = nil
+                        },
+                        onTapSyncedAudio: { offsetSeconds in
+                            if audioManager.isRecording {
+                                showToast("Recording active — stop recording to play synced audio")
+                            } else {
+                                showToast("Audio at \(Int(offsetSeconds))s")
+                            }
+                        },
+                        onToast: { msg in
+                            showToast(msg)
                         }
-                        focusedSplitPaneIsSecondary = false
-                        canSplitUndo = false
-                        canSplitRedo = false
-                        secondaryDocument = nil
-                    },
-                    onTapSyncedAudio: { offsetSeconds in
-                        if audioManager.isRecording {
-                            showToast("Recording active — stop recording to play synced audio")
-                        } else {
-                            showToast("Audio at \(Int(offsetSeconds))s")
-                        }
-                    },
-                    onToast: { msg in
-                        showToast(msg)
-                    }
-                )
+                    )
+                }
                 .id(secondaryBinding.wrappedValue.id)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -897,7 +905,22 @@ public struct NoteEditorView: View {
                         editingCell: $editingTableCell,
                         selectedNodeRef: $selectedMindMapNodeRef,
                         editingPinID: $editingPinID,
+                        lassoShiftedMindMapIDs: Set(lassoSelectedMindMapIDs),
+                        lassoShiftedPinIDs: Set(lassoSelectedPinIDs),
+                        lassoDragTranslation: lassoDragTranslationCanvas,
                         clampTableRect: { rect in clampedEmbedRect(rect).rect },
+                        onDuplicatePin: { pinID in
+                            guard let src = document.pins.first(where: { $0.id == pinID }) else { return }
+                            pushUndoSnapshot()
+                            var copy = src
+                            copy.id = UUID()
+                            copy.title = src.title.isEmpty ? "Pin" : "\(src.title) Copy"
+                            copy.position = Vec2(src.position.x + 28, src.position.y + 28)
+                            document.pins.append(copy)
+                            editingPinID = copy.id
+                            document.modifiedAt = Date()
+                            onSaveDocument(document)
+                        },
                         onPushUndo: { pushUndoSnapshot() },
                         onSave: {
                             document.modifiedAt = Date()
@@ -947,7 +970,7 @@ public struct NoteEditorView: View {
                     }
                     .zIndex(39)
                 }
-                if showPinsPanel || editingPinID != nil || showCalculator || longPressCanvasMenuPoint != nil {
+                if showPinsPanel || showCalculator || longPressCanvasMenuPoint != nil {
                     LazyTypeErasedNode {
                         ZStack {
                             auxiliaryOverlaysLayer(containerSize: geo.size)
@@ -1134,6 +1157,7 @@ public struct NoteEditorView: View {
                 }
             }
         }
+        .ignoresSafeArea(.keyboard, edges: .bottom)
     }
 
     // MARK: - Split Canvas Subviews for Fast Swift Type-Checking
@@ -4573,7 +4597,9 @@ public struct NoteEditorView: View {
         !lassoSelectedStickerIDs.isEmpty ||
         !lassoSelectedMediaIDs.isEmpty ||
         !lassoSelectedTapeIDs.isEmpty ||
-        !lassoSelectedPDFPageIDs.isEmpty
+        !lassoSelectedPDFPageIDs.isEmpty ||
+        !lassoSelectedMindMapIDs.isEmpty ||
+        !lassoSelectedPinIDs.isEmpty
     }
 
     /// Floating Lasso Capsule Menu with `+` / `−` selection modes
@@ -5826,6 +5852,18 @@ public struct NoteEditorView: View {
         CanvasShapeEraserHelper.tapeIntersectsPolygon(tape, polygon: polygon, spatialIndex: spatialIndex)
     }
 
+    private func mindMapBoundingRect(_ map: VeritasMindMapObject) -> RectD {
+        guard !map.nodes.isEmpty else { return .zero }
+        var rects = map.nodes.map { RectD(x: $0.position.x - 62, y: $0.position.y - 22, width: 124, height: 44) }
+        var u = rects.removeFirst()
+        for r in rects { u = u.union(r) }
+        return u
+    }
+
+    private func pinBoundingRect(_ pin: VeritasPinObject) -> RectD {
+        RectD(x: pin.position.x - 20, y: pin.position.y - 20, width: 40, height: 40)
+    }
+
     private func handleLassoCompleted(polygon: [Vec2], strokeIDs: [UUID]) {
         selectedShapeID = nil
         selectedTextBoxID = nil
@@ -5848,6 +5886,16 @@ public struct NoteEditorView: View {
             : Array(Set(newBoxIDs).union(attachedTextBoxIDs(for: paperStickerIDs)))
         let newMediaIDs = document.mediaEmbeds.filter { !$0.isLocked && spatialIndex.rectIntersectsPolygon($0.rect, polygon: polygon) }.map(\.id)
         let newTapeIDs = document.tapes.filter { tapeIntersectsPolygon($0, polygon: polygon) }.map(\.id)
+        let newMindMapIDs = document.mindMaps.filter { map in
+            guard !map.isLocked else { return false }
+            return map.nodes.contains { node in
+                let nodeRect = RectD(x: node.position.x - 62, y: node.position.y - 22, width: 124, height: 44)
+                return spatialIndex.rectIntersectsPolygon(nodeRect, polygon: polygon)
+            }
+        }.map(\.id)
+        let newPinIDs = document.pins.filter { pin in
+            spatialIndex.rectIntersectsPolygon(pinBoundingRect(pin), polygon: polygon)
+        }.map(\.id)
         let polyBounds = RectD.bounding(points: polygon)
         let newPDFIDs: [UUID] = document.layoutMode == .whiteboard
             ? document.pages.filter { page in
@@ -5876,6 +5924,8 @@ public struct NoteEditorView: View {
             lassoSelectedMediaIDs = newMediaIDs
             lassoSelectedTapeIDs = newTapeIDs
             lassoSelectedPDFPageIDs = newPDFIDs
+            lassoSelectedMindMapIDs = newMindMapIDs
+            lassoSelectedPinIDs = newPinIDs
             lassoSelectionPolygon = styleState.lassoBoxMode ? [] : polygon
         case .add:
             let sMerged = Set(lassoSelectedStrokeIDs).union(mergedStrokeIDs)
@@ -5886,6 +5936,8 @@ public struct NoteEditorView: View {
             let mMerged = Set(lassoSelectedMediaIDs).union(newMediaIDs)
             let tpMerged = Set(lassoSelectedTapeIDs).union(newTapeIDs)
             let pdfMerged = Set(lassoSelectedPDFPageIDs).union(newPDFIDs)
+            let mmMerged = Set(lassoSelectedMindMapIDs).union(newMindMapIDs)
+            let pinMerged = Set(lassoSelectedPinIDs).union(newPinIDs)
             lassoSelectedStrokeIDs = Array(sMerged)
             lassoSelectedShapeIDs = Array(shMerged)
             lassoSelectedTextBoxIDs = Array(tbMerged)
@@ -5894,6 +5946,8 @@ public struct NoteEditorView: View {
             lassoSelectedMediaIDs = Array(mMerged)
             lassoSelectedTapeIDs = Array(tpMerged)
             lassoSelectedPDFPageIDs = Array(pdfMerged)
+            lassoSelectedMindMapIDs = Array(mmMerged)
+            lassoSelectedPinIDs = Array(pinMerged)
             lassoSelectionPolygon = []
         case .subtract:
             let sSub = Set(lassoSelectedStrokeIDs).subtracting(strokeIDs)
@@ -5904,6 +5958,8 @@ public struct NoteEditorView: View {
             let mSub = Set(lassoSelectedMediaIDs).subtracting(newMediaIDs)
             let tpSub = Set(lassoSelectedTapeIDs).subtracting(newTapeIDs)
             let pdfSub = Set(lassoSelectedPDFPageIDs).subtracting(newPDFIDs)
+            let mmSub = Set(lassoSelectedMindMapIDs).subtracting(newMindMapIDs)
+            let pinSub = Set(lassoSelectedPinIDs).subtracting(newPinIDs)
             lassoSelectedStrokeIDs = Array(sSub)
             lassoSelectedShapeIDs = Array(shSub)
             lassoSelectedTextBoxIDs = Array(tbSub)
@@ -5912,6 +5968,8 @@ public struct NoteEditorView: View {
             lassoSelectedMediaIDs = Array(mSub)
             lassoSelectedTapeIDs = Array(tpSub)
             lassoSelectedPDFPageIDs = Array(pdfSub)
+            lassoSelectedMindMapIDs = Array(mmSub)
+            lassoSelectedPinIDs = Array(pinSub)
             lassoSelectionPolygon = []
         }
         lassoDragTranslationCanvas = .zero
@@ -5925,6 +5983,8 @@ public struct NoteEditorView: View {
         let activeMediaSet = Set(lassoSelectedMediaIDs)
         let activeTapeSet = Set(lassoSelectedTapeIDs)
         let activePDFSet = Set(lassoSelectedPDFPageIDs)
+        let activeMMSet = Set(lassoSelectedMindMapIDs)
+        let activePinSet = Set(lassoSelectedPinIDs)
         rects.append(contentsOf: document.strokes.filter { activeStrokeSet.contains($0.id) }.map(\.bounds))
         rects.append(contentsOf: document.shapes.filter { activeShapeSet.contains($0.id) }.map(\.rect))
         rects.append(contentsOf: document.textBoxes.filter { activeBoxSet.contains($0.id) }.map { effectiveTextHitRect(for: $0) })
@@ -5932,6 +5992,8 @@ public struct NoteEditorView: View {
         rects.append(contentsOf: document.stickers.filter { activeStickerSet.contains($0.id) }.map(\.rect))
         rects.append(contentsOf: document.mediaEmbeds.filter { activeMediaSet.contains($0.id) }.map(\.rect))
         rects.append(contentsOf: document.tapes.filter { activeTapeSet.contains($0.id) }.map { tapeBoundingRect($0) })
+        rects.append(contentsOf: document.mindMaps.filter { activeMMSet.contains($0.id) }.map { mindMapBoundingRect($0) })
+        rects.append(contentsOf: document.pins.filter { activePinSet.contains($0.id) }.map { pinBoundingRect($0) })
         if document.layoutMode == .whiteboard {
             rects.append(contentsOf: document.pages.filter { activePDFSet.contains($0.id) }.map { whiteboardPDFRect(for: $0) })
         }
@@ -6055,6 +6117,20 @@ public struct NoteEditorView: View {
                 updatedDoc.tapes[i].points = updatedDoc.tapes[i].points.map { $0 + d }
             }
 
+            let mmSet = Set(lassoSelectedMindMapIDs)
+            for i in updatedDoc.mindMaps.indices where mmSet.contains(updatedDoc.mindMaps[i].id) && !updatedDoc.mindMaps[i].isLocked {
+                for nIdx in updatedDoc.mindMaps[i].nodes.indices {
+                    updatedDoc.mindMaps[i].nodes[nIdx].position = updatedDoc.mindMaps[i].nodes[nIdx].position + d
+                }
+            }
+
+            let pinSet = Set(lassoSelectedPinIDs)
+            for i in updatedDoc.pins.indices where pinSet.contains(updatedDoc.pins[i].id) {
+                let nextPos = updatedDoc.pins[i].position + d
+                updatedDoc.pins[i].position = nextPos
+                updatedDoc.pins[i].pageIndex = pageIndex(at: nextPos)
+            }
+
             var committedPDFs: [UUID: RectD] = [:]
             if updatedDoc.layoutMode == .whiteboard, !lassoSelectedPDFPageIDs.isEmpty {
                 let pdfSet = Set(lassoSelectedPDFPageIDs)
@@ -6130,9 +6206,13 @@ public struct NoteEditorView: View {
         let stSet = Set(lassoSelectedStickerIDs)
         let mSet = Set(lassoSelectedMediaIDs)
         let pdfSet = Set(lassoSelectedPDFPageIDs)
+        let mmSet = Set(lassoSelectedMindMapIDs)
+        let pinSet = Set(lassoSelectedPinIDs)
         rects.append(contentsOf: document.stickers.filter { stSet.contains($0.id) }.map(\.rect))
         rects.append(contentsOf: document.mediaEmbeds.filter { mSet.contains($0.id) }.map(\.rect))
         rects.append(contentsOf: document.tapes.filter { tpSet.contains($0.id) }.map { tapeBoundingRect($0) })
+        rects.append(contentsOf: document.mindMaps.filter { mmSet.contains($0.id) }.map { mindMapBoundingRect($0) })
+        rects.append(contentsOf: document.pins.filter { pinSet.contains($0.id) }.map { pinBoundingRect($0) })
         if document.layoutMode == .whiteboard {
             rects.append(contentsOf: document.pages.filter { pdfSet.contains($0.id) }.map { whiteboardPDFRect(for: $0) })
         }
@@ -6258,6 +6338,8 @@ public struct NoteEditorView: View {
         let stSet = Set(lassoSelectedStickerIDs)
         let mSet = Set(lassoSelectedMediaIDs)
         let tpSet = Set(lassoSelectedTapeIDs)
+        let mmSet = Set(lassoSelectedMindMapIDs)
+        let pinSet = Set(lassoSelectedPinIDs)
         copiedLassoPayload = (
             strokes: document.strokes.filter { sSet.contains($0.id) },
             shapes: document.shapes.filter { shSet.contains($0.id) },
@@ -6265,7 +6347,9 @@ public struct NoteEditorView: View {
             images: document.images.filter { imSet.contains($0.id) },
             stickers: document.stickers.filter { stSet.contains($0.id) },
             mediaEmbeds: document.mediaEmbeds.filter { mSet.contains($0.id) },
-            tapes: document.tapes.filter { tpSet.contains($0.id) }
+            tapes: document.tapes.filter { tpSet.contains($0.id) },
+            mindMaps: document.mindMaps.filter { mmSet.contains($0.id) },
+            pins: document.pins.filter { pinSet.contains($0.id) }
         )
         showToast("Copied")
     }
@@ -6290,6 +6374,8 @@ public struct NoteEditorView: View {
             rects.append(contentsOf: payload.stickers.map(\.rect))
             rects.append(contentsOf: payload.mediaEmbeds.map(\.rect))
             rects.append(contentsOf: payload.tapes.map { tapeBoundingRect($0) })
+            rects.append(contentsOf: payload.mindMaps.map { mindMapBoundingRect($0) })
+            rects.append(contentsOf: payload.pins.map { pinBoundingRect($0) })
             if let first = rects.first {
                 let u = rects.dropFirst().reduce(first) { $0.union($1) }
                 let delta = Vec2(targetPt.x - u.midX, targetPt.y - u.midY)
@@ -6414,6 +6500,28 @@ public struct NoteEditorView: View {
             document.tapes.append(tp)
             newTapeIDs.append(tp.id)
         }
+        var newMindMapIDs: [UUID] = []
+        for var mm in payload.mindMaps {
+            mm.id = UUID()
+            var nodeIDMap: [UUID: UUID] = [:]
+            for n in mm.nodes { nodeIDMap[n.id] = UUID() }
+            for i in mm.nodes.indices {
+                mm.nodes[i].id = nodeIDMap[mm.nodes[i].id] ?? UUID()
+                mm.nodes[i].parentId = mm.nodes[i].parentId.flatMap { nodeIDMap[$0] }
+                mm.nodes[i].position = mm.nodes[i].position + off
+            }
+            mm.isLocked = false
+            document.mindMaps.append(mm)
+            newMindMapIDs.append(mm.id)
+        }
+        var newPinIDs: [UUID] = []
+        for var pin in payload.pins {
+            pin.id = UUID()
+            pin.position = pin.position + off
+            pin.pageIndex = pageIndex(at: pin.position)
+            document.pins.append(pin)
+            newPinIDs.append(pin.id)
+        }
         lassoSelectedStrokeIDs = newStrokeIDs
         lassoSelectedShapeIDs = newShapeIDs
         lassoSelectedTextBoxIDs = newBoxIDs
@@ -6421,6 +6529,8 @@ public struct NoteEditorView: View {
         lassoSelectedStickerIDs = newStickerIDs
         lassoSelectedMediaIDs = newMediaIDs
         lassoSelectedTapeIDs = newTapeIDs
+        lassoSelectedMindMapIDs = newMindMapIDs
+        lassoSelectedPinIDs = newPinIDs
         lassoSelectionPolygon = []
         recomputeLassoSelectionBounds()
         spatialIndex.rebuild(from: document.strokes)
@@ -6542,6 +6652,8 @@ public struct NoteEditorView: View {
         var newStickers: [UUID] = []
         var newMedia: [UUID] = []
         var newTapes: [UUID] = []
+        var newMindMaps: [UUID] = []
+        var newPins: [UUID] = []
 
         var stickerIDMap: [UUID: UUID] = [:]
         let stSet = Set(lassoSelectedStickerIDs)
@@ -6626,6 +6738,30 @@ public struct NoteEditorView: View {
             document.tapes.append(copy)
             newTapes.append(copy.id)
         }
+        let mmSet = Set(lassoSelectedMindMapIDs)
+        for mm in document.mindMaps where mmSet.contains(mm.id) {
+            var copy = mm
+            copy.id = UUID()
+            var nodeMap: [UUID: UUID] = [:]
+            for n in copy.nodes { nodeMap[n.id] = UUID() }
+            for i in copy.nodes.indices {
+                copy.nodes[i].id = nodeMap[copy.nodes[i].id] ?? UUID()
+                copy.nodes[i].parentId = copy.nodes[i].parentId.flatMap { nodeMap[$0] }
+                copy.nodes[i].position = copy.nodes[i].position + offset
+            }
+            copy.isLocked = false
+            document.mindMaps.append(copy)
+            newMindMaps.append(copy.id)
+        }
+        let pinSet = Set(lassoSelectedPinIDs)
+        for p in document.pins where pinSet.contains(p.id) {
+            var copy = p
+            copy.id = UUID()
+            copy.position = copy.position + offset
+            copy.pageIndex = pageIndex(at: copy.position)
+            document.pins.append(copy)
+            newPins.append(copy.id)
+        }
 
         lassoSelectedStrokeIDs = newStrokes
         lassoSelectedShapeIDs = newShapes
@@ -6634,6 +6770,8 @@ public struct NoteEditorView: View {
         lassoSelectedStickerIDs = newStickers
         lassoSelectedMediaIDs = newMedia
         lassoSelectedTapeIDs = newTapes
+        lassoSelectedMindMapIDs = newMindMaps
+        lassoSelectedPinIDs = newPins
         if !lassoSelectionPolygon.isEmpty {
             lassoSelectionPolygon = lassoSelectionPolygon.map { $0 + offset }
         }
@@ -6654,6 +6792,8 @@ public struct NoteEditorView: View {
         let mSet = Set(lassoSelectedMediaIDs)
         let tpSet = Set(lassoSelectedTapeIDs)
         let pdfSet = Set(lassoSelectedPDFPageIDs)
+        let mmSet = Set(lassoSelectedMindMapIDs)
+        let pinSet = Set(lassoSelectedPinIDs)
         document.strokes.removeAll { sSet.contains($0.id) }
         document.shapes.removeAll { shSet.contains($0.id) }
         document.textBoxes.removeAll { tbSet.contains($0.id) }
@@ -6664,6 +6804,11 @@ public struct NoteEditorView: View {
         }
         document.mediaEmbeds.removeAll { mSet.contains($0.id) }
         document.tapes.removeAll { tpSet.contains($0.id) }
+        document.mindMaps.removeAll { mmSet.contains($0.id) }
+        document.pins.removeAll { pinSet.contains($0.id) }
+        if !pinSet.isEmpty, let eid = editingPinID, pinSet.contains(eid) {
+            editingPinID = nil
+        }
         if document.layoutMode == .whiteboard && !pdfSet.isEmpty {
             document.pages.removeAll { pdfSet.contains($0.id) && $0.pdfAssetFilename != nil }
             for i in document.pages.indices { document.pages[i].index = i }
@@ -6684,6 +6829,8 @@ public struct NoteEditorView: View {
         lassoSelectedMediaIDs.removeAll()
         lassoSelectedTapeIDs.removeAll()
         lassoSelectedPDFPageIDs.removeAll()
+        lassoSelectedMindMapIDs.removeAll()
+        lassoSelectedPinIDs.removeAll()
         lassoSelectionPolygon.removeAll()
         lassoSelectionRect = .zero
         lassoDragTranslationCanvas = .zero
@@ -7993,7 +8140,12 @@ public struct NoteEditorView: View {
                             jumpToCanvasPin(pin, containerSize: containerSize)
                         },
                         onEditPin: { id in
-                            editingPinID = id
+                            if let pin = document.pins.first(where: { $0.id == id }) {
+                                jumpToCanvasPin(pin, containerSize: containerSize)
+                            }
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                                editingPinID = id
+                            }
                         }
                     )
                     .padding(.top, 58)
@@ -8002,35 +8154,6 @@ public struct NoteEditorView: View {
                 Spacer()
             }
             .zIndex(47)
-        }
-
-        if let editPinID = editingPinID,
-           let pinIdx = document.pins.firstIndex(where: { $0.id == editPinID }) {
-            ZStack {
-                Color.black.opacity(0.24)
-                    .ignoresSafeArea()
-                    .onTapGesture {
-                        editingPinID = nil
-                        onSaveDocument(document)
-                    }
-                EditPinPopoverCard(
-                    pin: $document.pins[pinIdx],
-                    palette: palette,
-                    onRemove: {
-                        pushUndoSnapshot()
-                        document.pins.removeAll { $0.id == editPinID }
-                        editingPinID = nil
-                        document.modifiedAt = Date()
-                        onSaveDocument(document)
-                    },
-                    onDone: {
-                        editingPinID = nil
-                        document.modifiedAt = Date()
-                        onSaveDocument(document)
-                    }
-                )
-            }
-            .zIndex(49)
         }
 
         if showCalculator {
@@ -8078,8 +8201,21 @@ public struct NoteEditorView: View {
 
     private func jumpToCanvasPin(_ pin: VeritasPinObject, containerSize: CGSize) {
         let targetZoom = pin.zoomLock ? CGFloat(min(max(pin.savedZoom, 0.25), 5.0)) : viewport.zoom
-        let ox = containerSize.width * 0.5 - CGFloat(pin.position.x) * targetZoom
-        let oy = containerSize.height * 0.45 - CGFloat(pin.position.y) * targetZoom
+        let anchorXFrac: CGFloat
+        let anchorYFrac: CGFloat
+        switch pin.jumpAnchorRaw {
+        case 0: // Top Left
+            anchorXFrac = 0.20
+            anchorYFrac = 0.22
+        case 2: // Top Center
+            anchorXFrac = 0.50
+            anchorYFrac = 0.22
+        default: // Center
+            anchorXFrac = 0.50
+            anchorYFrac = 0.45
+        }
+        let ox = containerSize.width * anchorXFrac - CGFloat(pin.position.x) * targetZoom
+        let oy = containerSize.height * anchorYFrac - CGFloat(pin.position.y) * targetZoom
         withAnimation(.easeInOut(duration: 0.28)) {
             viewport = clampedViewport(
                 CanvasViewportTransform(offset: CGPoint(x: ox, y: oy), zoom: targetZoom),
@@ -9432,6 +9568,10 @@ private struct SecondarySplitPaneView: View {
     }
 
     @Binding var document: VeritasDocument
+    @Binding var settingsBinding: VeritasSettings
+    let store: VeritasLibraryStore
+    let ocrIndexer: VisionOCRIndexer
+    let audioManager: AudioSyncManager
     let palette: VeritasThemePalette
     let contentMatchesTheme: Bool
     let assetDirectory: URL
@@ -9514,37 +9654,67 @@ private struct SecondarySplitPaneView: View {
     }
 
     var body: some View {
-        ZStack(alignment: .topTrailing) {
-            splitCanvasLayers
-            splitHeaderPill
-            VStack {
-                Spacer()
-                splitBottomActionPill
+        Group {
+            if document.layoutMode == .textDocument {
+                TextDocumentEditorView(
+                    document: $document,
+                    settings: $settingsBinding,
+                    store: store,
+                    ocrIndexer: ocrIndexer,
+                    audioManager: audioManager,
+                    palette: palette,
+                    assetDirectory: assetDirectory,
+                    hasNoteSwitcherTarget: false,
+                    onBack: { onClose() },
+                    onToggleSwitcher: {},
+                    onSaveDocument: { updated in onSaveDebounced(updated) },
+                    onOpenSettings: {},
+                    onOpenTemplates: {},
+                    onOpenAudioSheet: {},
+                    onInsertPhotoLibrary: {},
+                    onInsertImageFile: {},
+                    onScanDocument: nil,
+                    onExportPDF: {},
+                    onExportVeritas: {},
+                    isSplitSecondary: true,
+                    onSwapSplit: onSwapWithPrimary,
+                    onCloseSplit: onClose
+                )
+            } else {
+                ZStack(alignment: .topTrailing) {
+                    splitCanvasLayers
+                    splitHeaderPill
+                    VStack {
+                        Spacer()
+                        splitBottomActionPill
+                    }
+                }
+                .ignoresSafeArea(.keyboard, edges: .bottom)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 2)
+                        .stroke(isFocusedPane ? palette.accentBlue.opacity(0.45) : Color.clear, lineWidth: 2)
+                        .allowsHitTesting(false)
+                )
+                .onAppear {
+                    spatialIndex.rebuild(from: document.strokes)
+                    syncExternalUndoState()
+                }
+                .onChange(of: document.id) { _, _ in
+                    undoStack.removeAll()
+                    redoStack.removeAll()
+                    clearLassoSelection()
+                    tappedSelection = nil
+                    editingTextBoxID = nil
+                    spatialIndex.rebuild(from: document.strokes)
+                    syncExternalUndoState()
+                }
+                .onChange(of: externalUndoTrigger) { _, _ in
+                    performSplitUndo()
+                }
+                .onChange(of: externalRedoTrigger) { _, _ in
+                    performSplitRedo()
+                }
             }
-        }
-        .overlay(
-            RoundedRectangle(cornerRadius: 2)
-                .stroke(isFocusedPane ? palette.accentBlue.opacity(0.45) : Color.clear, lineWidth: 2)
-                .allowsHitTesting(false)
-        )
-        .onAppear {
-            spatialIndex.rebuild(from: document.strokes)
-            syncExternalUndoState()
-        }
-        .onChange(of: document.id) { _, _ in
-            undoStack.removeAll()
-            redoStack.removeAll()
-            clearLassoSelection()
-            tappedSelection = nil
-            editingTextBoxID = nil
-            spatialIndex.rebuild(from: document.strokes)
-            syncExternalUndoState()
-        }
-        .onChange(of: externalUndoTrigger) { _, _ in
-            performSplitUndo()
-        }
-        .onChange(of: externalRedoTrigger) { _, _ in
-            performSplitRedo()
         }
     }
 
@@ -10552,6 +10722,10 @@ private struct SecondarySplitPaneView: View {
 
 private struct PaperTemplateConfigSheet: View {
     @Binding var document: VeritasDocument
+    @Binding var settingsBinding: VeritasSettings
+    let store: VeritasLibraryStore
+    let ocrIndexer: VisionOCRIndexer
+    let audioManager: AudioSyncManager
     let palette: VeritasThemePalette
     @Environment(\.dismiss) private var dismiss
 

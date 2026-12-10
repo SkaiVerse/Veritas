@@ -7,6 +7,9 @@ public struct CanvasPinsOverlayLayer: View {
     public let viewport: CanvasViewportTransform
     public let palette: VeritasThemePalette
     @Binding public var editingPinID: UUID?
+    public var lassoShiftedPinIDs: Set<UUID> = []
+    public var lassoDragTranslation: Vec2 = .zero
+    public var onDuplicate: ((UUID) -> Void)? = nil
     public let onPushUndo: () -> Void
     public let onSave: () -> Void
 
@@ -17,6 +20,9 @@ public struct CanvasPinsOverlayLayer: View {
         viewport: CanvasViewportTransform,
         palette: VeritasThemePalette,
         editingPinID: Binding<UUID?>,
+        lassoShiftedPinIDs: Set<UUID> = [],
+        lassoDragTranslation: Vec2 = .zero,
+        onDuplicate: ((UUID) -> Void)? = nil,
         onPushUndo: @escaping () -> Void,
         onSave: @escaping () -> Void
     ) {
@@ -24,6 +30,9 @@ public struct CanvasPinsOverlayLayer: View {
         self.viewport = viewport
         self.palette = palette
         self._editingPinID = editingPinID
+        self.lassoShiftedPinIDs = lassoShiftedPinIDs
+        self.lassoDragTranslation = lassoDragTranslation
+        self.onDuplicate = onDuplicate
         self.onPushUndo = onPushUndo
         self.onSave = onSave
     }
@@ -31,7 +40,9 @@ public struct CanvasPinsOverlayLayer: View {
     public var body: some View {
         ZStack(alignment: .topLeading) {
             ForEach(document.pins, id: \.id) { pin in
-                let screenPos = viewport.canvasToView(pin.position)
+                let isLassoSelected = lassoShiftedPinIDs.contains(pin.id)
+                let livePos = isLassoSelected ? (pin.position + lassoDragTranslation) : pin.position
+                let screenPos = viewport.canvasToView(livePos)
                 let col = Color(rgba: pin.color)
                 let isEditing = (editingPinID == pin.id)
 
@@ -41,7 +52,13 @@ public struct CanvasPinsOverlayLayer: View {
                         .foregroundStyle(pinContrastForeground(for: pin.color))
                         .frame(width: 28, height: 28)
                         .background(col, in: Circle())
-                        .overlay(Circle().stroke(isEditing ? Color.white : Color.black.opacity(0.22), lineWidth: isEditing ? 2.5 : 1))
+                        .overlay(
+                            Circle()
+                                .stroke(
+                                    isLassoSelected ? palette.accentBlue : (isEditing ? Color.white : Color.black.opacity(0.22)),
+                                    lineWidth: (isLassoSelected || isEditing) ? 2.5 : 1
+                                )
+                        )
                         .shadow(color: .black.opacity(0.28), radius: 4, y: 2)
 
                     if pin.showTitle && !pin.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -88,6 +105,8 @@ public struct CanvasPinsOverlayLayer: View {
                         EditPinPopoverCard(
                             pin: $document.pins[idx],
                             palette: palette,
+                            currentCanvasZoom: Double(viewport.zoom),
+                            onDuplicate: onDuplicate.map { dup in { dup(pin.id) } },
                             onRemove: {
                                 onPushUndo()
                                 document.pins.removeAll { $0.id == pin.id }
@@ -272,108 +291,243 @@ public struct PinsFloatingPanel: View {
 public struct EditPinPopoverCard: View {
     @Binding public var pin: VeritasPinObject
     public let palette: VeritasThemePalette
+    public var currentCanvasZoom: Double = 1.0
+    public var onDuplicate: (() -> Void)? = nil
     public let onRemove: () -> Void
     public let onDone: () -> Void
 
+    @State private var customColor: Color = .orange
+
     private static let pinColorHexes: [String] = [
-        "#FF9F0A", "#FFD60A", "#30D158", "#64D2FF",
-        "#006FFF", "#AF52DE", "#FF375F", "#FFFFFF"
+        "#FF3B30", "#FF9F0A", "#FFD60A", "#30D158",
+        "#0A84FF", "#BF5AF2", "#FFB4C8", "#FFFFFF"
     ]
 
     private static let pinIcons: [String] = [
-        "pin.fill", "star.fill", "bookmark.fill", "flag.fill",
-        "checkmark", "plus", "exclamationmark", "number",
-        "heart.fill", "bolt.fill", "mappin", "tag.fill"
+        "mappin", "star.fill", "flag.fill", "checkmark", "plus", "clock", "exclamationmark", "tag.fill",
+        "pin.fill", "heart.fill", "flame.fill", "xmark", "minus", "pencil", "bolt.fill", "number"
     ]
 
+    private static let zoomPresets: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0]
+
+    private var anchorTitle: String {
+        switch pin.jumpAnchorRaw {
+        case 0: return "Top Left"
+        case 2: return "Top Center"
+        default: return "Center"
+        }
+    }
+
     public var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        let cardSurface = Color.primary.opacity(0.08)
+        VStack(alignment: .leading, spacing: 12) {
+            // Header: Duplicate | Edit Pin | Done
             HStack {
+                if let onDuplicate {
+                    Button {
+                        onDuplicate()
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .frame(width: 34, height: 34)
+                            .background(cardSurface, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Color.clear.frame(width: 34, height: 34)
+                }
+
                 Spacer()
                 Text("Edit Pin")
-                    .font(.headline)
+                    .font(.headline.weight(.semibold))
                 Spacer()
+
                 Button {
                     onDone()
                 } label: {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 22))
-                        .foregroundStyle(palette.accentBlue)
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 34, height: 34)
+                        .background(palette.accentBlue, in: Circle())
                 }
+                .buttonStyle(.plain)
             }
 
-            VStack(spacing: 10) {
-                TextField("Pin title", text: $pin.title)
-                    .textFieldStyle(.roundedBorder)
+            // Card 1: Pin Name + Show Title toggle
+            VStack(spacing: 0) {
+                TextField("Pin", text: $pin.title)
+                    .font(.body)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                Divider().padding(.leading, 12)
                 Toggle("Show Title", isOn: $pin.showTitle)
                     .font(.subheadline)
+                    .tint(Color.green)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
             }
+            .background(cardSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
 
-            HStack(spacing: 8) {
-                ForEach(Self.pinColorHexes, id: \.self) { hex in
-                    let rgba = ColorRGBA(hex: hex)
-                    let selected = abs(pin.color.r - rgba.r) < 0.05 && abs(pin.color.g - rgba.g) < 0.05 && abs(pin.color.b - rgba.b) < 0.05
-                    Button {
-                        pin.color = rgba
-                    } label: {
-                        Circle()
-                            .fill(Color(rgba: rgba))
-                            .frame(width: 24, height: 24)
-                            .overlay(
-                                Circle()
-                                    .stroke(selected ? palette.accentBlue : Color.gray.opacity(0.35), lineWidth: selected ? 2.5 : 1)
-                            )
+            // Card 2: Scrollable Color Swatches + Rainbow ColorPicker
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(Self.pinColorHexes, id: \.self) { hex in
+                        let rgba = ColorRGBA(hex: hex)
+                        let selected = abs(pin.color.r - rgba.r) < 0.05 && abs(pin.color.g - rgba.g) < 0.05 && abs(pin.color.b - rgba.b) < 0.05
+                        Button {
+                            pin.color = rgba
+                        } label: {
+                            Circle()
+                                .fill(Color(rgba: rgba))
+                                .frame(width: 26, height: 26)
+                                .overlay(
+                                    Circle()
+                                        .stroke(selected ? Color.white : Color.primary.opacity(0.22), lineWidth: selected ? 2.5 : 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
-                }
-            }
 
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 6), spacing: 8) {
-                ForEach(Self.pinIcons, id: \.self) { icon in
-                    let isSel = (pin.iconName == icon)
-                    Button {
-                        pin.iconName = icon
-                    } label: {
-                        Image(systemName: icon)
-                            .font(.system(size: 14, weight: .semibold))
-                            .frame(width: 34, height: 34)
-                            .background(isSel ? palette.accentBlue.opacity(0.20) : Color.secondary.opacity(0.12), in: Circle())
-                            .foregroundStyle(isSel ? palette.accentBlue : .primary)
+                    ColorPicker("", selection: $customColor, supportsOpacity: false)
+                        .labelsHidden()
+                        .frame(width: 28, height: 28)
+                        .onChange(of: customColor) { _, newColor in
+                            let uiCol = UIColor(newColor)
+                            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
+                            uiCol.getRed(&r, green: &g, blue: &b, alpha: &a)
+                            pin.color = ColorRGBA(r: Double(r), g: Double(g), b: Double(b), a: 1.0)
+                        }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+            }
+            .background(cardSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+            // Card 3: Icons Grid (2-row horizontal scroll matching crisp symbol tiles)
+            Text("Icon")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 4)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHGrid(rows: [GridItem(.fixed(38), spacing: 8), GridItem(.fixed(38), spacing: 8)], spacing: 10) {
+                    ForEach(Self.pinIcons, id: \.self) { icon in
+                        let isSel = (pin.iconName == icon)
+                        Button {
+                            pin.iconName = icon
+                        } label: {
+                            Image(systemName: icon)
+                                .font(.system(size: 16, weight: .medium))
+                                .frame(width: 38, height: 38)
+                                .background(
+                                    isSel ? Color.primary.opacity(0.16) : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                )
+                                .foregroundStyle(isSel ? palette.accentBlue : .primary)
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
+                .padding(10)
             }
+            .frame(height: 104)
+            .background(cardSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
 
-            VStack(spacing: 8) {
+            // Card 4: Location Alignment + Zoom Lock + Editable Zoom %
+            VStack(spacing: 0) {
                 HStack {
-                    Text("Position")
+                    Text("Location")
                         .font(.subheadline)
                     Spacer()
-                    Text("x: \(Int(pin.position.x.rounded())), y: \(Int(pin.position.y.rounded()))")
-                        .font(.caption.monospacedDigit())
+                    Menu {
+                        Button {
+                            pin.jumpAnchorRaw = 0
+                        } label: {
+                            Label("Top Left", systemImage: pin.jumpAnchorRaw == 0 ? "checkmark" : "arrow.up.left")
+                        }
+                        Button {
+                            pin.jumpAnchorRaw = 1
+                        } label: {
+                            Label("Center", systemImage: pin.jumpAnchorRaw == 1 ? "checkmark" : "scope")
+                        }
+                        Button {
+                            pin.jumpAnchorRaw = 2
+                        } label: {
+                            Label("Top Center", systemImage: pin.jumpAnchorRaw == 2 ? "checkmark" : "arrow.up")
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(anchorTitle)
+                                .font(.subheadline)
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.caption2.weight(.semibold))
+                        }
                         .foregroundStyle(.secondary)
+                    }
                 }
-                Toggle("Zoom Lock (\(Int((pin.savedZoom * 100).rounded()))%)", isOn: $pin.zoomLock)
-                    .font(.subheadline)
-            }
-            .padding(10)
-            .background(Color.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
 
+                Divider().padding(.leading, 12)
+
+                Toggle("Zoom Lock", isOn: $pin.zoomLock)
+                    .font(.subheadline)
+                    .tint(Color.green)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+
+                if pin.zoomLock {
+                    Divider().padding(.leading, 12)
+                    HStack {
+                        Text("Zoom Lock")
+                            .font(.subheadline)
+                        Spacer()
+                        Menu {
+                            ForEach(Self.zoomPresets, id: \.self) { z in
+                                Button("\(Int((z * 100).rounded())) %") {
+                                    pin.savedZoom = z
+                                }
+                            }
+                            Divider()
+                            Button("Use Current (\(Int((currentCanvasZoom * 100).rounded()))%)") {
+                                pin.savedZoom = min(max(currentCanvasZoom, 0.25), 5.0)
+                            }
+                        } label: {
+                            Text("\(Int((pin.savedZoom * 100).rounded())) %")
+                                .font(.subheadline.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                }
+            }
+            .background(cardSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+            // Card 5: Remove Pin
             Button(role: .destructive) {
                 onRemove()
             } label: {
-                HStack {
-                    Spacer()
-                    Label("Remove Pin", systemImage: "trash")
+                HStack(spacing: 8) {
+                    Image(systemName: "trash")
+                        .font(.system(size: 14, weight: .semibold))
+                    Text("Remove Pin")
                         .font(.subheadline.weight(.semibold))
                     Spacer()
                 }
-                .padding(.vertical, 8)
-                .background(Color.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                .foregroundStyle(Color.red)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .background(cardSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
             .buttonStyle(.plain)
         }
-        .padding(16)
-        .frame(width: 310)
+        .padding(14)
+        .frame(width: 300)
+        .onAppear {
+            customColor = Color(rgba: pin.color)
+        }
     }
 }

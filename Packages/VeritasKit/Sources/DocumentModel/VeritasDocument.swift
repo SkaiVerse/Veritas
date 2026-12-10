@@ -1266,8 +1266,14 @@ public struct VeritasPinObject: Identifiable, Codable, Hashable, Sendable {
     public var position: Vec2
     public var zoomLock: Bool
     public var savedZoom: Double
+    /// 0 = Top Left, 1 = Center, 2 = Top Center
+    public var jumpAnchorRaw: Int
     public var pageIndex: Int
     public var createdAt: Date
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, showTitle, iconName, color, position, zoomLock, savedZoom, jumpAnchorRaw, pageIndex, createdAt
+    }
 
     public init(
         id: UUID = UUID(),
@@ -1278,6 +1284,7 @@ public struct VeritasPinObject: Identifiable, Codable, Hashable, Sendable {
         position: Vec2 = .zero,
         zoomLock: Bool = false,
         savedZoom: Double = 1.0,
+        jumpAnchorRaw: Int = 1,
         pageIndex: Int = 0,
         createdAt: Date = Date()
     ) {
@@ -1289,8 +1296,24 @@ public struct VeritasPinObject: Identifiable, Codable, Hashable, Sendable {
         self.position = position
         self.zoomLock = zoomLock
         self.savedZoom = savedZoom
+        self.jumpAnchorRaw = jumpAnchorRaw
         self.pageIndex = pageIndex
         self.createdAt = createdAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? "Pin"
+        showTitle = try c.decodeIfPresent(Bool.self, forKey: .showTitle) ?? true
+        iconName = try c.decodeIfPresent(String.self, forKey: .iconName) ?? "pin.fill"
+        color = try c.decodeIfPresent(ColorRGBA.self, forKey: .color) ?? ColorRGBA(hex: "#FF9F0A")
+        position = try c.decodeIfPresent(Vec2.self, forKey: .position) ?? .zero
+        zoomLock = try c.decodeIfPresent(Bool.self, forKey: .zoomLock) ?? false
+        savedZoom = try c.decodeIfPresent(Double.self, forKey: .savedZoom) ?? 1.0
+        jumpAnchorRaw = try c.decodeIfPresent(Int.self, forKey: .jumpAnchorRaw) ?? 1
+        pageIndex = try c.decodeIfPresent(Int.self, forKey: .pageIndex) ?? 0
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
     }
 }
 
