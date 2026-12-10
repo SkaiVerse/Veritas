@@ -632,20 +632,26 @@ private final class VeritasAdBlockerManager {
         guard !isLoadingRuleList else { return }
         isLoadingRuleList = true
 
-        Task { @MainActor [weak self] in
+        guard let ruleStore = WKContentRuleListStore.default() else {
+            flushPending(with: nil)
+            return
+        }
+        ruleStore.lookUpContentRuleList(forIdentifier: Self.ruleIdentifier) { [weak self] existing, _ in
             guard let self else { return }
-            let store = WKContentRuleListStore.default()
-            if let existing = try? await store.lookUpContentRuleList(forIdentifier: Self.ruleIdentifier) {
+            if let existing {
                 self.cachedRuleList = existing
                 self.flushPending(with: existing)
                 return
             }
-            let compiled = try? await store.compileContentRuleList(
-                forIdentifier: Self.ruleIdentifier,
-                encodedContentRuleList: Self.contentBlockerRulesJSON()
-            )
-            self.cachedRuleList = compiled
-            self.flushPending(with: compiled)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let compiled = try? await ruleStore.compileContentRuleList(
+                    forIdentifier: Self.ruleIdentifier,
+                    encodedContentRuleList: Self.contentBlockerRulesJSON()
+                )
+                self.cachedRuleList = compiled
+                self.flushPending(with: compiled)
+            }
         }
     }
 
