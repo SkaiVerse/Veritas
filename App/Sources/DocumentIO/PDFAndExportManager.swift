@@ -446,7 +446,7 @@ public enum PDFAndExportManager {
             let byID = Dictionary(uniqueKeysWithValues: map.nodes.map { ($0.id, $0) })
             cg.saveGState()
             for node in map.nodes {
-                guard let pid = node.parentID, let parent = byID[pid] else { continue }
+                guard let pid = node.parentId, let parent = byID[pid] else { continue }
                 cg.setStrokeColor(UIColor(rgba: node.color).cgColor)
                 cg.setLineWidth(2.0)
                 let p0 = CGPoint(x: parent.position.x, y: parent.position.y + yShift)
@@ -466,7 +466,7 @@ public enum PDFAndExportManager {
                     .font: UIFont.systemFont(ofSize: 11.5, weight: .semibold),
                     .foregroundColor: UIColor.white
                 ]
-                (node.title as NSString).draw(in: rect.insetBy(dx: 6, dy: 8), withAttributes: attrs)
+                (node.text as NSString).draw(in: rect.insetBy(dx: 6, dy: 8), withAttributes: attrs)
             }
             cg.restoreGState()
         }

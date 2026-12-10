@@ -102,7 +102,7 @@ public final class VisionOCRIndexer: @unchecked Sendable {
             }
         }
         for map in document.mindMaps where map.pageIndex == pageIndex {
-            let joined = map.nodes.map { $0.title }.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: " ")
+            let joined = map.nodes.map { $0.text }.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: " ")
             if !joined.isEmpty {
                 snippets.append(RecognizedPageSnippet(text: joined, normalizedRect: RectD(x: 0.1, y: 0.1, width: 0.8, height: 0.8), sourceType: "typed"))
             }

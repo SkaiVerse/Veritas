@@ -910,108 +910,12 @@ public struct NoteEditorView: View {
                     )
                 }
 
-                // 6b. Interactive Drafting Compass Overlay (`Compass option in Pages.mp4`)
-                if showCompassOverlay {
-                    CompassOverlayView(
-                        isPresented: $showCompassOverlay,
-                        centerCanvas: $compassCenterCanvas,
-                        radiusCanvas: $compassRadiusCanvas,
-                        viewport: viewport,
-                        strokeTool: activeTool == .pencil ? .pencil : (activeTool == .highlighter ? .highlighter : (activeTool == .fountain ? .fountain : (activeTool == .calligraphy ? .calligraphy : .pen))),
-                        strokeColor: activeStrokeColor,
-                        strokeWidth: activeStrokeWidth,
-                        dashPattern: styleState.dashPattern,
-                        isDarkPaper: document.paperColor.isDarkPaper,
-                        contentMatchesTheme: settings.contentMatchesTheme,
-                        pageIndex: pageIndex(at: compassCenterCanvas),
-                        palette: palette,
-                        onCommitArcStroke: { stroke in
-                            pushUndoSnapshot()
-                            hideNewNoteQuickBar = true
-                            document.strokes.append(stroke)
-                            spatialIndex.insert(stroke)
-                            document.modifiedAt = Date()
-                            scheduleOCRAndSave(pageIndex: stroke.pageIndex)
-                        }
-                    )
-                    .zIndex(39)
-                }
-
-                // 6c. Long-Press Canvas Quick Bar (Pin, Table, Mind Map, Text, Image, Paste)
-                if let lpPt = longPressCanvasMenuPoint {
-                    longPressCanvasActionBar(at: lpPt, containerSize: geo.size)
-                        .zIndex(44)
-                }
+                // 6b. Interactive Drafting Compass, Long-Press Action Pill, Pins & Calculator Overlays
+                compassAndAuxiliaryOverlays(containerSize: geo.size)
 
                 // 7. Dockable 4-Edge Toolbar, Top Controls, Zoom Pill, Search, Text Bar & Drawers
                 editorChromeLayer(containerSize: geo.size)
                     .zIndex(42)
-
-                // 7a. Floating Pins Directory & Pin Editor Card
-                if showPinsPanel {
-                    VStack {
-                        HStack {
-                            Spacer()
-                            PinsFloatingPanel(
-                                isPresented: $showPinsPanel,
-                                pins: document.pins,
-                                palette: palette,
-                                onAddPinAtCenter: {
-                                    let center = viewport.viewToCanvas(CGPoint(x: geo.size.width * 0.5, y: geo.size.height * 0.45))
-                                    createAndEditPin(at: center)
-                                },
-                                onJumpToPin: { pin in
-                                    jumpToCanvasPin(pin, containerSize: geo.size)
-                                },
-                                onEditPin: { id in
-                                    editingPinID = id
-                                }
-                            )
-                            .padding(.top, 58)
-                            .padding(.trailing, 18)
-                        }
-                        Spacer()
-                    }
-                    .zIndex(47)
-                }
-
-                if let editPinID = editingPinID,
-                   let pinIdx = document.pins.firstIndex(where: { $0.id == editPinID }) {
-                    ZStack {
-                        Color.black.opacity(0.24)
-                            .ignoresSafeArea()
-                            .onTapGesture {
-                                editingPinID = nil
-                                onSaveDocument(document)
-                            }
-                        EditPinPopoverCard(
-                            pin: $document.pins[pinIdx],
-                            palette: palette,
-                            onSave: {
-                                editingPinID = nil
-                                document.modifiedAt = Date()
-                                onSaveDocument(document)
-                            },
-                            onDelete: {
-                                pushUndoSnapshot()
-                                document.pins.removeAll { $0.id == editPinID }
-                                editingPinID = nil
-                                document.modifiedAt = Date()
-                                onSaveDocument(document)
-                            }
-                        )
-                    }
-                    .zIndex(49)
-                }
-
-                // 7c. Draggable On-Screen Calculator Overlay
-                if showCalculator {
-                    FloatingCalculatorView(
-                        isPresented: $showCalculator,
-                        palette: palette
-                    )
-                    .zIndex(48)
-                }
 
                 // 7b. Apple Pencil Pro Squeeze Arch Menu anchored near hover pose
                 if showSqueezeArchMenu {
@@ -7995,6 +7899,114 @@ public struct NoteEditorView: View {
         onSaveDocument(document)
     }
 
+    private var activeCompassStrokeTool: InkToolKind {
+        switch activeTool {
+        case .pencil: return .pencil
+        case .highlighter: return .highlighter
+        case .fountain: return .fountain
+        case .calligraphy: return .calligraphy
+        default: return .pen
+        }
+    }
+
+    @ViewBuilder
+    private func compassAndAuxiliaryOverlays(containerSize: CGSize) -> some View {
+        if showCompassOverlay {
+            CompassOverlayView(
+                isPresented: $showCompassOverlay,
+                centerCanvas: $compassCenterCanvas,
+                radiusCanvas: $compassRadiusCanvas,
+                viewport: viewport,
+                strokeTool: activeCompassStrokeTool,
+                strokeColor: activeStrokeColor,
+                strokeWidth: activeStrokeWidth,
+                dashPattern: styleState.dashPattern,
+                isDarkPaper: document.paperColor.isDarkPaper,
+                contentMatchesTheme: settings.contentMatchesTheme,
+                pageIndex: pageIndex(at: compassCenterCanvas),
+                palette: palette,
+                onCommitArcStroke: { stroke in
+                    pushUndoSnapshot()
+                    hideNewNoteQuickBar = true
+                    document.strokes.append(stroke)
+                    spatialIndex.insert(stroke)
+                    document.modifiedAt = Date()
+                    scheduleOCRAndSave(pageIndex: stroke.pageIndex)
+                }
+            )
+            .zIndex(39)
+        }
+
+        if let lpPt = longPressCanvasMenuPoint {
+            longPressCanvasActionBar(at: lpPt, containerSize: containerSize)
+                .zIndex(44)
+        }
+
+        if showPinsPanel {
+            VStack {
+                HStack {
+                    Spacer()
+                    PinsFloatingPanel(
+                        isPresented: $showPinsPanel,
+                        pins: document.pins,
+                        palette: palette,
+                        onAddPinAtCenter: {
+                            let center = viewport.viewToCanvas(CGPoint(x: containerSize.width * 0.5, y: containerSize.height * 0.45))
+                            createAndEditPin(at: center)
+                        },
+                        onJumpToPin: { pin in
+                            jumpToCanvasPin(pin, containerSize: containerSize)
+                        },
+                        onEditPin: { id in
+                            editingPinID = id
+                        }
+                    )
+                    .padding(.top, 58)
+                    .padding(.trailing, 18)
+                }
+                Spacer()
+            }
+            .zIndex(47)
+        }
+
+        if let editPinID = editingPinID,
+           let pinIdx = document.pins.firstIndex(where: { $0.id == editPinID }) {
+            ZStack {
+                Color.black.opacity(0.24)
+                    .ignoresSafeArea()
+                    .onTapGesture {
+                        editingPinID = nil
+                        onSaveDocument(document)
+                    }
+                EditPinPopoverCard(
+                    pin: $document.pins[pinIdx],
+                    palette: palette,
+                    onSave: {
+                        editingPinID = nil
+                        document.modifiedAt = Date()
+                        onSaveDocument(document)
+                    },
+                    onDelete: {
+                        pushUndoSnapshot()
+                        document.pins.removeAll { $0.id == editPinID }
+                        editingPinID = nil
+                        document.modifiedAt = Date()
+                        onSaveDocument(document)
+                    }
+                )
+            }
+            .zIndex(49)
+        }
+
+        if showCalculator {
+            FloatingCalculatorView(
+                isPresented: $showCalculator,
+                palette: palette
+            )
+            .zIndex(48)
+        }
+    }
+
     private func insertMindMapAtViewportCenter(at optionalCanvasPoint: Vec2? = nil) {
         let center = optionalCanvasPoint ?? viewport.viewToCanvas(CGPoint(x: containerSize.width * 0.5, y: containerSize.height * 0.45))
         let pIdx = pageIndex(at: center)
@@ -8002,7 +8014,7 @@ public struct NoteEditorView: View {
         hideNewNoteQuickBar = true
         let map = VeritasMindMapObject.starterMap(centeredAt: center, pageIndex: pIdx)
         document.mindMaps.append(map)
-        if let root = map.nodes.first(where: { $0.parentID == nil }) {
+        if let root = map.nodes.first(where: { $0.parentId == nil }) {
             selectedMindMapNodeRef = (map.id, root.id)
         }
         document.modifiedAt = Date()

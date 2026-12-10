@@ -328,8 +328,8 @@ public struct CompassOverlayView: View {
             dashPattern: dashPattern,
             color: strokeColor,
             baseWidth: w,
-            segments: segs,
-            pageIndex: pageIndex
+            pageIndex: pageIndex,
+            segments: segs
         )
         onCommitArcStroke(stroke)
     }
