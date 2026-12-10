@@ -142,6 +142,21 @@ public struct FlatBufferReader: Sendable {
             return values
         }
 
+        public func pointF32Vector(slot index: Int) -> [(Double, Double)] {
+            guard let vecStart = indirectOffset(slot: index),
+                  let count = reader.u32(at: vecStart),
+                  count < 100_000 else { return [] }
+            var pts: [(Double, Double)] = []
+            pts.reserveCapacity(Int(count))
+            for i in 0..<Int(count) {
+                let base = vecStart + 4 + i * 8
+                if let x = reader.f32(at: base), let y = reader.f32(at: base + 4) {
+                    pts.append((Double(x), Double(y)))
+                }
+            }
+            return pts
+        }
+
         public func indirectTable(slot index: Int) -> Table? {
             guard let t = indirectOffset(slot: index) else { return nil }
             return reader.table(at: t)
@@ -167,8 +182,10 @@ public struct FlatBufferReader: Sendable {
     public func table(at offset: Int) -> Table? {
         guard let vRel = i32(at: offset) else { return nil }
         let voff = offset - Int(vRel)
-        guard let vsize = u16(at: voff), let tsize = u16(at: voff + 2), vsize >= 4 else { return nil }
-        let slotCount = (Int(vsize) - 4) / 2
+        // Notability emits `vsize == 2` for some empty payload tables (e.g., initial Page 1 CreatePage).
+        guard let vsize = u16(at: voff), let tsize = u16(at: voff + 2),
+              vsize >= 2, voff + Int(vsize) <= data.count else { return nil }
+        let slotCount = max(0, (Int(vsize) - 4) / 2)
         var slots: [Int] = []
         slots.reserveCapacity(slotCount)
         for i in 0..<slotCount {

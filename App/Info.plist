@@ -71,7 +71,7 @@
 		</dict>
 		<dict>
 			<key>CFBundleTypeName</key>
-			<string>Notability NTB Archive</string>
+			<string>Veritas Imported Archive</string>
 			<key>CFBundleTypeRole</key>
 			<string>Editor</string>
 			<key>LSHandlerRank</key>
@@ -83,7 +83,7 @@
 		</dict>
 		<dict>
 			<key>CFBundleTypeName</key>
-			<string>Notability Note Archive</string>
+			<string>Veritas Imported Note</string>
 			<key>CFBundleTypeRole</key>
 			<string>Editor</string>
 			<key>LSHandlerRank</key>
@@ -138,7 +138,7 @@
 				<string>com.pkware.zip-archive</string>
 			</array>
 			<key>UTTypeDescription</key>
-			<string>Notability Note Archive (.ntb)</string>
+			<string>Imported Archive</string>
 			<key>UTTypeIdentifier</key>
 			<string>com.gingerlabs.notability.ntb</string>
 			<key>UTTypeTagSpecification</key>
@@ -157,7 +157,7 @@
 				<string>com.pkware.zip-archive</string>
 			</array>
 			<key>UTTypeDescription</key>
-			<string>Notability Note Archive (.note)</string>
+			<string>Imported Note Archive</string>
 			<key>UTTypeIdentifier</key>
 			<string>com.gingerlabs.notability.notearchive</string>
 			<key>UTTypeTagSpecification</key>

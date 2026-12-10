@@ -350,7 +350,7 @@ public struct SettingsSheetView: View {
                 LabeledContent("Version", value: "V\(shortVer) (Build \(buildVer), Offline Local-First)")
                 LabeledContent("Ink Pipeline", value: "Custom UIKit 240Hz + Metal Vector")
                 LabeledContent("Handwriting Search", value: "On-Device Vision OCR + SQLite FTS5")
-                LabeledContent("Archive Formats", value: ".veritas, .ntb, .note, .pdf")
+                LabeledContent("Archive Formats", value: ".veritas, .pdf")
                 LabeledContent("Build Entitlements", value: "Zero Paid Entitlements (Sideloadly Ready)")
             }
 

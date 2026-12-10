@@ -755,7 +755,7 @@ public struct LibraryRootView: View {
                     Button {
                         showUniversalImportPicker = true
                     } label: {
-                        Label("Import (.ntb / .note / .veritas / .pdf)", systemImage: "square.and.arrow.down")
+                        Label("Import (.veritas / .pdf)", systemImage: "square.and.arrow.down")
                     }
                     Button {
                         sidebarDestination = .templates
@@ -810,7 +810,7 @@ public struct LibraryRootView: View {
 
                 quickActionCard(
                     title: "Import a file",
-                    subtitle: ".ntb, .note, .veritas, or .pdf",
+                    subtitle: ".veritas or .pdf",
                     icon: "square.and.arrow.down.fill",
                     tint: .green
                 ) {
@@ -1022,7 +1022,7 @@ public struct LibraryRootView: View {
             ContentUnavailableView(
                 "No Notes Yet",
                 systemImage: "doc.text",
-                description: Text("Tap + New above to create a note, whiteboard, or import a .ntb / .note / .pdf file.")
+                description: Text("Tap + New above to create a note, whiteboard, or import a .veritas / .pdf file.")
             )
             .padding(.top, 48)
         } else if isGridView {

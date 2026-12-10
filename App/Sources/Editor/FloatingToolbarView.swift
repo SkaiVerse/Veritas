@@ -395,8 +395,9 @@ public struct FloatingToolbarView: View {
             Button("Ink Calibration HUD") { onOpenCalibrationHUD() }
         } label: {
             Image(systemName: "arrow.up.left.and.arrow.down.right")
-                .font(.system(size: 16, weight: .medium))
+                .font(.system(size: 18, weight: .light))
                 .foregroundStyle(palette.pillIcon)
+                .frame(width: 24, height: 24)
                 .frame(width: 42, height: 40)
                 .contentShape(Rectangle())
         }
@@ -667,9 +668,9 @@ public struct FloatingToolbarView: View {
                         wave.addLine(to: CGPoint(x: size.width * 0.50, y: size.height * 0.72))
                         wave.addLine(to: CGPoint(x: size.width * 0.72, y: size.height * 0.30))
                         wave.addLine(to: CGPoint(x: size.width - 3, y: size.height * 0.64))
-                        ctx.stroke(wave, with: .foreground, style: StrokeStyle(lineWidth: 1.9, lineCap: .round, lineJoin: .round))
+                        ctx.stroke(wave, with: .foreground, style: StrokeStyle(lineWidth: 1.32, lineCap: .round, lineJoin: .round))
                     }
-                    .frame(width: 22, height: 20)
+                    .frame(width: 24, height: 24)
                     .foregroundStyle(palette.pillIcon)
                     .frame(width: 36, height: 36)
                     .contentShape(Rectangle())

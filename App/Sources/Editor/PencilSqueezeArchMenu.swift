@@ -139,7 +139,8 @@ public struct PencilSqueezeArchMenu: View {
                     onUndo()
                 } icon: {
                     Image(systemName: "arrow.uturn.backward")
-                        .font(.system(size: 18 * scale, weight: .semibold))
+                        .font(.system(size: 19 * scale, weight: .light))
+                        .frame(width: 24 * scale, height: 24 * scale)
                         .foregroundStyle(canUndo ? palette.pillIcon : palette.secondaryText.opacity(0.45))
                 }
                 .disabled(!canUndo)
@@ -153,8 +154,7 @@ public struct PencilSqueezeArchMenu: View {
                     }
                 } icon: {
                     ToolbarVectorIcon.pen
-                        .rotationEffect(.degrees(-135))
-                        .scaleEffect(scale * 0.96)
+                        .scaleEffect(scale)
                         .foregroundStyle(isPenActive ? palette.accentBlue : palette.pillIcon)
                 }
 
@@ -167,7 +167,7 @@ public struct PencilSqueezeArchMenu: View {
                     }
                 } icon: {
                     ToolbarVectorIcon.pencil
-                        .scaleEffect(scale * 0.96)
+                        .scaleEffect(scale)
                         .foregroundStyle(activeTool == .pencil ? palette.accentBlue : palette.pillIcon)
                 }
 
@@ -180,7 +180,7 @@ public struct PencilSqueezeArchMenu: View {
                     }
                 } icon: {
                     ToolbarVectorIcon.highlighter
-                        .scaleEffect(scale * 0.96)
+                        .scaleEffect(scale)
                         .foregroundStyle(activeTool == .highlighter ? palette.accentBlue : palette.pillIcon)
                 }
 
@@ -193,7 +193,7 @@ public struct PencilSqueezeArchMenu: View {
                     }
                 } icon: {
                     ToolbarVectorIcon.eraser
-                        .scaleEffect(scale * 0.96)
+                        .scaleEffect(scale)
                         .foregroundStyle(activeTool == .eraser ? palette.accentBlue : palette.pillIcon)
                 }
 
@@ -202,7 +202,7 @@ public struct PencilSqueezeArchMenu: View {
                     activeTool = .lasso
                 } icon: {
                     ToolbarVectorIcon.lasso
-                        .scaleEffect(scale * 0.96)
+                        .scaleEffect(scale)
                         .foregroundStyle(activeTool == .lasso ? palette.accentBlue : palette.pillIcon)
                 }
 
@@ -303,7 +303,7 @@ public struct PencilSqueezeArchMenu: View {
                         .overlay(Circle().stroke(palette.accentBlue.opacity(0.9), lineWidth: 1.5))
                         .frame(width: d, height: d)
                     Image(systemName: eraserMode == .whole ? "scribble" : "line.diagonal")
-                        .font(.system(size: 13.5 * scale, weight: .semibold))
+                        .font(.system(size: 15 * scale, weight: .light))
                         .foregroundStyle(palette.pillIcon)
                 }
                 .frame(width: 40 * scale, height: 40 * scale)
@@ -322,7 +322,7 @@ public struct PencilSqueezeArchMenu: View {
                         .overlay(Circle().stroke(!styleState.lassoBoxMode ? palette.accentBlue : palette.pillBorder, lineWidth: 1.5))
                         .frame(width: d, height: d)
                     Image(systemName: "lasso")
-                        .font(.system(size: 14 * scale, weight: .semibold))
+                        .font(.system(size: 15 * scale, weight: .light))
                         .foregroundStyle(!styleState.lassoBoxMode ? palette.accentBlue : palette.pillIcon)
                 }
                 .frame(width: 40 * scale, height: 40 * scale)
@@ -370,7 +370,7 @@ public struct PencilSqueezeArchMenu: View {
                         .overlay(Circle().stroke(styleState.lassoBoxMode ? palette.accentBlue : palette.pillBorder, lineWidth: 1.5))
                         .frame(width: d, height: d)
                     Image(systemName: "rectangle.dashed")
-                        .font(.system(size: 13.5 * scale, weight: .semibold))
+                        .font(.system(size: 15 * scale, weight: .light))
                         .foregroundStyle(styleState.lassoBoxMode ? palette.accentBlue : palette.pillIcon)
                 }
                 .frame(width: 40 * scale, height: 40 * scale)
@@ -588,7 +588,7 @@ public struct PencilSqueezeArchMenu: View {
                     .overlay(Circle().stroke(eraserMode == .whole ? palette.accentBlue : palette.pillBorder, lineWidth: 1.6))
                     .frame(width: d, height: d)
                 Image(systemName: "scribble")
-                    .font(.system(size: 14 * scale, weight: .semibold))
+                    .font(.system(size: 15 * scale, weight: .light))
                     .foregroundStyle(eraserMode == .whole ? palette.accentBlue : palette.pillIcon)
             }
         }
@@ -606,7 +606,7 @@ public struct PencilSqueezeArchMenu: View {
                     .overlay(Circle().stroke(eraserMode == .partial ? palette.accentBlue : palette.pillBorder, lineWidth: 1.6))
                     .frame(width: d, height: d)
                 Image(systemName: "line.diagonal")
-                    .font(.system(size: 14 * scale, weight: .semibold))
+                    .font(.system(size: 15 * scale, weight: .light))
                     .foregroundStyle(eraserMode == .partial ? palette.accentBlue : palette.pillIcon)
             }
         }
