@@ -1829,172 +1829,208 @@ public struct NoteEditorView: View {
     private func textBoxOverlaysLayer(lassoShiftedBoxes: Set<UUID>, zFilterBelowInk: Bool) -> some View {
         let inkZ = document.inkZOrder
         let attachedDragBoxes = directDraggedStickerID.map { attachedTextBoxIDs(for: [$0]) } ?? []
-        // B. Word-Style Continuous Type Blocks + UUID-safe bindings (zero index-out-of-range crashes!)
-        ForEach(document.textBoxes.filter { zFilterBelowInk ? ($0.zOrder < inkZ) : ($0.zOrder >= inkZ) }, id: \.id) { box in
-            let committedBoxRect = committedTextBoxOverrides[box.id]
-            let baseBoxRect = committedBoxRect ?? box.rect
-            let isDirectStickerChildMoving = committedBoxRect == nil && attachedDragBoxes.contains(box.id)
-            let isLassoMoving = committedBoxRect == nil && lassoShiftedBoxes.contains(box.id) && !box.isLocked
-            let dxCanvas = isDirectStickerChildMoving ? directStickerDragDelta.x : (isLassoMoving ? lassoDragTranslationCanvas.x : 0)
-            let dyCanvas = isDirectStickerChildMoving ? directStickerDragDelta.y : (isLassoMoving ? lassoDragTranslationCanvas.y : 0)
-            let tl = viewport.canvasToView(Vec2(baseBoxRect.x + dxCanvas, baseBoxRect.y + dyCanvas))
-            let w = max(48, CGFloat(baseBoxRect.width) * viewport.zoom)
-            let h = max(32, CGFloat(baseBoxRect.height) * viewport.zoom)
-            let isEditing = (editingTextBoxID == box.id)
-            let isSelectedBox = (selectedTextBoxID == box.id)
-            let displayCol = displayTextColor(for: box)
-
-            ZStack(alignment: .topLeading) {
-                if box.cornerRadius > 0.5 {
-                    RoundedRectangle(cornerRadius: CGFloat(box.cornerRadius) * viewport.zoom, style: .continuous)
-                        .fill(isPageBackgroundDark(atPageIndex: box.pageIndex) ? Color.white.opacity(0.06) : Color.black.opacity(0.035))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: CGFloat(box.cornerRadius) * viewport.zoom, style: .continuous)
-                                .stroke(palette.cardBorder, lineWidth: 1)
-                        )
-                        .allowsHitTesting(false)
-                }
-
-                RichTextBoxHostView(
-                    text: textBoxBinding(id: box.id, keyPath: \.text, fallback: ""),
-                    fontFamily: textBoxBinding(id: box.id, keyPath: \.fontFamily, fallback: "Inter"),
-                    fontSize: textBoxBinding(id: box.id, keyPath: \.fontSize, fallback: 14.0),
-                    isBold: textBoxBinding(id: box.id, keyPath: \.isBold, fallback: false),
-                    isItalic: textBoxBinding(id: box.id, keyPath: \.isItalic, fallback: false),
-                    isUnderline: textBoxBinding(id: box.id, keyPath: \.isUnderline, fallback: false),
-                    textAlignmentRaw: textBoxBinding(id: box.id, keyPath: \.textAlignmentRaw, fallback: 0),
-                    isRTL: textBoxBinding(id: box.id, keyPath: \.isRTL, fallback: false),
-                    narrowMargins: textBoxBinding(id: box.id, keyPath: \.narrowMargins, fallback: true),
-                    color: textBoxBinding(id: box.id, keyPath: \.color, fallback: .black),
-                    isEditing: isEditing,
-                    isCentered: false,
-                    zoom: viewport.zoom,
-                    canvasWidth: box.rect.width,
-                    displayTextColor: displayCol,
-                    onMeasuredCanvasHeight: { measuredH in
-                        guard editingTextBoxID == box.id,
-                              let idx = document.textBoxes.firstIndex(where: { $0.id == box.id }),
-                              abs(document.textBoxes[idx].rect.height - measuredH) > 4.0 else { return }
-                        document.textBoxes[idx].rect.height = measuredH
-                    },
-                    onCommit: {
-                        guard document.textBoxes.contains(where: { $0.id == box.id }) else { return }
-                        document.modifiedAt = Date()
-                        onSaveDocument(document)
-                    },
-                    onEndEditing: {
-                        let closedID = box.id
-                        DispatchQueue.main.async {
-                            if editingTextBoxID == closedID {
-                                editingTextBoxID = nil
-                            }
-                            let latestText = document.textBoxes.first(where: { $0.id == closedID })?.text ?? ""
-                            let isEmptyText = latestText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            if isEmptyText {
-                                document.textBoxes.removeAll { $0.id == closedID }
-                                if selectedTextBoxID == closedID { selectedTextBoxID = nil }
-                            } else if let idx = document.textBoxes.firstIndex(where: { $0.id == closedID }) {
-                                scheduleOCRAndSave(pageIndex: document.textBoxes[idx].pageIndex)
-                            }
-                        }
-                    }
-                )
-
-                if isSelectedBox && !isEditing {
-                    RoundedRectangle(cornerRadius: max(4, CGFloat(box.cornerRadius) * viewport.zoom), style: .continuous)
-                        .stroke(box.isLocked ? Color.orange : palette.accentBlue, style: StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
-                        .allowsHitTesting(false)
-
-                    if box.isLocked {
-                        Image(systemName: "lock.fill")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(.white)
-                            .padding(4)
-                            .background(Color.orange, in: Circle())
-                            .position(x: w - 6, y: 6)
-                            .allowsHitTesting(false)
-                    } else {
-                        Circle()
-                            .fill(Color.white)
-                            .overlay(Circle().stroke(palette.accentBlue, lineWidth: 2))
-                            .frame(width: 14, height: 14)
-                            .contentShape(Circle().inset(by: -12))
-                            .gesture(
-                                DragGesture(minimumDistance: 2, coordinateSpace: .named("EditorCanvasSpace"))
-                                    .onChanged { val in
-                                        if textBoxWidthDragStart == nil {
-                                            pushUndoSnapshot()
-                                            textBoxWidthDragStart = (box.id, box.rect.width)
-                                        }
-                                        guard let start = textBoxWidthDragStart,
-                                              start.id == box.id,
-                                              let idx = document.textBoxes.firstIndex(where: { $0.id == box.id }) else { return }
-                                        let dx = Double(val.translation.width / viewport.zoom)
-                                        document.textBoxes[idx].rect.width = max(90.0, start.width + dx)
-                                    }
-                                    .onEnded { _ in
-                                        textBoxWidthDragStart = nil
-                                        document.modifiedAt = Date()
-                                        onSaveDocument(document)
-                                    }
-                            )
-                            .position(x: w, y: h * 0.5)
-                    }
-                }
-            }
-            .frame(width: w, height: h)
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 5, coordinateSpace: .named("EditorCanvasSpace"))
-                    .onChanged { val in
-                        guard isSelectedBox, !isEditing, !box.isLocked else { return }
-                        if imageDragStartRect == nil {
-                            pushUndoSnapshot()
-                            imageDragStartRect = box.rect
-                        }
-                        if let base = imageDragStartRect,
-                           let idx = document.textBoxes.firstIndex(where: { $0.id == box.id }) {
-                            document.textBoxes[idx].rect.x = base.x + Double(val.translation.width / viewport.zoom)
-                            document.textBoxes[idx].rect.y = base.y + Double(val.translation.height / viewport.zoom)
-                        }
-                    }
-                    .onEnded { _ in
-                        if imageDragStartRect != nil {
-                            if let idx = document.textBoxes.firstIndex(where: { $0.id == box.id }) {
-                                StickerMiniCanvasAttachmentHelper.attachTextBoxIfEligible(
-                                    &document.textBoxes[idx],
-                                    in: document.stickers,
-                                    inkZOrder: document.inkZOrder,
-                                    layoutMode: document.layoutMode
-                                )
-                            }
-                            imageDragStartRect = nil
-                            document.modifiedAt = Date()
-                            onSaveDocument(document)
-                        }
-                    }
+        let boxes = document.textBoxes.filter { zFilterBelowInk ? ($0.zOrder < inkZ) : ($0.zOrder >= inkZ) }
+        ForEach(boxes, id: \.id) { box in
+            textBoxOverlayItem(
+                box: box,
+                attachedDragBoxes: attachedDragBoxes,
+                lassoShiftedBoxes: lassoShiftedBoxes
             )
-            .onTapGesture(count: 2) {
-                if activeTool == .textBox || isSelectedBox || isEditing {
-                    selectedShapeID = nil
-                    selectedTextBoxID = box.id
-                    editingTextBoxID = box.id
-                }
+        }
+    }
+
+    @ViewBuilder
+    private func textBoxOverlayItem(
+        box: NoteTextBox,
+        attachedDragBoxes: Set<UUID>,
+        lassoShiftedBoxes: Set<UUID>
+    ) -> some View {
+        let committedBoxRect = committedTextBoxOverrides[box.id]
+        let baseBoxRect = committedBoxRect ?? box.rect
+        let isDirectStickerChildMoving = committedBoxRect == nil && attachedDragBoxes.contains(box.id)
+        let isLassoMoving = committedBoxRect == nil && lassoShiftedBoxes.contains(box.id) && !box.isLocked
+        let dxCanvas = isDirectStickerChildMoving ? directStickerDragDelta.x : (isLassoMoving ? lassoDragTranslationCanvas.x : 0)
+        let dyCanvas = isDirectStickerChildMoving ? directStickerDragDelta.y : (isLassoMoving ? lassoDragTranslationCanvas.y : 0)
+        let tl = viewport.canvasToView(Vec2(baseBoxRect.x + dxCanvas, baseBoxRect.y + dyCanvas))
+        let w = max(48, CGFloat(baseBoxRect.width) * viewport.zoom)
+        let h = max(32, CGFloat(baseBoxRect.height) * viewport.zoom)
+        let isEditing = (editingTextBoxID == box.id)
+        let isSelectedBox = (selectedTextBoxID == box.id)
+        let displayCol = displayTextColor(for: box)
+
+        ZStack(alignment: .topLeading) {
+            if box.cornerRadius > 0.5 {
+                RoundedRectangle(cornerRadius: CGFloat(box.cornerRadius) * viewport.zoom, style: .continuous)
+                    .fill(isPageBackgroundDark(atPageIndex: box.pageIndex) ? Color.white.opacity(0.06) : Color.black.opacity(0.035))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: CGFloat(box.cornerRadius) * viewport.zoom, style: .continuous)
+                            .stroke(palette.cardBorder, lineWidth: 1)
+                    )
+                    .allowsHitTesting(false)
             }
-            .onTapGesture {
-                if activeTool == .textBox || isEditing {
-                    selectedShapeID = nil
-                    if isSelectedBox {
-                        editingTextBoxID = box.id
-                    } else {
-                        selectedTextBoxID = box.id
+
+            RichTextBoxHostView(
+                text: textBoxBinding(id: box.id, keyPath: \.text, fallback: ""),
+                fontFamily: textBoxBinding(id: box.id, keyPath: \.fontFamily, fallback: "Inter"),
+                fontSize: textBoxBinding(id: box.id, keyPath: \.fontSize, fallback: 14.0),
+                isBold: textBoxBinding(id: box.id, keyPath: \.isBold, fallback: false),
+                isItalic: textBoxBinding(id: box.id, keyPath: \.isItalic, fallback: false),
+                isUnderline: textBoxBinding(id: box.id, keyPath: \.isUnderline, fallback: false),
+                textAlignmentRaw: textBoxBinding(id: box.id, keyPath: \.textAlignmentRaw, fallback: 0),
+                isRTL: textBoxBinding(id: box.id, keyPath: \.isRTL, fallback: false),
+                narrowMargins: textBoxBinding(id: box.id, keyPath: \.narrowMargins, fallback: true),
+                color: textBoxBinding(id: box.id, keyPath: \.color, fallback: .black),
+                isEditing: isEditing,
+                isCentered: false,
+                zoom: viewport.zoom,
+                canvasWidth: box.rect.width,
+                displayTextColor: displayCol,
+                onMeasuredCanvasHeight: { measuredH in
+                    guard editingTextBoxID == box.id,
+                          let idx = document.textBoxes.firstIndex(where: { $0.id == box.id }),
+                          abs(document.textBoxes[idx].rect.height - measuredH) > 4.0 else { return }
+                    document.textBoxes[idx].rect.height = measuredH
+                },
+                onCommit: {
+                    guard document.textBoxes.contains(where: { $0.id == box.id }) else { return }
+                    document.modifiedAt = Date()
+                    onSaveDocument(document)
+                },
+                onEndEditing: {
+                    let closedID = box.id
+                    DispatchQueue.main.async {
+                        if editingTextBoxID == closedID {
+                            editingTextBoxID = nil
+                        }
+                        let latestText = document.textBoxes.first(where: { $0.id == closedID })?.text ?? ""
+                        let isEmptyText = latestText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        if isEmptyText {
+                            document.textBoxes.removeAll { $0.id == closedID }
+                            if selectedTextBoxID == closedID { selectedTextBoxID = nil }
+                        } else if let idx = document.textBoxes.firstIndex(where: { $0.id == closedID }) {
+                            scheduleOCRAndSave(pageIndex: document.textBoxes[idx].pageIndex)
+                        }
                     }
                 }
+            )
+
+            if isSelectedBox && !isEditing {
+                RoundedRectangle(cornerRadius: max(4, CGFloat(box.cornerRadius) * viewport.zoom), style: .continuous)
+                    .stroke(box.isLocked ? Color.orange : palette.accentBlue, style: StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
+                    .allowsHitTesting(false)
+
+                if box.isLocked {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(4)
+                        .background(Color.orange, in: Circle())
+                        .position(x: w - 6, y: 6)
+                        .allowsHitTesting(false)
+                } else {
+                    Circle()
+                        .fill(Color.white)
+                        .overlay(Circle().stroke(palette.accentBlue, lineWidth: 2))
+                        .frame(width: 14, height: 14)
+                        .contentShape(Circle().inset(by: -12))
+                        .gesture(
+                            DragGesture(minimumDistance: 2, coordinateSpace: .named("EditorCanvasSpace"))
+                                .onChanged { val in
+                                    handleTextBoxWidthDragChanged(box: box, translationWidth: val.translation.width)
+                                }
+                                .onEnded { _ in
+                                    textBoxWidthDragStart = nil
+                                    document.modifiedAt = Date()
+                                    onSaveDocument(document)
+                                }
+                        )
+                        .position(x: w, y: h * 0.5)
+                }
             }
-            .allowsHitTesting(isEditing || isSelectedBox)
-            .position(x: tl.x + w * 0.5, y: tl.y + h * 0.5)
-            .zIndex(box.zOrder)
         }
+        .frame(width: w, height: h)
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 5, coordinateSpace: .named("EditorCanvasSpace"))
+                .onChanged { val in
+                    handleTextBoxDragChanged(
+                        box: box,
+                        isSelectedBox: isSelectedBox,
+                        isEditing: isEditing,
+                        translation: val.translation
+                    )
+                }
+                .onEnded { _ in
+                    handleTextBoxDragEnded(boxID: box.id)
+                }
+        )
+        .onTapGesture(count: 2) {
+            if activeTool == .textBox || isSelectedBox || isEditing {
+                selectedShapeID = nil
+                selectedTextBoxID = box.id
+                editingTextBoxID = box.id
+            }
+        }
+        .onTapGesture {
+            if activeTool == .textBox || isEditing {
+                selectedShapeID = nil
+                if isSelectedBox {
+                    editingTextBoxID = box.id
+                } else {
+                    selectedTextBoxID = box.id
+                }
+            }
+        }
+        .allowsHitTesting(isEditing || isSelectedBox)
+        .position(x: tl.x + w * 0.5, y: tl.y + h * 0.5)
+        .zIndex(box.zOrder)
+    }
+
+    private func handleTextBoxWidthDragChanged(box: NoteTextBox, translationWidth: CGFloat) {
+        if textBoxWidthDragStart == nil {
+            pushUndoSnapshot()
+            textBoxWidthDragStart = (box.id, box.rect.width)
+        }
+        guard let start = textBoxWidthDragStart,
+              start.id == box.id,
+              let idx = document.textBoxes.firstIndex(where: { $0.id == box.id }) else { return }
+        let dx = Double(translationWidth) / Double(viewport.zoom)
+        document.textBoxes[idx].rect.width = max(90.0, start.width + dx)
+    }
+
+    private func handleTextBoxDragChanged(
+        box: NoteTextBox,
+        isSelectedBox: Bool,
+        isEditing: Bool,
+        translation: CGSize
+    ) {
+        guard isSelectedBox, !isEditing, !box.isLocked else { return }
+        if imageDragStartRect == nil {
+            pushUndoSnapshot()
+            imageDragStartRect = box.rect
+        }
+        guard let base = imageDragStartRect,
+              let idx = document.textBoxes.firstIndex(where: { $0.id == box.id }) else { return }
+        let zoom = Double(viewport.zoom)
+        let dx = Double(translation.width) / zoom
+        let dy = Double(translation.height) / zoom
+        document.textBoxes[idx].rect.x = base.x + dx
+        document.textBoxes[idx].rect.y = base.y + dy
+    }
+
+    private func handleTextBoxDragEnded(boxID: UUID) {
+        guard imageDragStartRect != nil else { return }
+        if let idx = document.textBoxes.firstIndex(where: { $0.id == boxID }) {
+            StickerMiniCanvasAttachmentHelper.attachTextBoxIfEligible(
+                &document.textBoxes[idx],
+                in: document.stickers,
+                inkZOrder: document.inkZOrder,
+                layoutMode: document.layoutMode
+            )
+        }
+        imageDragStartRect = nil
+        document.modifiedAt = Date()
+        onSaveDocument(document)
     }
 
     @ViewBuilder
@@ -7859,7 +7895,7 @@ private struct PDFBackgroundCanvasLayer: UIViewRepresentable {
 
     final class Coordinator {
         var lastDocID: UUID?
-        var lastLayoutMode: DocumentLayoutMode?
+        var lastLayoutMode: CanvasLayoutMode?
         var lastPagesSignature: [String] = []
         var lastViewport = CanvasViewportTransform()
         var lastAssetDir: URL?
@@ -8318,7 +8354,7 @@ private enum StickerMiniCanvasAttachmentHelper {
         for point: Vec2,
         pageIndex: Int,
         in stickers: [StickerObject],
-        layoutMode: DocumentLayoutMode,
+        layoutMode: CanvasLayoutMode,
         excluding: Set<UUID> = []
     ) -> StickerObject? {
         stickers.reversed().first { st in
@@ -8332,7 +8368,7 @@ private enum StickerMiniCanvasAttachmentHelper {
         forRect rect: RectD,
         pageIndex: Int,
         in stickers: [StickerObject],
-        layoutMode: DocumentLayoutMode,
+        layoutMode: CanvasLayoutMode,
         excluding: Set<UUID> = []
     ) -> StickerObject? {
         let mid = Vec2(rect.midX, rect.midY)
@@ -8350,7 +8386,7 @@ private enum StickerMiniCanvasAttachmentHelper {
     static func attachStrokeIfEligible(
         _ stroke: inout InkStroke,
         in stickers: [StickerObject],
-        layoutMode: DocumentLayoutMode,
+        layoutMode: CanvasLayoutMode,
         excluding: Set<UUID> = []
     ) {
         if hasActiveSticker(stroke.parentStickerID, in: stickers) { return }
@@ -8366,7 +8402,7 @@ private enum StickerMiniCanvasAttachmentHelper {
     static func attachShapeIfEligible(
         _ shape: inout ShapeObject,
         in stickers: [StickerObject],
-        layoutMode: DocumentLayoutMode,
+        layoutMode: CanvasLayoutMode,
         excluding: Set<UUID> = []
     ) {
         if hasActiveSticker(shape.parentStickerID, in: stickers) { return }
@@ -8393,7 +8429,7 @@ private enum StickerMiniCanvasAttachmentHelper {
         _ box: inout NoteTextBox,
         in stickers: [StickerObject],
         inkZOrder: Double,
-        layoutMode: DocumentLayoutMode,
+        layoutMode: CanvasLayoutMode,
         excluding: Set<UUID> = []
     ) {
         if hasActiveSticker(box.parentStickerID, in: stickers) { return }

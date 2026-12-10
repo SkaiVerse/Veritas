@@ -422,7 +422,7 @@ public struct VeritasInlineWebView: View {
                         .padding(.horizontal, 6)
                         .padding(.vertical, 3)
                         .background(Color.white.opacity(0.18), in: Capsule())
-                        .frame(minWidth: 32, height: 28)
+                        .frame(minWidth: 32, minHeight: 28)
                         .contentShape(Rectangle())
                 }
 
@@ -863,7 +863,7 @@ public struct VeritasInlineVideoView: View {
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 3)
                                     .background(Color.white.opacity(0.18), in: Capsule())
-                                    .frame(minWidth: 32, height: 28)
+                                    .frame(minWidth: 32, minHeight: 28)
                                     .contentShape(Rectangle())
                             }
 
