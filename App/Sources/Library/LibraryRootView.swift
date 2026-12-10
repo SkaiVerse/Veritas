@@ -1721,6 +1721,7 @@ public struct LibraryRootView: View {
 
     private func persistManifest() {
         try? store.saveManifest(manifest)
+        backupManager.scheduleAutoSync(store: store, delay: 2.0)
     }
 }
 

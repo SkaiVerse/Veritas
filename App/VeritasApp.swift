@@ -25,6 +25,7 @@ public struct VeritasApp: App {
 
     public init() {
         AppLogManager.shared.installCrashHandlersAndLogLaunch()
+        PDFAndExportManager.cleanupAllInboxDuplicates()
         let store = VeritasLibraryStore()
         self.store = store
         self.ocrIndexer = VisionOCRIndexer()
@@ -165,12 +166,14 @@ public struct VeritasApp: App {
             try? store.saveDocument(doc)
             store.removeThumbnails(for: doc.id)
             try? store.saveManifest(manifest)
+            backupManager.scheduleAutoSync(store: store, delay: 1.5)
         } else {
             store.scheduleSaveDocument(doc, debounce: 0.25)
             DispatchQueue.global(qos: .utility).async { [store, id = doc.id] in
                 store.removeThumbnails(for: id)
             }
             store.scheduleSaveManifest(manifest, debounce: 0.45)
+            backupManager.scheduleAutoSync(store: store, delay: 2.5)
         }
     }
 

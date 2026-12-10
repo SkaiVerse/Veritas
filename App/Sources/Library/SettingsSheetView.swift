@@ -160,13 +160,13 @@ public struct SettingsSheetView: View {
             Section {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Image(systemName: "folder.badge.person.crop")
+                        Image(systemName: "externaldrive.badge.icloud")
                             .font(.title2)
                             .foregroundStyle(palette.accentBlue)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Files / iCloud Drive / Google Drive")
+                            Text("Connect to Drive / Files Folder")
                                 .font(.headline)
-                            Text(backupManager.destinationName.map { "Selected Folder: \($0)" } ?? "Choose any folder in the iPadOS Files app")
+                            Text(backupManager.destinationName.map { "Assigned Folder: \($0) (Auto-Sync On)" } ?? "Assign one folder in Google Drive, iCloud Drive, or Files")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -177,7 +177,7 @@ public struct SettingsSheetView: View {
                         .foregroundStyle(palette.accentBlue)
 
                     if let lastDate = backupManager.lastBackupDate {
-                        Text("Last backup: \(lastDate.formatted(date: .abbreviated, time: .shortened))")
+                        Text("Last synced: \(lastDate.formatted(date: .abbreviated, time: .shortened))")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
@@ -185,24 +185,10 @@ public struct SettingsSheetView: View {
                 .padding(.vertical, 4)
 
                 Button {
-                    backupManager.backupToAppDocumentsFolder(store: store)
-                } label: {
-                    Label("Back Up to Files App (On My iPad -> Veritas)", systemImage: "internaldrive")
-                }
-
-                Button {
-                    if let prepared = backupManager.prepareBackupStagingFolder(store: store) {
-                        pendingBackupExport = prepared
-                    }
-                } label: {
-                    Label("Save Backup Copy to iCloud / Drive / Files...", systemImage: "square.and.arrow.up.on.square")
-                }
-
-                Button {
                     showConnectFolderSheet = true
                 } label: {
                     Label(
-                        backupManager.destinationName == nil ? "Connect Auto-Sync Backup Folder..." : "Change Backup Folder...",
+                        backupManager.destinationName == nil ? "Connect Folder (Drive / iCloud / Files)..." : "Change Connected Folder...",
                         systemImage: "folder.badge.plus"
                     )
                 }
@@ -211,14 +197,14 @@ public struct SettingsSheetView: View {
                     Button {
                         backupManager.backupLibrary(store: store)
                     } label: {
-                        Label("Sync Notes, Assets & PDFs Now", systemImage: "arrow.clockwise.icloud")
+                        Label("Sync Now", systemImage: "arrow.clockwise")
                     }
 
                     Button {
                         let count = backupManager.restoreFromBackup(into: store)
                         onRestoreCompleted(count)
                     } label: {
-                        Label("Restore Notes & Assets from Folder", systemImage: "square.and.arrow.down")
+                        Label("Restore Notes from Folder", systemImage: "square.and.arrow.down")
                     }
 
                     Button("Disconnect Folder", role: .destructive) {
@@ -226,9 +212,31 @@ public struct SettingsSheetView: View {
                     }
                 }
             } header: {
-                Text("Offline & Sideload-Safe Backup (Notes + Assets + Subject PDFs)")
+                Text("Assigned Drive / Folder Sync")
             } footer: {
-                Text("Tip: 'Save Backup Copy' opens Files so you can export inside iCloud Drive or Google Drive. 'Connect Folder' links a folder once for 1-tap Sync & Restore.")
+                Text("Once you connect a folder, Veritas automatically saves your notes and imported PDFs there without creating duplicate backups inside the app folder.")
+            }
+
+            Section {
+                Button {
+                    if let prepared = backupManager.prepareBackupStagingFolder(store: store) {
+                        pendingBackupExport = prepared
+                    }
+                } label: {
+                    Label("Save Copy to Files / Drive...", systemImage: "square.and.arrow.up")
+                }
+
+                if backupManager.hasLegacyAppDocumentsBackup {
+                    Button(role: .destructive) {
+                        backupManager.removeLegacyAppDocumentsBackup()
+                    } label: {
+                        Label("Delete Old App-Folder Backup Copies", systemImage: "trash")
+                    }
+                }
+            } header: {
+                Text("Manual Export")
+            } footer: {
+                Text("Save a one-time backup copy directly to iCloud Drive, Google Drive, or On My iPad.")
             }
         }
         .sheet(isPresented: $showConnectFolderSheet) {

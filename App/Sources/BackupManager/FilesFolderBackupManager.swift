@@ -14,6 +14,7 @@ public final class FilesFolderBackupManager: ObservableObject {
     @Published public private(set) var statusMessage: String = "No custom folder selected (use Built-in Files or Connect Folder)"
     private var activePickerCoordinator: NativeFolderPickerCoordinator?
     private var isPresentingPicker = false
+    private var pendingAutoSyncWorkItem: DispatchWorkItem?
 
     public init() {
         restoreSavedFolderDisplayName()
@@ -77,8 +78,44 @@ public final class FilesFolderBackupManager: ObservableObject {
 
     public func markExportCompleted(count: Int, destinationLabel: String?) {
         lastBackupDate = Date()
-        statusMessage = "Exported \(count) notes & assets to \(destinationLabel ?? "Files")"
+        statusMessage = "Saved \(count) notes & assets to \(destinationLabel ?? "Files")"
+        cleanupBackupStagingFolder()
         AppLogManager.shared.log(.info, category: "BACKUP", "Exported VeritasBackup (\(count) notes) to Files")
+    }
+
+    public func cleanupBackupStagingFolder() {
+        let stagingRoot = FileManager.default.temporaryDirectory.appendingPathComponent("VeritasBackup", isDirectory: true)
+        if FileManager.default.fileExists(atPath: stagingRoot.path) {
+            try? FileManager.default.removeItem(at: stagingRoot)
+        }
+    }
+
+    /// Automatically syncs notes & PDFs to the user's connected Drive/Files folder after edits (no-op if disconnected).
+    public func scheduleAutoSync(store: VeritasLibraryStore, delay: TimeInterval = 2.0) {
+        guard destinationName != nil else { return }
+        pendingAutoSyncWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.backupLibrary(store: store)
+            }
+        }
+        pendingAutoSyncWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
+    public var hasLegacyAppDocumentsBackup: Bool {
+        guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return false }
+        let target = docs.appendingPathComponent("Backups/VeritasBackup", isDirectory: true)
+        return FileManager.default.fileExists(atPath: target.path)
+    }
+
+    public func removeLegacyAppDocumentsBackup() {
+        guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+        let backupsDir = docs.appendingPathComponent("Backups", isDirectory: true)
+        if FileManager.default.fileExists(atPath: backupsDir.path) {
+            try? FileManager.default.removeItem(at: backupsDir)
+            statusMessage = "Removed extra copies from app folder"
+        }
     }
 
     /// Presents UIDocumentPicker(forExporting:) so saving inside empty iCloud Drive / Google Drive folders works reliably.

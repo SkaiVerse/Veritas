@@ -5715,6 +5715,11 @@ public struct NoteEditorView: View {
             return
         }
 
+        if handlePDFAnnotationTapIfNeeded(at: canvasPt) {
+            pendingPasteCanvasPoint = nil
+            return
+        }
+
         if document.layoutMode == .whiteboard,
            let hitPDF = document.pages.last(where: { page in
                guard page.pdfAssetFilename != nil else { return false }
@@ -7507,6 +7512,97 @@ public struct NoteEditorView: View {
 
     private func whiteboardPDFRect(for page: VeritasPage) -> RectD {
         RectD(x: page.originX ?? 0.0, y: page.originY ?? 0.0, width: page.width, height: page.height)
+    }
+
+    private func canvasRect(forPageAt index: Int) -> RectD {
+        guard document.pages.indices.contains(index) else { return .zero }
+        let page = document.pages[index]
+        if document.layoutMode == .whiteboard {
+            return whiteboardPDFRect(for: page)
+        }
+        var cumY = 0.0
+        for i in 0..<index {
+            cumY += document.pages[i].height + 16.0
+        }
+        return RectD(x: 0.0, y: cumY, width: page.width, height: page.height)
+    }
+
+    private func handlePDFAnnotationTapIfNeeded(at canvasPt: Vec2) -> Bool {
+        for index in document.pages.indices.reversed() {
+            let page = document.pages[index]
+            guard let filename = page.pdfAssetFilename,
+                  let pdfPageIdx = page.pdfPageIndex else { continue }
+            let pageRect = canvasRect(forPageAt: index)
+            guard pageRect.width > 1, pageRect.height > 1, pageRect.contains(canvasPt) else { continue }
+
+            let pdfURL = assetDirectory.appendingPathComponent(filename)
+            guard let pdfDoc = PDFDocument(url: pdfURL),
+                  let pdfPage = pdfDoc.page(at: pdfPageIdx) else { continue }
+
+            let crop = pdfPage.bounds(for: .cropBox)
+            let isRotated = (pdfPage.rotation % 180 != 0)
+            let uprightW = max(1.0, Double(isRotated ? crop.height : crop.width))
+            let uprightH = max(1.0, Double(isRotated ? crop.width : crop.height))
+
+            let relX = (canvasPt.x - pageRect.x) / pageRect.width
+            let relY = (canvasPt.y - pageRect.y) / pageRect.height
+            let uprightPt = CGPoint(x: relX * uprightW, y: (1.0 - relY) * uprightH)
+            let displayTransform = pdfPage.transform(for: .cropBox)
+            let pdfPt = uprightPt.applying(displayTransform.inverted())
+
+            let annotations = pdfPage.annotations
+            for ann in annotations.reversed() {
+                let annType = (ann.type ?? "").lowercased()
+                let isLink = (annType == "link") || (ann.action != nil) || (ann.url != nil) || (ann.destination != nil)
+                guard isLink else { continue }
+                guard ann.bounds.insetBy(dx: -8, dy: -8).contains(pdfPt) else { continue }
+
+                if let dest = (ann.action as? PDFActionGoTo)?.destination ?? ann.destination,
+                   let targetPDFPage = dest.page {
+                    let targetPDFIdx = pdfDoc.index(for: targetPDFPage)
+                    if targetPDFIdx != NSNotFound,
+                       let targetVeritasIdx = document.pages.firstIndex(where: {
+                           $0.pdfAssetFilename == filename && $0.pdfPageIndex == targetPDFIdx
+                       }) {
+                        let destRect = canvasRect(forPageAt: targetVeritasIdx)
+                        var targetY = destRect.y
+                        let destPt = dest.point
+                        if destPt.x.isFinite && destPt.y.isFinite && abs(destPt.y) < 50_000 {
+                            let dCrop = targetPDFPage.bounds(for: .cropBox)
+                            let dRot = (targetPDFPage.rotation % 180 != 0)
+                            let dUprightH = max(1.0, Double(dRot ? dCrop.width : dCrop.height))
+                            let dTransformed = destPt.applying(targetPDFPage.transform(for: .cropBox))
+                            let relDestY = min(0.92, max(0.0, 1.0 - Double(dTransformed.y) / dUprightH))
+                            targetY = destRect.y + relDestY * destRect.height
+                        }
+
+                        if document.layoutMode == .whiteboard {
+                            let targetFocusRect = RectD(x: destRect.x, y: targetY, width: destRect.width, height: min(destRect.height, 260))
+                            jumpToCanvasRect(targetFocusRect)
+                        } else {
+                            currentPageIndex = targetVeritasIdx
+                            let cx = centeredOffsetX(for: containerSize.width)
+                            let targetOffsetY = max(76.0, containerSize.height * 0.16) - CGFloat(targetY) * viewport.zoom
+                            let targetVP = clampedViewport(
+                                CanvasViewportTransform(offset: CGPoint(x: cx, y: targetOffsetY), zoom: viewport.zoom),
+                                containerWidth: containerSize.width
+                            )
+                            withAnimation(.easeOut(duration: 0.26)) {
+                                viewport = targetVP
+                            }
+                        }
+                        showToast("Jumped to Page \(targetVeritasIdx + 1)")
+                        return true
+                    }
+                }
+
+                if let url = (ann.action as? PDFActionURL)?.url ?? ann.url {
+                    UIApplication.shared.open(url)
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     @ViewBuilder
@@ -10722,10 +10818,6 @@ private struct SecondarySplitPaneView: View {
 
 private struct PaperTemplateConfigSheet: View {
     @Binding var document: VeritasDocument
-    @Binding var settingsBinding: VeritasSettings
-    let store: VeritasLibraryStore
-    let ocrIndexer: VisionOCRIndexer
-    let audioManager: AudioSyncManager
     let palette: VeritasThemePalette
     @Environment(\.dismiss) private var dismiss
 

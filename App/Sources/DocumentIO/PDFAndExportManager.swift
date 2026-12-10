@@ -210,11 +210,28 @@ public enum PDFAndExportManager {
         return (doc, [:])
     }
 
-    /// Deletes redundant copies left inside the app's `Documents/Inbox` folder by "Open in..." so Files app shows no duplicate PDF.
+    /// Deletes redundant copies left inside the app's `Documents/Inbox` or `-Inbox` temp folders by "Open in..." / picker so Files app shows no duplicate PDF.
     public static func cleanupInboxDuplicateIfNeeded(url: URL) {
         let stdPath = url.standardizedFileURL.path
-        if stdPath.contains("/Documents/Inbox/") || stdPath.contains("\\Documents\\Inbox\\") {
+        let tmpRoot = FileManager.default.temporaryDirectory.standardizedFileURL.path
+        if stdPath.contains("/Documents/Inbox/") ||
+           stdPath.contains("\\Documents\\Inbox\\") ||
+           stdPath.contains("-Inbox/") ||
+           stdPath.hasPrefix(tmpRoot) {
             try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    /// Sweeps any leftover files inside `Documents/Inbox` on launch so LiveContainer / Files shows zero duplicate imports.
+    public static func cleanupAllInboxDuplicates() {
+        let fm = FileManager.default
+        guard let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+        let inbox = docs.appendingPathComponent("Inbox", isDirectory: true)
+        guard fm.fileExists(atPath: inbox.path) else { return }
+        if let items = try? fm.contentsOfDirectory(at: inbox, includingPropertiesForKeys: nil) {
+            for item in items {
+                try? fm.removeItem(at: item)
+            }
         }
     }
 
