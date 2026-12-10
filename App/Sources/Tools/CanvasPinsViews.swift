@@ -7,6 +7,7 @@ public struct CanvasPinsOverlayLayer: View {
     public let viewport: CanvasViewportTransform
     public let palette: VeritasThemePalette
     @Binding public var editingPinID: UUID?
+    public var containerSize: CGSize = CGSize(width: 1024, height: 768)
     public var lassoShiftedPinIDs: Set<UUID> = []
     public var lassoDragTranslation: Vec2 = .zero
     public var onDuplicate: ((UUID) -> Void)? = nil
@@ -20,6 +21,7 @@ public struct CanvasPinsOverlayLayer: View {
         viewport: CanvasViewportTransform,
         palette: VeritasThemePalette,
         editingPinID: Binding<UUID?>,
+        containerSize: CGSize = CGSize(width: 1024, height: 768),
         lassoShiftedPinIDs: Set<UUID> = [],
         lassoDragTranslation: Vec2 = .zero,
         onDuplicate: ((UUID) -> Void)? = nil,
@@ -30,6 +32,7 @@ public struct CanvasPinsOverlayLayer: View {
         self.viewport = viewport
         self.palette = palette
         self._editingPinID = editingPinID
+        self.containerSize = containerSize
         self.lassoShiftedPinIDs = lassoShiftedPinIDs
         self.lassoDragTranslation = lassoDragTranslation
         self.onDuplicate = onDuplicate
@@ -74,7 +77,7 @@ public struct CanvasPinsOverlayLayer: View {
                 .position(screenPos)
                 .contentShape(Rectangle().size(width: 60, height: 52))
                 .onTapGesture {
-                    editingPinID = pin.id
+                    editingPinID = (editingPinID == pin.id) ? nil : pin.id
                 }
                 .gesture(
                     DragGesture(minimumDistance: 4, coordinateSpace: .named("EditorCanvasSpace"))
@@ -97,33 +100,101 @@ public struct CanvasPinsOverlayLayer: View {
                             onSave()
                         }
                 )
-                .popover(isPresented: Binding(
-                    get: { editingPinID == pin.id },
-                    set: { if !$0 { editingPinID = nil } }
-                )) {
-                    if let idx = document.pins.firstIndex(where: { $0.id == pin.id }) {
-                        EditPinPopoverCard(
-                            pin: $document.pins[idx],
-                            palette: palette,
-                            currentCanvasZoom: Double(viewport.zoom),
-                            onDuplicate: onDuplicate.map { dup in { dup(pin.id) } },
-                            onRemove: {
-                                onPushUndo()
-                                document.pins.removeAll { $0.id == pin.id }
-                                editingPinID = nil
-                                document.modifiedAt = Date()
-                                onSave()
-                            },
-                            onDone: {
-                                editingPinID = nil
-                                document.modifiedAt = Date()
-                                onSave()
-                            }
-                        )
+            }
+
+            if let editID = editingPinID,
+               let activePin = document.pins.first(where: { $0.id == editID }) {
+                Color.black.opacity(0.001)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        editingPinID = nil
+                        document.modifiedAt = Date()
+                        onSave()
                     }
-                }
+                    .zIndex(100_018)
+
+                let pinScreen = viewport.canvasToView(activePin.position)
+                let cardPos = smartPopoverCenter(around: pinScreen, zoomLockExpanded: activePin.zoomLock)
+                EditPinPopoverCard(
+                    pin: Binding(
+                        get: { document.pins.first(where: { $0.id == editID }) ?? activePin },
+                        set: { updated in
+                            if let idx = document.pins.firstIndex(where: { $0.id == editID }) {
+                                document.pins[idx] = updated
+                            }
+                        }
+                    ),
+                    palette: palette,
+                    currentCanvasZoom: Double(viewport.zoom),
+                    onDuplicate: onDuplicate.map { dup in { dup(editID) } },
+                    onRemove: {
+                        onPushUndo()
+                        editingPinID = nil
+                        DispatchQueue.main.async {
+                            document.pins.removeAll { $0.id == editID }
+                            document.modifiedAt = Date()
+                            onSave()
+                        }
+                    },
+                    onDone: {
+                        editingPinID = nil
+                        document.modifiedAt = Date()
+                        onSave()
+                    }
+                )
+                .background(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(palette.pillBackground)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .stroke(palette.pillBorder, lineWidth: 1)
+                )
+                .shadow(color: .black.opacity(0.32), radius: 16, y: 6)
+                .position(cardPos)
+                .zIndex(100_020)
             }
         }
+    }
+
+    private func smartPopoverCenter(around pinScreen: CGPoint, zoomLockExpanded: Bool) -> CGPoint {
+        let cardW: CGFloat = 300
+        let cardH: CGFloat = zoomLockExpanded ? 470 : 420
+        let marginX: CGFloat = 14
+        let marginTop: CGFloat = 62
+        let marginBottom: CGFloat = 16
+        let clearance: CGFloat = 28
+
+        let viewW = max(containerSize.width, 360)
+        let viewH = max(containerSize.height, 560)
+        let minCenterX = marginX + cardW * 0.5
+        let maxCenterX = max(minCenterX, viewW - marginX - cardW * 0.5)
+        let minCenterY = marginTop + cardH * 0.5
+        let maxCenterY = max(minCenterY, viewH - marginBottom - cardH * 0.5)
+
+        let fitsRight = (pinScreen.x + clearance + cardW) <= (viewW - marginX)
+        let fitsLeft = (pinScreen.x - clearance - cardW) >= marginX
+
+        let chosenX: CGFloat
+        var chosenY: CGFloat = min(max(pinScreen.y, minCenterY), maxCenterY)
+        if fitsRight {
+            chosenX = pinScreen.x + clearance + cardW * 0.5
+        } else if fitsLeft {
+            chosenX = pinScreen.x - clearance - cardW * 0.5
+        } else {
+            chosenX = min(max(pinScreen.x, minCenterX), maxCenterX)
+            let fitsBelow = (pinScreen.y + clearance + cardH) <= (viewH - marginBottom)
+            if fitsBelow {
+                chosenY = pinScreen.y + clearance + cardH * 0.5
+            } else {
+                chosenY = max(minCenterY, pinScreen.y - clearance - cardH * 0.5)
+            }
+        }
+        return CGPoint(
+            x: min(max(chosenX, minCenterX), maxCenterX),
+            y: min(max(chosenY, minCenterY), maxCenterY)
+        )
     }
 
     private func pinContrastForeground(for color: ColorRGBA) -> Color {

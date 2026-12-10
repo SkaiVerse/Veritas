@@ -334,6 +334,7 @@ public struct NoteEditorView: View {
 
     public var body: some View {
         let base = splitPaneContainerView
+            .ignoresSafeArea(.all, edges: .bottom)
             .background(palette.libraryBackground.ignoresSafeArea())
             .preferredColorScheme(palette.isDark ? .dark : .light)
             .statusBarHidden(!settings.showStatusBarInEditor)
@@ -423,6 +424,14 @@ public struct NoteEditorView: View {
                         lassoBoxMode: styleState.lassoBoxMode,
                         calibrationPreset: calibrationPreset,
                         settings: settings,
+                        isPrimaryTextDoc: document.layoutMode == .textDocument,
+                        activeToolBinding: $activeTool,
+                        isRulerVisibleBinding: $showRulerPersistent,
+                        isCompassVisibleBinding: $showCompassOverlay,
+                        eraserModeBinding: $eraserMode,
+                        eraserRadiusBinding: $eraserRadius,
+                        styleStateBinding: $styleState,
+                        calibrationPresetBinding: $calibrationPreset,
                         isFocusedPane: focusedSplitPaneIsSecondary,
                         canUndoExternal: $canSplitUndo,
                         canRedoExternal: $canSplitRedo,
@@ -433,6 +442,9 @@ public struct NoteEditorView: View {
                         },
                         onSaveDebounced: { updated in
                             store.scheduleSaveDocument(updated, debounce: 0.35)
+                        },
+                        onOpenSettings: {
+                            onOpenSettings()
                         },
                         onSwapWithPrimary: {
                             guard let currentSec = secondaryDocument else { return }
@@ -905,6 +917,7 @@ public struct NoteEditorView: View {
                         editingCell: $editingTableCell,
                         selectedNodeRef: $selectedMindMapNodeRef,
                         editingPinID: $editingPinID,
+                        containerSize: geo.size,
                         lassoShiftedMindMapIDs: Set(lassoSelectedMindMapIDs),
                         lassoShiftedPinIDs: Set(lassoSelectedPinIDs),
                         lassoDragTranslation: lassoDragTranslationCanvas,
@@ -1492,7 +1505,8 @@ public struct NoteEditorView: View {
                     filterElementsAboveInk: nil,
                     includePattern: false,
                     includeElements: true,
-                    onlyItemID: sh.id
+                    onlyItemID: sh.id,
+                    editingShapeLabelID: editingShapeLabelID
                 )
                 .zIndex(sh.zOrder)
             }
@@ -1561,7 +1575,8 @@ public struct NoteEditorView: View {
                 filterElementsAboveInk: false,
                 includePattern: false,
                 includeElements: true,
-                filterExactZOrder: inkZ
+                filterExactZOrder: inkZ,
+                editingShapeLabelID: editingShapeLabelID
             )
             .zIndex(inkZ)
 
@@ -1597,6 +1612,7 @@ public struct NoteEditorView: View {
                     lassoShiftedTapeIDs: shiftedTapes,
                     lassoDragTranslation: activeElementDelta,
                     committedShapeOverrides: lassoCommittedShapeOverrides,
+                    editingShapeLabelID: editingShapeLabelID,
                     filterElementsAboveInk: true,
                     includePattern: false,
                     includeElements: true,
@@ -2139,7 +2155,7 @@ public struct NoteEditorView: View {
                                         onSaveDocument(document)
                                     }
                                 )
-                                .frame(width: max(36, w - 16), height: max(24, h - 16))
+                                .frame(width: max(36, w - 16))
                                 .clipped()
                             } else if isSel && (shape.labelText ?? "").isEmpty {
                                 Text("Add text")
@@ -2165,6 +2181,9 @@ public struct NoteEditorView: View {
                                         .allowsHitTesting(false)
                                 } else {
                                     shapeResizeHandles(shape: shape, width: w, height: h)
+                                    if editingShapeLabelID != shapeID {
+                                        shapeChainDirectionalHandles(shape: shape, width: w, height: h)
+                                    }
                                     shapeRotateKnob(shape: shape, width: w, height: h, centerScreen: CGPoint(x: tl.x + w * 0.5, y: tl.y + h * 0.5))
                                 }
                             }
@@ -2750,13 +2769,43 @@ public struct NoteEditorView: View {
     }
 
     @ViewBuilder
+    private func shapeChainDirectionalHandles(shape: ShapeObject, width: CGFloat, height: CGFloat) -> some View {
+        let shapeID = shape.id
+        let isRotatableClosed = shape.kind != .arrow && shape.kind != .connector
+        if isRotatableClosed {
+            let specs: [(ShapeChainDirection, String, CGFloat, CGFloat)] = [
+                (.up, "arrow.up", width * 0.5, -20),
+                (.right, "arrow.right", width + 20, height * 0.5),
+                (.down, "arrow.down", width * 0.5, height + 20),
+                (.left, "arrow.left", -20, height * 0.5)
+            ]
+            ForEach(Array(specs.enumerated()), id: \.offset) { _, spec in
+                Button {
+                    chainNewShapeFrom(shapeID: shapeID, direction: spec.0)
+                } label: {
+                    Image(systemName: spec.1)
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 24, height: 24)
+                        .background(palette.accentBlue, in: Circle())
+                        .overlay(Circle().stroke(Color.white, lineWidth: 1.5))
+                        .shadow(color: .black.opacity(0.24), radius: 3, y: 1)
+                }
+                .buttonStyle(.plain)
+                .contentShape(Circle().inset(by: -8))
+                .position(x: spec.2, y: spec.3)
+            }
+        }
+    }
+
+    @ViewBuilder
     private func shapeRotateKnob(shape: ShapeObject, width: CGFloat, height: CGFloat, centerScreen: CGPoint) -> some View {
         let shapeID = shape.id
         ZStack {
             Rectangle()
                 .fill(palette.accentBlue.opacity(0.65))
-                .frame(width: 1.5, height: 18)
-                .position(x: width * 0.5, y: height + 9)
+                .frame(width: 1.5, height: 14)
+                .position(x: width * 0.5, y: height + 36)
                 .allowsHitTesting(false)
 
             Image(systemName: "arrow.triangle.2.circlepath")
@@ -2791,8 +2840,100 @@ public struct NoteEditorView: View {
                             commitDirectShapeTransform(shapeID: shapeID)
                         }
                 )
-                .position(x: width * 0.5, y: height + 26)
+                .position(x: width * 0.5, y: height + 49)
         }
+    }
+
+    private enum ShapeChainDirection {
+        case up, right, down, left
+    }
+
+    private func chainNewShapeFrom(shapeID: UUID, direction: ShapeChainDirection) {
+        guard let source = document.shapes.first(where: { $0.id == shapeID }),
+              source.kind != .arrow && source.kind != .connector else { return }
+        pushUndoSnapshot()
+
+        let localDir: Vec2
+        let halfExtent: Double
+        switch direction {
+        case .up:
+            localDir = Vec2(0, -1)
+            halfExtent = source.rect.height * 0.5
+        case .right:
+            localDir = Vec2(1, 0)
+            halfExtent = source.rect.width * 0.5
+        case .down:
+            localDir = Vec2(0, 1)
+            halfExtent = source.rect.height * 0.5
+        case .left:
+            localDir = Vec2(-1, 0)
+            halfExtent = source.rect.width * 0.5
+        }
+
+        let cosR = cos(source.rotation)
+        let sinR = sin(source.rotation)
+        let dir = Vec2(
+            localDir.x * cosR - localDir.y * sinR,
+            localDir.x * sinR + localDir.y * cosR
+        )
+        let gap = 64.0
+        let sourceCenter = Vec2(
+            source.rect.x + source.rect.width * 0.5,
+            source.rect.y + source.rect.height * 0.5
+        )
+        let arrowStart = sourceCenter + Vec2(dir.x * halfExtent, dir.y * halfExtent)
+        let arrowEnd = arrowStart + Vec2(dir.x * gap, dir.y * gap)
+        let newCenter = arrowEnd + Vec2(dir.x * halfExtent, dir.y * halfExtent)
+
+        let connector = ShapeObject(
+            kind: .arrow,
+            rect: arrowBoundingRect(start: arrowStart, end: arrowEnd, control: nil),
+            strokeColor: source.strokeColor,
+            fillColor: nil,
+            strokeWidth: max(2.0, source.strokeWidth),
+            dashPattern: source.dashPattern,
+            pageIndex: source.pageIndex,
+            lineStart: arrowStart,
+            lineEnd: arrowEnd,
+            toolKind: source.toolKind,
+            zOrder: source.zOrder - 0.1
+        )
+        let newRect = RectD(
+            x: newCenter.x - source.rect.width * 0.5,
+            y: newCenter.y - source.rect.height * 0.5,
+            width: source.rect.width,
+            height: source.rect.height
+        )
+        var nextShape = ShapeObject(
+            kind: source.kind,
+            rect: newRect,
+            rotation: source.rotation,
+            strokeColor: source.strokeColor,
+            fillColor: source.fillColor,
+            strokeWidth: source.strokeWidth,
+            dashPattern: source.dashPattern,
+            pageIndex: source.pageIndex,
+            labelText: nil,
+            customVertices: source.customVertices,
+            polygonSides: source.polygonSides,
+            cornerRadius: source.cornerRadius,
+            isLocked: false,
+            toolKind: source.toolKind,
+            zOrder: source.zOrder,
+            parentStickerID: source.parentStickerID
+        )
+        StickerMiniCanvasAttachmentHelper.attachShapeIfEligible(
+            &nextShape,
+            in: document.stickers,
+            layoutMode: document.layoutMode
+        )
+
+        document.shapes.append(connector)
+        document.shapes.append(nextShape)
+        selectedShapeID = nextShape.id
+        editingShapeLabelID = nil
+        document.modifiedAt = Date()
+        onSaveDocument(document)
     }
 
     private func arrowBoundingRect(start: Vec2, end: Vec2, control: Vec2?) -> RectD {
@@ -3640,8 +3781,30 @@ public struct NoteEditorView: View {
             }
             .buttonStyle(.plain)
 
-            // 6. More (Mirror H/V, Lock, Layer Order)
+            if let shape, shape.kind != .arrow && shape.kind != .connector {
+                Button {
+                    convertShapesToMindMap(rootShapeID: shapeID, explicitShapeIDs: nil)
+                } label: {
+                    Image(systemName: "point.3.connected.trianglepath.dotted")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(palette.accentBlue)
+                        .frame(width: 34, height: 34)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Turn connected shapes into Mind Map")
+            }
+
+            // 6. More (To Mind Map, Mirror H/V, Lock, Layer Order)
             Menu {
+                if let shape, shape.kind != .arrow && shape.kind != .connector {
+                    Button {
+                        convertShapesToMindMap(rootShapeID: shapeID, explicitShapeIDs: nil)
+                    } label: {
+                        Label("Turn into Mind Map", systemImage: "point.3.connected.trianglepath.dotted")
+                    }
+                    Divider()
+                }
                 Button("Mirror Horizontal") {
                     guard let i = document.shapes.firstIndex(where: { $0.id == shapeID }) else { return }
                     pushUndoSnapshot()
@@ -4717,6 +4880,28 @@ public struct NoteEditorView: View {
                 .help("Ungroup / detach attached text and drawings from sticker")
             }
 
+            let lassoConvertibleShapes = document.shapes.contains {
+                lassoSelectedShapeIDs.contains($0.id) && $0.kind != .arrow && $0.kind != .connector
+            }
+            if lassoConvertibleShapes {
+                Button {
+                    convertShapesToMindMap(rootShapeID: nil, explicitShapeIDs: Set(lassoSelectedShapeIDs))
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "point.3.connected.trianglepath.dotted")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text("Mind Map")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .foregroundStyle(palette.accentBlue)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(palette.accentBlue.opacity(0.12), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Convert selected shapes into an editable Mind Map")
+            }
+
             // 7. Rotate 90°
             Button { rotateLassoSelection(by: .pi * 0.5) } label: {
                 Image(systemName: "rotate.right")
@@ -4726,7 +4911,7 @@ public struct NoteEditorView: View {
             }
             .buttonStyle(.plain)
 
-            // 8. More (Convert to Text, Mirror H/V, Rotate 45°)
+            // 8. More (Convert to Text, Mind Map, Mirror H/V, Rotate 45°)
             Menu {
                 if !lassoSelectedStrokeIDs.isEmpty {
                     Button {
@@ -4734,6 +4919,15 @@ public struct NoteEditorView: View {
                     } label: {
                         Label("Convert to Text", systemImage: "textformat.abc")
                     }
+                }
+                if lassoConvertibleShapes {
+                    Button {
+                        convertShapesToMindMap(rootShapeID: nil, explicitShapeIDs: Set(lassoSelectedShapeIDs))
+                    } label: {
+                        Label("Convert Shapes to Mind Map", systemImage: "point.3.connected.trianglepath.dotted")
+                    }
+                }
+                if !lassoSelectedStrokeIDs.isEmpty || lassoConvertibleShapes {
                     Divider()
                 }
                 Button("Mirror Horizontal") { mirrorLassoSelection(horizontal: true) }
@@ -7161,6 +7355,196 @@ public struct NoteEditorView: View {
                 }
             }
         }
+    }
+
+    private func convertShapesToMindMap(rootShapeID: UUID?, explicitShapeIDs: Set<UUID>?) {
+        let closedShapes = document.shapes.filter { $0.kind != .arrow && $0.kind != .connector }
+        let connectors = document.shapes.filter { $0.kind == .arrow || $0.kind == .connector }
+        guard !closedShapes.isEmpty else { return }
+
+        func pointToRectDistance(_ p: Vec2, _ r: RectD) -> Double {
+            let cx = min(max(p.x, r.x), r.x + r.width)
+            let cy = min(max(p.y, r.y), r.y + r.height)
+            return hypot(p.x - cx, p.y - cy)
+        }
+
+        func nearestShape(to p: Vec2, within maxDist: Double, from candidates: [ShapeObject]) -> ShapeObject? {
+            var best: ShapeObject?
+            var bestD = maxDist
+            for s in candidates {
+                let d = pointToRectDistance(p, s.rect)
+                if d <= bestD {
+                    bestD = d
+                    best = s
+                }
+            }
+            return best
+        }
+
+        // Build adjacency across connectors/arrows
+        var directedEdges: [(from: UUID, to: UUID, connectorID: UUID)] = []
+        var undirectedAdj: [UUID: [UUID]] = [:]
+        let connectThreshold = 52.0
+        for conn in connectors {
+            guard let ls = conn.lineStart, let le = conn.lineEnd else { continue }
+            guard let src = nearestShape(to: ls, within: connectThreshold, from: closedShapes),
+                  let dst = nearestShape(to: le, within: connectThreshold, from: closedShapes),
+                  src.id != dst.id else { continue }
+            directedEdges.append((src.id, dst.id, conn.id))
+            undirectedAdj[src.id, default: []].append(dst.id)
+            undirectedAdj[dst.id, default: []].append(src.id)
+        }
+
+        var targetShapeIDs: Set<UUID> = []
+        if let explicit = explicitShapeIDs, !explicit.isEmpty {
+            targetShapeIDs = Set(closedShapes.filter { explicit.contains($0.id) }.map(\.id))
+        } else if let rid = rootShapeID {
+            var queue: [UUID] = [rid]
+            var seen: Set<UUID> = [rid]
+            while !queue.isEmpty {
+                let cur = queue.removeFirst()
+                for nxt in undirectedAdj[cur, default: []] where !seen.contains(nxt) {
+                    seen.insert(nxt)
+                    queue.append(nxt)
+                }
+            }
+            targetShapeIDs = seen
+        }
+
+        let chosenShapes = closedShapes.filter { targetShapeIDs.contains($0.id) }
+        guard !chosenShapes.isEmpty else { return }
+
+        // Choose root shape
+        let chosenByID = Dictionary(uniqueKeysWithValues: chosenShapes.map { ($0.id, $0) })
+        let incomingCounts: [UUID: Int] = directedEdges.reduce(into: [:]) { counts, edge in
+            if targetShapeIDs.contains(edge.from) && targetShapeIDs.contains(edge.to) {
+                counts[edge.to, default: 0] += 1
+            }
+        }
+        let chosenRootShape: ShapeObject = {
+            if let rid = rootShapeID, let direct = chosenByID[rid] {
+                return direct
+            }
+            let rootsWithNoIncoming = chosenShapes.filter { incomingCounts[$0.id, default: 0] == 0 }
+            let pool = rootsWithNoIncoming.isEmpty ? chosenShapes : rootsWithNoIncoming
+            return pool.min {
+                let ay = $0.rect.y + $0.rect.height * 0.5
+                let by = $1.rect.y + $1.rect.height * 0.5
+                if abs(ay - by) > 24 { return ay < by }
+                return $0.rect.x < $1.rect.x
+            } ?? chosenShapes[0]
+        }()
+
+        // Traverse BFS from chosenRootShape outward to assign parent-child links
+        var parentByShapeID: [UUID: UUID?] = [chosenRootShape.id: nil]
+        var order: [UUID] = [chosenRootShape.id]
+        var bfsQueue: [UUID] = [chosenRootShape.id]
+        while !bfsQueue.isEmpty {
+            let cur = bfsQueue.removeFirst()
+            var neighbors: [UUID] = directedEdges
+                .filter { $0.from == cur && targetShapeIDs.contains($0.to) }
+                .map(\.to)
+            for nb in undirectedAdj[cur, default: []] where targetShapeIDs.contains(nb) && !neighbors.contains(nb) {
+                neighbors.append(nb)
+            }
+            for nb in neighbors where parentByShapeID[nb] == nil && nb != chosenRootShape.id {
+                parentByShapeID[nb] = cur
+                order.append(nb)
+                bfsQueue.append(nb)
+            }
+        }
+        // Attach any disconnected selected shapes directly to root
+        for sh in chosenShapes where parentByShapeID[sh.id] == nil && sh.id != chosenRootShape.id {
+            parentByShapeID[sh.id] = chosenRootShape.id
+            order.append(sh.id)
+        }
+
+        // Collect all connector IDs linking chosen shapes + explicitly selected connectors
+        var removeIDs = targetShapeIDs
+        for edge in directedEdges where targetShapeIDs.contains(edge.from) && targetShapeIDs.contains(edge.to) {
+            removeIDs.insert(edge.connectorID)
+        }
+        if let explicit = explicitShapeIDs {
+            for c in connectors where explicit.contains(c.id) {
+                removeIDs.insert(c.id)
+            }
+        }
+
+        var consumedTextBoxIDs: Set<UUID> = []
+        var nodeIDByShapeID: [UUID: UUID] = [:]
+        for sid in order { nodeIDByShapeID[sid] = UUID() }
+
+        var nodes: [VeritasMindMapNode] = []
+        for (idx, sid) in order.enumerated() {
+            guard let sh = chosenByID[sid], let nodeID = nodeIDByShapeID[sid] else { continue }
+            let trimmedLabel = (sh.labelText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            var title = trimmedLabel
+            if title.isEmpty {
+                if let tb = document.textBoxes.first(where: { tb in
+                    !consumedTextBoxIDs.contains(tb.id) &&
+                    sh.rect.contains(Vec2(tb.rect.x + tb.rect.width * 0.5, tb.rect.y + tb.rect.height * 0.5))
+                }) {
+                    let tbText = tb.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !tbText.isEmpty {
+                        title = tbText
+                        consumedTextBoxIDs.insert(tb.id)
+                    }
+                }
+            }
+            if title.isEmpty {
+                title = (sid == chosenRootShape.id) ? "Central Idea" : "Topic \(idx)"
+            }
+            let style: Int = {
+                switch sh.kind {
+                case .circle: return 2
+                case .rectangle where sh.cornerRadius > 8: return 0
+                default: return 1
+                }
+            }()
+            let baseColor: ColorRGBA = {
+                if let fill = sh.fillColor, fill.a > 0.08 {
+                    return ColorRGBA(r: fill.r, g: fill.g, b: fill.b, a: 1.0)
+                }
+                if sh.strokeWidth > 0 && sh.strokeColor.a > 0.08 {
+                    return ColorRGBA(r: sh.strokeColor.r, g: sh.strokeColor.g, b: sh.strokeColor.b, a: 1.0)
+                }
+                return ColorRGBA(hex: "#006FFF")
+            }()
+            let parentShapeID = parentByShapeID[sid] ?? nil
+            let parentNodeID = parentShapeID.flatMap { nodeIDByShapeID[$0] }
+            nodes.append(
+                VeritasMindMapNode(
+                    id: nodeID,
+                    parentId: parentNodeID,
+                    text: title,
+                    position: Vec2(sh.rect.x + sh.rect.width * 0.5, sh.rect.y + sh.rect.height * 0.5),
+                    color: baseColor,
+                    shapeStyle: style,
+                    isCollapsed: false
+                )
+            )
+        }
+
+        guard !nodes.isEmpty, let rootNodeID = nodeIDByShapeID[chosenRootShape.id] else { return }
+
+        pushUndoSnapshot()
+        document.shapes.removeAll { removeIDs.contains($0.id) }
+        if !consumedTextBoxIDs.isEmpty {
+            document.textBoxes.removeAll { consumedTextBoxIDs.contains($0.id) }
+        }
+        let newMap = VeritasMindMapObject(
+            nodes: nodes,
+            pageIndex: chosenRootShape.pageIndex,
+            zOrder: max(document.inkZOrder + 2.0, 14.0)
+        )
+        document.mindMaps.append(newMap)
+        selectedShapeID = nil
+        editingShapeLabelID = nil
+        clearLassoSelection()
+        selectedMindMapNodeRef = VeritasMindMapNodeSelection(mapID: newMap.id, nodeID: rootNodeID)
+        document.modifiedAt = Date()
+        onSaveDocument(document)
+        showToast("Converted \(nodes.count) shapes into Mind Map")
     }
 
     private func playFirstAudioTrack(seekTo: Double?) {
@@ -9689,6 +10073,14 @@ private struct SecondarySplitPaneView: View {
     let lassoBoxMode: Bool
     let calibrationPreset: InkCalibrationPreset
     let settings: VeritasSettings
+    let isPrimaryTextDoc: Bool
+    @Binding var activeToolBinding: ActiveEditorTool
+    @Binding var isRulerVisibleBinding: Bool
+    @Binding var isCompassVisibleBinding: Bool
+    @Binding var eraserModeBinding: EraserMode
+    @Binding var eraserRadiusBinding: Double
+    @Binding var styleStateBinding: ToolbarToolStyleState
+    @Binding var calibrationPresetBinding: InkCalibrationPreset
     let isFocusedPane: Bool
     @Binding var canUndoExternal: Bool
     @Binding var canRedoExternal: Bool
@@ -9696,6 +10088,7 @@ private struct SecondarySplitPaneView: View {
     let externalRedoTrigger: Int
     let onFocusPane: () -> Void
     let onSaveDebounced: (VeritasDocument) -> Void
+    let onOpenSettings: () -> Void
     let onSwapWithPrimary: () -> Void
     let onClose: () -> Void
     var onTapSyncedAudio: (Double) -> Void = { _ in }
@@ -9777,15 +10170,27 @@ private struct SecondarySplitPaneView: View {
                     onCloseSplit: onClose
                 )
             } else {
-                ZStack(alignment: .topTrailing) {
-                    splitCanvasLayers
-                    splitHeaderPill
-                    VStack {
-                        Spacer()
-                        splitBottomActionPill
+                GeometryReader { sGeo in
+                    ZStack(alignment: .topTrailing) {
+                        splitCanvasLayers
+                            .frame(width: sGeo.size.width, height: sGeo.size.height)
+                            .ignoresSafeArea(.all, edges: .bottom)
+                        splitHeaderPill
+                        VStack(spacing: 8) {
+                            Spacer()
+                            splitBottomActionPill
+                            if isPrimaryTextDoc {
+                                splitFloatingToolbar(containerSize: sGeo.size)
+                                    .padding(.horizontal, 8)
+                                    .padding(.bottom, 12)
+                            }
+                        }
+                        .frame(width: sGeo.size.width, height: sGeo.size.height)
                     }
+                    .frame(width: sGeo.size.width, height: sGeo.size.height)
+                    .clipped()
                 }
-                .ignoresSafeArea(.keyboard, edges: .bottom)
+                .ignoresSafeArea(.all, edges: .bottom)
                 .overlay(
                     RoundedRectangle(cornerRadius: 2)
                         .stroke(isFocusedPane ? palette.accentBlue.opacity(0.45) : Color.clear, lineWidth: 2)
@@ -10397,6 +10802,27 @@ private struct SecondarySplitPaneView: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(palette.primaryText)
                 .lineLimit(1)
+            Divider().frame(height: 14).overlay(palette.pillBorder)
+            Button {
+                onFocusPane()
+                performSplitUndo()
+            } label: {
+                Image(systemName: "arrow.uturn.backward")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(undoStack.isEmpty ? palette.secondaryText.opacity(0.4) : palette.pillIcon)
+            }
+            .disabled(undoStack.isEmpty)
+            .help("Undo")
+            Button {
+                onFocusPane()
+                performSplitRedo()
+            } label: {
+                Image(systemName: "arrow.uturn.forward")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(redoStack.isEmpty ? palette.secondaryText.opacity(0.4) : palette.pillIcon)
+            }
+            .disabled(redoStack.isEmpty)
+            .help("Redo")
             Button { onSwapWithPrimary() } label: {
                 Image(systemName: "arrow.left.arrow.right")
                     .font(.caption.weight(.semibold))
@@ -10413,6 +10839,49 @@ private struct SecondarySplitPaneView: View {
         .background(palette.pillBackground, in: Capsule())
         .overlay(Capsule().stroke(isFocusedPane ? palette.accentBlue : palette.pillBorder, lineWidth: isFocusedPane ? 1.5 : 1))
         .padding(12)
+    }
+
+    private func splitFloatingToolbar(containerSize: CGSize) -> some View {
+        FloatingToolbarView(
+            activeTool: $activeToolBinding,
+            isRulerVisible: $isRulerVisibleBinding,
+            isCompassVisible: $isCompassVisibleBinding,
+            eraserMode: $eraserModeBinding,
+            eraserRadius: $eraserRadiusBinding,
+            styleState: $styleStateBinding,
+            calibrationPreset: $calibrationPresetBinding,
+            dockEdge: .constant(.bottom),
+            palette: palette,
+            isDarkPaper: document.paperColor.isDarkPaper,
+            contentMatchesTheme: contentMatchesTheme,
+            containerSize: containerSize,
+            isRecordingAudio: audioManager.isRecording,
+            onTogglePageManager: {},
+            onInsertAction: {},
+            onToggleAudioRecording: {},
+            onOpenEditorSettings: { onOpenSettings() },
+            onOpenCalibrationHUD: {},
+            onColorPickCustom: { swiftUIColor in
+                let uiColor = UIColor(swiftUIColor)
+                var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
+                uiColor.getRed(&r, green: &g, blue: &b, alpha: &a)
+                let picked = ColorRGBA(r: Double(r), g: Double(g), b: Double(b), a: Double(a))
+                switch activeToolBinding {
+                case .pencil: styleStateBinding.pencilColor = picked
+                case .highlighter: styleStateBinding.highlighterColor = ColorRGBA(r: Double(r), g: Double(g), b: Double(b), a: 0.42)
+                default: styleStateBinding.penColor = picked
+                }
+            },
+            onClearAllTapes: {
+                guard !document.tapes.isEmpty else { return }
+                pushSplitUndo()
+                document.tapes.removeAll()
+                document.modifiedAt = Date()
+                onSaveDebounced(document)
+                onToast("Cleared all tapes")
+            },
+            onDragDockStateChanged: nil
+        )
     }
 
     @ViewBuilder

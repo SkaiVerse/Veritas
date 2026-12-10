@@ -239,9 +239,16 @@ public struct SettingsSheetView: View {
                 Text("Save a one-time backup copy directly to iCloud Drive, Google Drive, or On My iPad.")
             }
         }
-        .sheet(isPresented: $showConnectFolderSheet) {
-            FolderPickerView { url in
+        .fileImporter(
+            isPresented: $showConnectFolderSheet,
+            allowedContentTypes: [.folder]
+        ) { result in
+            switch result {
+            case .success(let url):
                 backupManager.savePickedFolderBookmark(url: url)
+                backupManager.backupLibrary(store: store)
+            case .failure(let err):
+                AppLogManager.shared.log(.warning, category: "BACKUP", "Folder selection cancelled or failed: \(err.localizedDescription)")
             }
         }
         .sheet(isPresented: Binding(

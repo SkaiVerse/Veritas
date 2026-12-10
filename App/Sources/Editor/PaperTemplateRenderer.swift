@@ -27,6 +27,7 @@ public struct PaperCanvasUnderlayView: View {
     public let includeElements: Bool
     public let onlyItemID: UUID?
     public let filterExactZOrder: Double?
+    public let editingShapeLabelID: UUID?
 
     public init(
         document: VeritasDocument,
@@ -49,7 +50,8 @@ public struct PaperCanvasUnderlayView: View {
         includePattern: Bool = true,
         includeElements: Bool = true,
         onlyItemID: UUID? = nil,
-        filterExactZOrder: Double? = nil
+        filterExactZOrder: Double? = nil,
+        editingShapeLabelID: UUID? = nil
     ) {
         self.document = document
         self.palette = palette
@@ -72,6 +74,7 @@ public struct PaperCanvasUnderlayView: View {
         self.includeElements = includeElements
         self.onlyItemID = onlyItemID
         self.filterExactZOrder = filterExactZOrder
+        self.editingShapeLabelID = editingShapeLabelID
     }
 
     private var isPaperDark: Bool {
@@ -808,7 +811,7 @@ public struct PaperCanvasUnderlayView: View {
                     }
                 }
 
-                if let label = shape.labelText, !label.isEmpty {
+                if let label = shape.labelText, !label.isEmpty, shape.id != editingShapeLabelID {
                     let textCol: Color = {
                         if let fill = shape.fillColor {
                             let lum = 0.2126 * fill.r + 0.7152 * fill.g + 0.0722 * fill.b

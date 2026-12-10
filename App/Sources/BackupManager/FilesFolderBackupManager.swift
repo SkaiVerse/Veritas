@@ -9,12 +9,14 @@ import DocumentModel
 @MainActor
 public final class FilesFolderBackupManager: ObservableObject {
     private let bookmarkKey = "com.veritas.backup.folderBookmark"
+    private let fallbackPathKey = "com.veritas.backup.folderPathFallback"
     @Published public private(set) var destinationName: String?
     @Published public private(set) var lastBackupDate: Date?
     @Published public private(set) var statusMessage: String = "No custom folder selected (use Built-in Files or Connect Folder)"
     private var activePickerCoordinator: NativeFolderPickerCoordinator?
     private var isPresentingPicker = false
     private var pendingAutoSyncWorkItem: DispatchWorkItem?
+    private var activeFallbackURL: URL?
 
     public init() {
         restoreSavedFolderDisplayName()
@@ -203,6 +205,8 @@ public final class FilesFolderBackupManager: ObservableObject {
         defer {
             if accessed { url.stopAccessingSecurityScopedResource() }
         }
+        activeFallbackURL = url
+        UserDefaults.standard.set(url.path, forKey: fallbackPathKey)
         do {
             let bookmark: Data
             do {
@@ -224,13 +228,16 @@ public final class FilesFolderBackupManager: ObservableObject {
             statusMessage = "Connected to \(url.lastPathComponent)"
             AppLogManager.shared.log(.info, category: "BACKUP", "Connected backup folder: \(url.lastPathComponent)")
         } catch {
-            statusMessage = "Failed to save folder access: \(error.localizedDescription)"
-            AppLogManager.shared.log(.error, category: "BACKUP", "Bookmark save failed: \(error.localizedDescription)")
+            destinationName = url.lastPathComponent
+            statusMessage = "Connected to \(url.lastPathComponent) (session access)"
+            AppLogManager.shared.log(.warning, category: "BACKUP", "Bookmark fallback for \(url.lastPathComponent): \(error.localizedDescription)")
         }
     }
 
     public func clearBookmark() {
         UserDefaults.standard.removeObject(forKey: bookmarkKey)
+        UserDefaults.standard.removeObject(forKey: fallbackPathKey)
+        activeFallbackURL = nil
         destinationName = nil
         statusMessage = "Disconnected"
     }
@@ -351,23 +358,30 @@ public final class FilesFolderBackupManager: ObservableObject {
     }
 
     private func resolveBookmarkedURL() -> URL? {
-        guard let data = UserDefaults.standard.data(forKey: bookmarkKey) else { return nil }
-        var stale = false
-        do {
-            let url = try URL(
-                resolvingBookmarkData: data,
-                options: [],
-                relativeTo: nil,
-                bookmarkDataIsStale: &stale
-            )
-            if stale {
-                savePickedFolderBookmark(url: url)
+        if let data = UserDefaults.standard.data(forKey: bookmarkKey) {
+            var stale = false
+            do {
+                let url = try URL(
+                    resolvingBookmarkData: data,
+                    options: [],
+                    relativeTo: nil,
+                    bookmarkDataIsStale: &stale
+                )
+                if stale {
+                    savePickedFolderBookmark(url: url)
+                }
+                return url
+            } catch {
+                AppLogManager.shared.log(.warning, category: "BACKUP", "Saved folder bookmark could not resolve: \(error.localizedDescription)")
             }
-            return url
-        } catch {
-            AppLogManager.shared.log(.warning, category: "BACKUP", "Saved folder bookmark could not resolve: \(error.localizedDescription)")
-            return nil
         }
+        if let activeFallbackURL {
+            return activeFallbackURL
+        }
+        if let path = UserDefaults.standard.string(forKey: fallbackPathKey) {
+            return URL(fileURLWithPath: path, isDirectory: true)
+        }
+        return nil
     }
 
     private func restoreSavedFolderDisplayName() {
@@ -463,7 +477,7 @@ public struct FolderPickerView: UIViewControllerRepresentable {
     }
 
     public func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder])
         picker.delegate = context.coordinator
         picker.allowsMultipleSelection = false
         return picker

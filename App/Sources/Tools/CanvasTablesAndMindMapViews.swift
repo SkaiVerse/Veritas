@@ -32,6 +32,7 @@ public struct CanvasRichObjectsOverlayLayer: View {
     @Binding public var editingCell: VeritasTableCellSelection?
     @Binding public var selectedNodeRef: VeritasMindMapNodeSelection?
     @Binding public var editingPinID: UUID?
+    public var containerSize: CGSize = CGSize(width: 1024, height: 768)
     public var lassoShiftedMindMapIDs: Set<UUID> = []
     public var lassoShiftedPinIDs: Set<UUID> = []
     public var lassoDragTranslation: Vec2 = .zero
@@ -50,6 +51,7 @@ public struct CanvasRichObjectsOverlayLayer: View {
         editingCell: Binding<VeritasTableCellSelection?>,
         selectedNodeRef: Binding<VeritasMindMapNodeSelection?>,
         editingPinID: Binding<UUID?>,
+        containerSize: CGSize = CGSize(width: 1024, height: 768),
         lassoShiftedMindMapIDs: Set<UUID> = [],
         lassoShiftedPinIDs: Set<UUID> = [],
         lassoDragTranslation: Vec2 = .zero,
@@ -67,6 +69,7 @@ public struct CanvasRichObjectsOverlayLayer: View {
         self._editingCell = editingCell
         self._selectedNodeRef = selectedNodeRef
         self._editingPinID = editingPinID
+        self.containerSize = containerSize
         self.lassoShiftedMindMapIDs = lassoShiftedMindMapIDs
         self.lassoShiftedPinIDs = lassoShiftedPinIDs
         self.lassoDragTranslation = lassoDragTranslation
@@ -111,6 +114,7 @@ public struct CanvasRichObjectsOverlayLayer: View {
                     viewport: viewport,
                     palette: palette,
                     editingPinID: $editingPinID,
+                    containerSize: containerSize,
                     lassoShiftedPinIDs: lassoShiftedPinIDs,
                     lassoDragTranslation: lassoDragTranslation,
                     onDuplicate: onDuplicatePin,
@@ -702,6 +706,7 @@ public struct VeritasMindMapOverlayLayer: View {
     public let onSave: () -> Void
 
     @State private var dragStartPositions: [UUID: Vec2] = [:]
+    @State private var descendantBasePositions: [UUID: [(id: UUID, pos: Vec2)]] = [:]
     @State private var editingNodeTitle = ""
     @State private var showEditNodeAlert = false
     @State private var showNodeColorPopover = false
@@ -859,18 +864,33 @@ public struct VeritasMindMapOverlayLayer: View {
                         if dragStartPositions[node.id] == nil {
                             onPushUndo()
                             dragStartPositions[node.id] = node.position
+                            if node.isCollapsed,
+                               let currentMap = document.mindMaps.first(where: { $0.id == map.id }) {
+                                let descIDs = descendantNodeIDs(of: node.id, in: currentMap)
+                                descendantBasePositions[node.id] = currentMap.nodes
+                                    .filter { descIDs.contains($0.id) }
+                                    .map { ($0.id, $0.position) }
+                            }
                         }
+                        let dx = Double(val.translation.width / viewport.zoom)
+                        let dy = Double(val.translation.height / viewport.zoom)
                         if let base = dragStartPositions[node.id],
-                           let mIdx = document.mindMaps.firstIndex(where: { $0.id == map.id }),
-                           let nIdx = document.mindMaps[mIdx].nodes.firstIndex(where: { $0.id == node.id }) {
-                            document.mindMaps[mIdx].nodes[nIdx].position = Vec2(
-                                base.x + Double(val.translation.width / viewport.zoom),
-                                base.y + Double(val.translation.height / viewport.zoom)
-                            )
+                           let mIdx = document.mindMaps.firstIndex(where: { $0.id == map.id }) {
+                            if let nIdx = document.mindMaps[mIdx].nodes.firstIndex(where: { $0.id == node.id }) {
+                                document.mindMaps[mIdx].nodes[nIdx].position = Vec2(base.x + dx, base.y + dy)
+                            }
+                            if let descBases = descendantBasePositions[node.id] {
+                                for entry in descBases {
+                                    if let dIdx = document.mindMaps[mIdx].nodes.firstIndex(where: { $0.id == entry.id }) {
+                                        document.mindMaps[mIdx].nodes[dIdx].position = Vec2(entry.pos.x + dx, entry.pos.y + dy)
+                                    }
+                                }
+                            }
                         }
                     }
                     .onEnded { _ in
                         dragStartPositions.removeValue(forKey: node.id)
+                        descendantBasePositions.removeValue(forKey: node.id)
                         document.modifiedAt = Date()
                         onSave()
                     }
@@ -1032,5 +1052,21 @@ public struct VeritasMindMapOverlayLayer: View {
         }
         document.modifiedAt = Date()
         onSave()
+    }
+
+    private func descendantNodeIDs(of rootID: UUID, in map: VeritasMindMapObject) -> Set<UUID> {
+        var result: Set<UUID> = []
+        var frontier: Set<UUID> = [rootID]
+        while !frontier.isEmpty {
+            var next: Set<UUID> = []
+            for n in map.nodes {
+                if let pid = n.parentId, frontier.contains(pid), !result.contains(n.id) {
+                    result.insert(n.id)
+                    next.insert(n.id)
+                }
+            }
+            frontier = next
+        }
+        return result
     }
 }
