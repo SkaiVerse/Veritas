@@ -1093,6 +1093,9 @@ public struct VeritasDocument: Identifiable, Codable, Hashable, Sendable {
     public var audioTracks: [VeritasAudioTrack]
     public var coverSpec: VeritasCoverSpec?
     public var inkZOrder: Double
+    public var lastViewportX: Double?
+    public var lastViewportY: Double?
+    public var lastViewportZoom: Double?
 
     public init(
         id: UUID = UUID(),
@@ -1121,7 +1124,10 @@ public struct VeritasDocument: Identifiable, Codable, Hashable, Sendable {
         mediaEmbeds: [MediaEmbedObject] = [],
         audioTracks: [VeritasAudioTrack] = [],
         coverSpec: VeritasCoverSpec? = nil,
-        inkZOrder: Double = 0.0
+        inkZOrder: Double = 0.0,
+        lastViewportX: Double? = nil,
+        lastViewportY: Double? = nil,
+        lastViewportZoom: Double? = nil
     ) {
         self.id = id
         self.title = title
@@ -1160,6 +1166,9 @@ public struct VeritasDocument: Identifiable, Codable, Hashable, Sendable {
         self.audioTracks = audioTracks
         self.coverSpec = coverSpec
         self.inkZOrder = inkZOrder
+        self.lastViewportX = lastViewportX
+        self.lastViewportY = lastViewportY
+        self.lastViewportZoom = lastViewportZoom
     }
 
     enum CodingKeys: String, CodingKey {
@@ -1168,7 +1177,7 @@ public struct VeritasDocument: Identifiable, Codable, Hashable, Sendable {
         case defaultFontFamily, defaultFontSize, handwritingLanguage
         case isHighlighterBehindText, narrowMargins
         case pages, strokes, shapes, tapes, textBoxes, images, stickers, mediaEmbeds, audioTracks
-        case coverSpec, inkZOrder
+        case coverSpec, inkZOrder, lastViewportX, lastViewportY, lastViewportZoom
     }
 
     public init(from decoder: Decoder) throws {
@@ -1200,6 +1209,9 @@ public struct VeritasDocument: Identifiable, Codable, Hashable, Sendable {
         audioTracks = try c.decodeIfPresent([VeritasAudioTrack].self, forKey: .audioTracks) ?? []
         coverSpec = try c.decodeIfPresent(VeritasCoverSpec.self, forKey: .coverSpec)
         inkZOrder = try c.decodeIfPresent(Double.self, forKey: .inkZOrder) ?? 0.0
+        lastViewportX = try c.decodeIfPresent(Double.self, forKey: .lastViewportX)
+        lastViewportY = try c.decodeIfPresent(Double.self, forKey: .lastViewportY)
+        lastViewportZoom = try c.decodeIfPresent(Double.self, forKey: .lastViewportZoom)
     }
 }
 

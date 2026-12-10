@@ -1,12 +1,15 @@
 import UIKit
 import UIKit.UIGestureRecognizerSubclass
+import Combine
 import MetalKit
 import DocumentModel
 import InkEngineMath
 
 @MainActor
-public final class VeritasFingerModifierTracker {
+public final class VeritasFingerModifierTracker: ObservableObject {
     public static let shared = VeritasFingerModifierTracker()
+
+    @Published public private(set) var isShiftHeldPublished = false
 
     private let activeDirectTouches = NSHashTable<UITouch>.weakObjects()
     private let activePencilTouches = NSHashTable<UITouch>.weakObjects()
@@ -40,26 +43,44 @@ public final class VeritasFingerModifierTracker {
             activeDirectTouches.removeAllObjects()
             activePencilTouches.removeAllObjects()
             lastReportedShift = false
+            isShiftHeldPublished = false
         }
     }
 
-    fileprivate func handleTouchesBegan(_ touches: Set<UITouch>) {
-        for t in touches {
-            if t.type == .pencil {
-                if !activePencilTouches.contains(t) { activePencilTouches.add(t) }
-            } else if t.type == .direct, t.majorRadius <= 34.0 {
-                if !activeDirectTouches.contains(t) { activeDirectTouches.add(t) }
+    func syncFromEvent(_ event: UIEvent?) {
+        guard let all = event?.allTouches else { return }
+        for t in all {
+            if t.phase == .ended || t.phase == .cancelled {
+                activePencilTouches.remove(t)
+                activeDirectTouches.remove(t)
+            } else {
+                if t.type == .pencil {
+                    if !activePencilTouches.contains(t) { activePencilTouches.add(t) }
+                } else if t.type == .direct, t.majorRadius <= 36.0 {
+                    if !activeDirectTouches.contains(t) { activeDirectTouches.add(t) }
+                }
             }
         }
         notifyIfNeeded()
     }
 
-    fileprivate func handleTouchesEnded(_ touches: Set<UITouch>) {
+    fileprivate func handleTouchesBegan(_ touches: Set<UITouch>, event: UIEvent?) {
+        for t in touches where t.phase != .ended && t.phase != .cancelled {
+            if t.type == .pencil {
+                if !activePencilTouches.contains(t) { activePencilTouches.add(t) }
+            } else if t.type == .direct, t.majorRadius <= 36.0 {
+                if !activeDirectTouches.contains(t) { activeDirectTouches.add(t) }
+            }
+        }
+        syncFromEvent(event)
+    }
+
+    fileprivate func handleTouchesEnded(_ touches: Set<UITouch>, event: UIEvent?) {
         for t in touches {
             activePencilTouches.remove(t)
             activeDirectTouches.remove(t)
         }
-        notifyIfNeeded()
+        syncFromEvent(event)
     }
 
     private func pruneEndedTouches() {
@@ -75,12 +96,13 @@ public final class VeritasFingerModifierTracker {
         let now = isShiftHeld
         guard now != lastReportedShift else { return }
         lastReportedShift = now
+        isShiftHeldPublished = now
         for canvas in listeners.allObjects {
             canvas.modifierStateDidChange()
         }
     }
 
-    private final class WindowModifierRecognizer: UIGestureRecognizer {
+    private final class WindowModifierRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
         weak var tracker: VeritasFingerModifierTracker?
 
         init(tracker: VeritasFingerModifierTracker) {
@@ -90,31 +112,45 @@ public final class VeritasFingerModifierTracker {
                 NSNumber(value: UITouch.TouchType.direct.rawValue),
                 NSNumber(value: UITouch.TouchType.pencil.rawValue)
             ]
+            // Crucial: UIKit defaults requiresExclusiveTouchType to true, which blocks simultaneous Pencil + Finger!
+            requiresExclusiveTouchType = false
             cancelsTouchesInView = false
             delaysTouchesBegan = false
             delaysTouchesEnded = false
+            delegate = self
         }
 
         override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
-            tracker?.handleTouchesBegan(touches)
+            tracker?.handleTouchesBegan(touches, event: event)
         }
 
         override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
-            // Re-evaluate if a touch transitioned state unexpectedly
+            tracker?.syncFromEvent(event)
         }
 
         override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
-            tracker?.handleTouchesEnded(touches)
+            tracker?.handleTouchesEnded(touches, event: event)
         }
 
         override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
-            tracker?.handleTouchesEnded(touches)
+            tracker?.handleTouchesEnded(touches, event: event)
         }
 
         override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
         override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
         override func shouldRequireFailure(of otherGestureRecognizer: UIGestureRecognizer) -> Bool { false }
         override func shouldBeRequiredToFail(by otherGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            true
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            true
+        }
     }
 }
 
@@ -488,6 +524,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
     // MARK: - 240Hz Raw Touch Pipeline (Coalesced + Predicted + Strict Palm Rejection)
 
     public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        VeritasFingerModifierTracker.shared.handleTouchesBegan(touches, event: event)
         let pencilTouches = touches.filter { $0.type == .pencil }
         if !pencilTouches.isEmpty {
             if activeTool != .textBox {
@@ -531,6 +568,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
     }
 
     public override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        VeritasFingerModifierTracker.shared.syncFromEvent(event)
         holdFillWorkItem?.cancel()
 
         if let pencil = activePencilTouch, touches.contains(pencil) {
@@ -544,6 +582,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
     }
 
     public override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        VeritasFingerModifierTracker.shared.handleTouchesEnded(touches, event: event)
         holdSnapWorkItem?.cancel()
         holdSnapWorkItem = nil
         holdFillWorkItem?.cancel()
@@ -561,6 +600,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
     }
 
     public override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        VeritasFingerModifierTracker.shared.handleTouchesEnded(touches, event: event)
         holdSnapWorkItem?.cancel()
         holdSnapWorkItem = nil
         holdFillWorkItem?.cancel()
@@ -1658,6 +1698,18 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
         if gesture.state == .recognized {
             interactionDelegate?.canvasDidRequestMultiNoteSwitcher()
         }
+    }
+
+    public override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer == panGesture || gestureRecognizer == pinchGesture || gestureRecognizer == twoFingerTap {
+            if activePencilTouch != nil || (activeFingerDrawTouch != nil && activeTool == .shapes) {
+                return false
+            }
+            if activeTool == .shapes && isPencilHovering {
+                return false
+            }
+        }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
     }
 
     public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {

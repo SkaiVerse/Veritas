@@ -165,6 +165,8 @@ public struct NoteEditorView: View {
     @State private var hasAppliedInitialCentering = false
     @State private var hasAppliedInitialSearchJump = false
     @State private var userHasManuallyNavigated = false
+    @State private var viewportSyncTick: Int = 0
+    @ObservedObject private var modifierTracker = VeritasFingerModifierTracker.shared
 
     private static let allSystemFontFamilies: [String] = {
         var fams = UIFont.familyNames
@@ -191,6 +193,7 @@ public struct NoteEditorView: View {
     @State private var lastPencilSqueezeAt: Date = .distantPast
 
     @Environment(\.colorScheme) private var systemColorScheme
+    @Environment(\.scenePhase) private var scenePhase
 
     public init(
         document: Binding<VeritasDocument>,
@@ -414,6 +417,19 @@ public struct NoteEditorView: View {
                 shapeRotateStartAngle = nil
                 arrowDragStart = nil
             }
+            .onChange(of: scenePhase) { _, phase in
+                if phase != .active {
+                    syncLastViewportToDocument(size: containerSize)
+                    onSaveDocument(document)
+                }
+            }
+            .task(id: viewportSyncTick) {
+                guard viewportSyncTick > 0 else { return }
+                try? await Task.sleep(nanoseconds: 850_000_000)
+                guard !Task.isCancelled else { return }
+                syncLastViewportToDocument(size: containerSize)
+                store.scheduleSaveDocument(document, debounce: 0.15)
+            }
     }
 
     private func attachMediaSheets<V: View>(to content: V) -> some View {
@@ -568,6 +584,7 @@ public struct NoteEditorView: View {
     }
 
     private func handleEditorDisappear() {
+        syncLastViewportToDocument(size: containerSize)
         if !settings.keepScreenAwake {
             UIApplication.shared.isIdleTimerDisabled = false
         }
@@ -577,7 +594,38 @@ public struct NoteEditorView: View {
         }
     }
 
+    private func syncLastViewportToDocument(size: CGSize) {
+        guard size.width > 120, size.height > 120 else { return }
+        guard hasAppliedInitialCentering || hasAppliedInitialSearchJump || userHasManuallyNavigated else { return }
+        let mid = viewport.viewToCanvas(CGPoint(x: size.width * 0.5, y: size.height * 0.45))
+        document.lastViewportX = mid.x
+        document.lastViewportY = mid.y
+        document.lastViewportZoom = Double(viewport.zoom)
+    }
+
+    private func restoreSavedViewportIfAvailable(size: CGSize) -> Bool {
+        guard size.width > 120, size.height > 120,
+              let cx = document.lastViewportX,
+              let cy = document.lastViewportY,
+              let savedZoom = document.lastViewportZoom,
+              savedZoom > 0.05 else {
+            return false
+        }
+        let z = CGFloat(min(max(savedZoom, 0.10), 10.0))
+        let ox = size.width * 0.5 - CGFloat(cx) * z
+        let oy = size.height * 0.45 - CGFloat(cy) * z
+        viewport = clampedViewport(
+            CanvasViewportTransform(offset: CGPoint(x: ox, y: oy), zoom: z),
+            containerWidth: size.width
+        )
+        if document.layoutMode != .whiteboard {
+            currentPageIndex = pageIndex(at: Vec2(cx, cy))
+        }
+        return true
+    }
+
     private func handleDocumentIDChanged() {
+        viewportSyncTick = 0
         undoStack.removeAll()
         redoStack.removeAll()
         selectedShapeID = nil
@@ -594,6 +642,9 @@ public struct NoteEditorView: View {
         userHasManuallyNavigated = false
         if initialSearchJump != nil, containerSize.width > 120, containerSize.height > 120 {
             applyInitialSearchJumpIfNeeded(size: containerSize)
+        } else if restoreSavedViewportIfAvailable(size: containerSize) {
+            hasAppliedInitialCentering = true
+            userHasManuallyNavigated = true
         } else {
             centerDocumentInViewport(size: containerSize)
             hasAppliedInitialCentering = true
@@ -799,7 +850,27 @@ public struct NoteEditorView: View {
                         .zIndex(50)
                 }
 
-                // 9. Transient Toast Notification
+                // 9. One-Finger Shift Constrain indicator pill + Transient Toast Notification
+                if modifierTracker.isShiftHeldPublished && (activeTool == .shapes || selectedShapeID != nil) {
+                    VStack {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                .font(.system(size: 11, weight: .bold))
+                            Text("1:1 Shift Lock")
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(palette.accentBlue.opacity(0.90), in: Capsule())
+                        .shadow(color: .black.opacity(0.20), radius: 4, y: 2)
+                        .padding(.top, 64)
+                        Spacer()
+                    }
+                    .allowsHitTesting(false)
+                    .zIndex(51)
+                }
+
                 if let toastMessage {
                     VStack {
                         Spacer()
@@ -822,8 +893,13 @@ public struct NoteEditorView: View {
                 if initialSearchJump != nil && !hasAppliedInitialSearchJump && geo.size.width > 120 && geo.size.height > 120 {
                     applyInitialSearchJumpIfNeeded(size: geo.size)
                 } else if !hasAppliedInitialCentering && geo.size.width > 120 && geo.size.height > 120 {
-                    centerDocumentInViewport(size: geo.size)
-                    hasAppliedInitialCentering = true
+                    if restoreSavedViewportIfAvailable(size: geo.size) {
+                        hasAppliedInitialCentering = true
+                        userHasManuallyNavigated = true
+                    } else {
+                        centerDocumentInViewport(size: geo.size)
+                        hasAppliedInitialCentering = true
+                    }
                 }
             }
             .onChange(of: document.shapes) { _, latestShapes in
@@ -883,6 +959,14 @@ public struct NoteEditorView: View {
                 if newSize.width > 120 && newSize.height > 120 {
                     if initialSearchJump != nil && !hasAppliedInitialSearchJump {
                         applyInitialSearchJumpIfNeeded(size: newSize)
+                    } else if !hasAppliedInitialCentering {
+                        if restoreSavedViewportIfAvailable(size: newSize) {
+                            hasAppliedInitialCentering = true
+                            userHasManuallyNavigated = true
+                        } else {
+                            centerDocumentInViewport(size: newSize)
+                            hasAppliedInitialCentering = true
+                        }
                     } else if !userHasManuallyNavigated {
                         centerDocumentInViewport(size: newSize)
                         hasAppliedInitialCentering = true
@@ -948,6 +1032,8 @@ public struct NoteEditorView: View {
                         currentPageIndex = visibleIdx
                     }
                 }
+                syncLastViewportToDocument(size: containerSize)
+                viewportSyncTick &+= 1
             },
             onCommitStroke: { stroke in
                 var committedStroke = stroke
@@ -1542,11 +1628,12 @@ public struct NoteEditorView: View {
             let w = max(140, CGFloat(embed.rect.width) * viewport.zoom)
             let h = max(92, CGFloat(embed.rect.height) * viewport.zoom)
             let isSel = (selectedMediaEmbedID == embed.id)
+            let handlePad: CGFloat = 18
 
             ZStack(alignment: .topLeading) {
                 VStack(spacing: 0) {
-                    // Dedicated header drag bar — separated from video/web content so dragging never fights player touches
-                    HStack(spacing: 8) {
+                    // Dedicated header drag bar — padded clear of corner resize handles so dragging never conflicts
+                    HStack(spacing: 6) {
                         Image(systemName: embed.kind == .webArticle ? "globe" : "play.rectangle.fill")
                             .font(.system(size: max(11, 13 * min(1.2, viewport.zoom))))
                             .foregroundStyle(palette.accentBlue)
@@ -1554,31 +1641,33 @@ public struct NoteEditorView: View {
                             .font(.system(size: max(10, 12 * min(1.2, viewport.zoom)), weight: .semibold))
                             .foregroundStyle(palette.primaryText)
                             .lineLimit(1)
-                        Spacer()
+                        Spacer(minLength: 4)
+                        if !embed.isLocked {
+                            Capsule()
+                                .fill(palette.secondaryText.opacity(0.35))
+                                .frame(width: 26, height: 4)
+                        }
                         if isSel {
-                            if !embed.isLocked {
-                                Image(systemName: "arrow.up.and.down.and.arrow.left.and.right")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(palette.secondaryText)
-                            }
                             Button {
                                 openMediaEmbed(embed)
                             } label: {
                                 Image(systemName: "arrow.up.left.and.arrow.down.right")
                                     .font(.system(size: 11, weight: .semibold))
                                     .foregroundStyle(palette.accentBlue)
-                                    .frame(width: 24, height: 22)
+                                    .frame(width: 26, height: 24)
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                         }
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
+                    .padding(.leading, isSel ? 20 : 10)
+                    .padding(.trailing, isSel ? 20 : 10)
+                    .padding(.vertical, 9)
+                    .frame(minHeight: 34)
                     .background(palette.cardBackground)
                     .contentShape(Rectangle())
                     .highPriorityGesture(
-                        DragGesture(minimumDistance: 1, coordinateSpace: .named("EditorCanvasSpace"))
+                        DragGesture(minimumDistance: 2, coordinateSpace: .named("EditorCanvasSpace"))
                             .onChanged { val in
                                 guard isSel, !embed.isLocked else { return }
                                 if imageDragStartRect == nil {
@@ -1608,38 +1697,44 @@ public struct NoteEditorView: View {
                     Divider().overlay(palette.cardBorder)
 
                     // Inline Web Reader OR Inline Video Player with auto-hiding media controls
-                    if embed.kind == .webArticle {
-                        if let urlStr = embed.urlString, let url = URL(string: urlStr), h >= 120 {
-                            VeritasInlineWebView(url: url, embedID: embed.id)
-                                .allowsHitTesting(isSel)
-                        } else {
-                            HStack {
-                                Text(embed.urlString ?? "Web Article")
-                                    .font(.caption)
-                                    .foregroundStyle(palette.secondaryText)
-                                    .lineLimit(2)
-                                Spacer()
+                    Group {
+                        if embed.kind == .webArticle {
+                            if let urlStr = embed.urlString, let url = URL(string: urlStr), h >= 120 {
+                                VeritasInlineWebView(
+                                    url: url,
+                                    embedID: embed.id,
+                                    pageZoom: max(0.35, min(3.0, viewport.zoom))
+                                )
+                            } else {
+                                HStack {
+                                    Text(embed.urlString ?? "Web Article")
+                                        .font(.caption)
+                                        .foregroundStyle(palette.secondaryText)
+                                        .lineLimit(2)
+                                    Spacer()
+                                }
+                                .padding(10)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                                .background(palette.cardBackground)
                             }
-                            .padding(10)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                            .background(palette.cardBackground)
+                        } else if embed.kind == .videoFile, let assetName = embed.assetFilename {
+                            let vURL = assetDirectory.appendingPathComponent(assetName)
+                            VeritasInlineVideoView(videoURL: vURL, embedID: embed.id, onRequestFullscreen: { openMediaEmbed(embed) })
+                        } else if let urlStr = embed.urlString, let url = URL(string: urlStr) {
+                            VeritasInlineWebView(
+                                url: url,
+                                embedID: embed.id,
+                                enableInlineVideoControls: true,
+                                onRequestFullscreen: { openMediaEmbed(embed) }
+                            )
+                        } else {
+                            Color.black.opacity(0.85)
                         }
-                    } else if embed.kind == .videoFile, let assetName = embed.assetFilename {
-                        let vURL = assetDirectory.appendingPathComponent(assetName)
-                        VeritasInlineVideoView(videoURL: vURL, embedID: embed.id, onRequestFullscreen: { openMediaEmbed(embed) })
-                            .allowsHitTesting(isSel)
-                    } else if let urlStr = embed.urlString, let url = URL(string: urlStr) {
-                        VeritasInlineWebView(
-                            url: url,
-                            embedID: embed.id,
-                            enableInlineVideoControls: true,
-                            onRequestFullscreen: { openMediaEmbed(embed) }
-                        )
-                        .allowsHitTesting(isSel)
-                    } else {
-                        Color.black.opacity(0.85)
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipped()
                 }
+                .frame(width: w, height: h)
                 .clipShape(RoundedRectangle(cornerRadius: 12 * min(1.3, viewport.zoom), style: .continuous))
                 .background(
                     RoundedRectangle(cornerRadius: 12 * min(1.3, viewport.zoom), style: .continuous)
@@ -1652,14 +1747,15 @@ public struct NoteEditorView: View {
                             lineWidth: isSel ? 2.2 : 1
                         )
                 )
+                .shadow(color: .black.opacity(0.14), radius: 5, y: 2)
+                .position(x: handlePad + w * 0.5, y: handlePad + h * 0.5)
 
                 if isSel && !embed.isLocked {
-                    mediaEmbedResizeHandles(embedID: embed.id, width: w, height: h)
-                        .zIndex(25)
+                    mediaEmbedResizeHandles(embedID: embed.id, width: w, height: h, insetPad: handlePad)
+                        .zIndex(30)
                 }
             }
-            .frame(width: w, height: h)
-            .shadow(color: .black.opacity(0.14), radius: 5, y: 2)
+            .frame(width: w + handlePad * 2, height: h + handlePad * 2)
             .allowsHitTesting(isSel)
             .position(x: tl.x + w * 0.5, y: tl.y + h * 0.5)
             .zIndex(embed.zOrder)
@@ -1667,7 +1763,7 @@ public struct NoteEditorView: View {
     }
 
     @ViewBuilder
-    private func mediaEmbedResizeHandles(embedID: UUID, width: CGFloat, height: CGFloat) -> some View {
+    private func mediaEmbedResizeHandles(embedID: UUID, width: CGFloat, height: CGFloat, insetPad: CGFloat) -> some View {
         let corners: [(CGFloat, CGFloat, Bool, Bool)] = [
             (0, 0, true, true),
             (1, 0, false, true),
@@ -1678,7 +1774,7 @@ public struct NoteEditorView: View {
             let spec = corners[i]
             ZStack {
                 Color.clear
-                    .frame(width: 54, height: 54)
+                    .frame(width: 48, height: 48)
                     .contentShape(Rectangle())
                 Circle()
                     .fill(Color.white)
@@ -1715,6 +1811,15 @@ public struct NoteEditorView: View {
                         } else {
                             nh = max(96, base.height + dy)
                         }
+                        if VeritasFingerModifierTracker.shared.isShiftHeld {
+                            let aspect = base.height / max(base.width, 1.0)
+                            let drivenW = max(140.0, max(nw, nh / max(aspect, 0.1)))
+                            let drivenH = max(96.0, drivenW * aspect)
+                            nx = spec.2 ? (base.maxX - drivenW) : base.x
+                            ny = spec.3 ? (base.maxY - drivenH) : base.y
+                            nw = drivenW
+                            nh = drivenH
+                        }
                         let candidate = RectD(x: nx, y: ny, width: nw, height: nh)
                         let pIdx = pageIndex(at: Vec2(base.midX, base.midY))
                         document.mediaEmbeds[idx].rect = clampedEmbedResizeRect(
@@ -1730,7 +1835,7 @@ public struct NoteEditorView: View {
                         onSaveDocument(document)
                     }
             )
-            .position(x: spec.0 * width, y: spec.1 * height)
+            .position(x: insetPad + spec.0 * width, y: insetPad + spec.1 * height)
         }
     }
 
@@ -2377,13 +2482,18 @@ public struct NoteEditorView: View {
 
         ForEach(0..<handleOffsets.count, id: \.self) { i in
             let spec = handleOffsets[i]
-            Circle()
-                .fill(Color.white)
-                .overlay(Circle().stroke(palette.accentBlue, lineWidth: 2))
-                .frame(width: 12, height: 12)
-                .contentShape(Circle().inset(by: -10))
-                .gesture(
-                    DragGesture(minimumDistance: 2, coordinateSpace: .named("EditorCanvasSpace"))
+            ZStack {
+                Color.clear
+                    .frame(width: 40, height: 40)
+                    .contentShape(Rectangle())
+                Circle()
+                    .fill(Color.white)
+                    .overlay(Circle().stroke(palette.accentBlue, lineWidth: 2))
+                    .frame(width: 14, height: 14)
+                    .shadow(color: .black.opacity(0.18), radius: 2, y: 1)
+            }
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 1, coordinateSpace: .named("EditorCanvasSpace"))
                         .onChanged { val in
                             let currentShape = document.shapes.first(where: { $0.id == shapeID }) ?? shape
                             if shapeDragStartRect == nil {
@@ -2701,7 +2811,6 @@ public struct NoteEditorView: View {
 
     private func editorChromeLayer(containerSize: CGSize) -> some View {
         let isEditingRichText = (editingTextBoxID != nil || editingShapeLabelID != nil)
-        let isVerticalDock = (settings.toolbarDock == .left || settings.toolbarDock == .right)
         let topDockNeedsSecondRow = (settings.toolbarDock == .top && containerSize.width < 680)
         let isBottomDockOverlapZoom = (
             settings.toolbarDock == .bottom &&
@@ -2728,6 +2837,7 @@ public struct NoteEditorView: View {
                                 document.audioTracks.append(track)
                                 document.modifiedAt = Date()
                             }
+                            syncLastViewportToDocument(size: containerSize)
                             didExplicitlyDismiss = true
                             onSaveDocument(document)
                             onDismissWithDocument(document)

@@ -230,6 +230,7 @@ public struct VeritasInlineWebView: View {
     public let url: URL
     public let embedID: UUID?
     public let enableInlineVideoControls: Bool
+    public let pageZoom: CGFloat
     public let onRequestFullscreen: (() -> Void)?
 
     @State private var webViewRef: WKWebView?
@@ -250,11 +251,13 @@ public struct VeritasInlineWebView: View {
         url: URL,
         embedID: UUID? = nil,
         enableInlineVideoControls: Bool = false,
+        pageZoom: CGFloat = 1.0,
         onRequestFullscreen: (() -> Void)? = nil
     ) {
         self.url = url
         self.embedID = embedID
         self.enableInlineVideoControls = enableInlineVideoControls
+        self.pageZoom = pageZoom
         self.onRequestFullscreen = onRequestFullscreen
     }
 
@@ -262,6 +265,7 @@ public struct VeritasInlineWebView: View {
         ZStack(alignment: .bottom) {
             VeritasRawWebView(
                 url: url,
+                pageZoom: isYouTubeVideo ? 1.0 : pageZoom,
                 onWebViewReady: { wv in
                     webViewRef = wv
                 },
@@ -561,7 +565,7 @@ public struct VeritasInlineWebView: View {
 private final class VeritasAdBlockerManager {
     static let shared = VeritasAdBlockerManager()
 
-    private static let ruleIdentifier = "VeritasMediaAdBlockerV2"
+    private static let ruleIdentifier = "VeritasMediaAdBlockerV3"
     private var cachedRuleList: WKContentRuleList?
     private var isLoadingRuleList = false
     private var pendingCompletions: [@MainActor (WKContentRuleList?) -> Void] = []
@@ -571,6 +575,10 @@ private final class VeritasAdBlockerManager {
         "googlesyndication.com",
         "googleadservices.com",
         "adservice.google.",
+        "imasdk.googleapis.com",
+        "adtrafficquality.google",
+        "fundingchoicesmessages.google.com",
+        "consent.youtube.com",
         "amazon-adsystem.com",
         "taboola.com",
         "outbrain.com",
@@ -591,6 +599,7 @@ private final class VeritasAdBlockerManager {
         "adroll.com",
         "scorecardresearch.com",
         "quantserve.com",
+        "quantcast.com",
         "adsafeprotected.com",
         "moatads.com",
         "doubleverify.com",
@@ -616,7 +625,21 @@ private final class VeritasAdBlockerManager {
         "popcash.net",
         "propellerads.com",
         "ads-twitter.com",
-        "analytics.tiktok.com"
+        "analytics.tiktok.com",
+        "cookiebot.com",
+        "onetrust.com",
+        "cookielaw.org",
+        "consensu.org",
+        "trustarc.com",
+        "bounceexchange.com",
+        "wunderkind.co",
+        "optinmonster.com",
+        "connatix.com",
+        "aniview.com",
+        "primis.tech",
+        "jwpltx.com",
+        "addthis.com",
+        "sharethis.com"
     ]
 
     private init() {
@@ -723,6 +746,10 @@ private final class VeritasAdBlockerManager {
             ("smaato", ".*://([^/]*\\.)?smaato\\.net/.*"),
             ("socialtrackers", ".*://([^/]*\\.)?(connect\\.facebook\\.net|analytics\\.tiktok\\.com|static\\.ads-twitter\\.com|snap\\.licdn\\.com)/.*"),
             ("ytads", ".*://([^/]*\\.)?youtube(-nocookie)?\\.com/(pagead|api/stats/ads|ptracking|get_midroll_info|youtubei/v1/log_event|youtubei/v1/att).*"),
+            ("imasdk", ".*://([^/]*\\.)?(imasdk\\.googleapis\\.com|adtrafficquality\\.google|fundingchoicesmessages\\.google\\.com)/.*"),
+            ("consent", ".*://([^/]*\\.)?(cookiebot\\.com|onetrust\\.com|cookielaw\\.org|consensu\\.org|trustarc\\.com|quantcast\\.com|consent\\.youtube\\.com)/.*"),
+            ("overlaynags", ".*://([^/]*\\.)?(bounceexchange\\.com|wunderkind\\.co|optinmonster\\.com|sumo\\.com|connatix\\.com|aniview\\.com|primis\\.tech|jwpltx\\.com|addthis\\.com|sharethis\\.com)/.*"),
+            ("adsubdomains", ".*://(ads|adserver|adservice|track|tracker|telemetry)\\.[^/]+/.*"),
             ("adpaths", ".*://[^/]+/(pagead|adsense|adserver|prebid|gpt/pubads|safeframe)/.*")
         ]
 
@@ -748,12 +775,20 @@ private final class VeritasAdBlockerManager {
             "#taboola-below-article-thumbnails",
             ".OUTBRAIN",
             ".ob-widget",
+            "[id*='onetrust']",
+            ".fc-consent-root",
+            "[class*='cookie-banner']",
+            "[class*='consent-banner']",
+            "[class*='newsletter-popup']",
+            "[class*='subscribe-modal']",
             ".ytp-ad-module",
             ".ytp-ad-overlay-container",
             ".ytp-ad-player-overlay",
+            ".ytp-paid-content-overlay",
             "#player-ads",
             "ytd-ad-slot-renderer",
-            "ytd-promoted-sparkles-web-renderer"
+            "ytd-promoted-sparkles-web-renderer",
+            "ytm-promoted-sparkles-web-renderer"
         ].joined(separator: ", ")
 
         rules.append([
@@ -783,10 +818,12 @@ private final class VeritasAdBlockerManager {
           '.taboola-widget, [id^="taboola-"], .OUTBRAIN, .ob-widget,',
           '[class*="sticky-ad"], [class*="StickyAd"], [id*="sticky-ad"],',
           '[class*="floating-ad"], [class*="interstitial-ad"],',
-          '[class*="cookie-banner"], [id*="onetrust"], .fc-consent-root,',
+          '[class*="cookie-banner"], [class*="consent-banner"], [class*="gdpr-"],',
+          '[id*="onetrust"], .fc-consent-root, [class*="sp_message_container"],',
+          '[class*="newsletter-modal"], [class*="subscribe-modal"],',
           '.ytp-ad-module, .ytp-ad-overlay-container, .ytp-ad-image-overlay,',
-          '.ytp-ad-player-overlay, #player-ads, ytd-ad-slot-renderer,',
-          'ytd-companion-slot-renderer, .ytd-banner-promo-renderer',
+          '.ytp-ad-player-overlay, .ytp-paid-content-overlay, #player-ads, ytd-ad-slot-renderer,',
+          'ytd-companion-slot-renderer, .ytd-banner-promo-renderer, ytm-promoted-sparkles-web-renderer',
           '{ display: none !important; visibility: hidden !important; height: 0 !important; min-height: 0 !important; pointer-events: none !important; }'
         ].join(' ');
         var inject = function() {
@@ -804,22 +841,33 @@ private final class VeritasAdBlockerManager {
 
     private static let domAdCleanupJS = """
     (function() {
+      var wasYTAdActive = false;
+      var savedMuteBeforeAd = false;
       function cleanYouTubeAds() {
         try {
           var player = document.querySelector('.html5-video-player');
-          if (player && player.classList.contains('ad-showing')) {
-            var v = player.querySelector('video');
-            if (v) {
-              v.muted = true;
-              if (isFinite(v.duration) && v.duration > 0 && v.currentTime < v.duration - 0.1) {
-                v.currentTime = v.duration;
-              }
+          var isAd = player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting'));
+          var v = player ? player.querySelector('video') : null;
+          if (isAd && v) {
+            if (!wasYTAdActive) {
+              savedMuteBeforeAd = v.muted;
+              wasYTAdActive = true;
             }
+            v.muted = true;
+            try { v.playbackRate = 16; } catch(e) {}
+            if (isFinite(v.duration) && v.duration > 0 && v.currentTime < v.duration - 0.1) {
+              v.currentTime = v.duration - 0.05;
+            }
+          } else if (wasYTAdActive && v) {
+            wasYTAdActive = false;
+            v.muted = savedMuteBeforeAd;
+            try { v.playbackRate = 1; } catch(e) {}
           }
           var skipSelectors = [
             '.ytp-ad-skip-button',
             '.ytp-skip-ad-button',
             '.ytp-ad-skip-button-modern',
+            '.ytp-ad-skip-button-slot button',
             '.ytp-ad-overlay-close-button',
             '.ytp-ad-feedback-dialog-confirm-button'
           ];
@@ -835,19 +883,29 @@ private final class VeritasAdBlockerManager {
         try {
           var host = location.hostname || '';
           if (host.indexOf('youtube') !== -1) return;
-          var badIframe = /doubleclick|googlesyndication|adnxs|taboola|outbrain|criteo|pubmatic|rubiconproject|openx|amazon-adsystem|mgid|revcontent/i;
+          var badIframe = /doubleclick|googlesyndication|adnxs|taboola|outbrain|criteo|pubmatic|rubiconproject|openx|amazon-adsystem|mgid|revcontent|connatix|aniview|imasdk/i;
           document.querySelectorAll('iframe').forEach(function(frame) {
             var src = (frame.getAttribute('src') || '') + ' ' + (frame.id || '');
             if (badIframe.test(src)) {
               frame.remove();
             }
           });
-          // Re-enable scrolling if a backdrop modal locked body overflow
-          if (document.body && getComputedStyle(document.body).overflow === 'hidden') {
-            var bigModals = document.querySelectorAll('[class*="paywall"], [class*="consent"], [id*="onetrust"], .fc-consent-root');
-            if (bigModals.length > 0) {
-              document.body.style.setProperty('overflow', 'auto', 'important');
-              document.documentElement.style.setProperty('overflow', 'auto', 'important');
+          // Ensure transparent pages remain legible on dark canvas paper
+          var htmlBg = getComputedStyle(document.documentElement).backgroundColor;
+          var bodyBg = document.body ? getComputedStyle(document.body).backgroundColor : 'rgba(0, 0, 0, 0)';
+          if ((htmlBg === 'rgba(0, 0, 0, 0)' || htmlBg === 'transparent') &&
+              (bodyBg === 'rgba(0, 0, 0, 0)' || bodyBg === 'transparent')) {
+            document.documentElement.style.backgroundColor = '#ffffff';
+          }
+          // Unlock vertical scrolling if any consent/newsletter/overlay script froze html or body
+          if (getComputedStyle(document.documentElement).overflowY === 'hidden' ||
+              (document.body && getComputedStyle(document.body).overflowY === 'hidden')) {
+            document.documentElement.style.setProperty('overflow-y', 'auto', 'important');
+            if (document.body) {
+              document.body.style.setProperty('overflow-y', 'auto', 'important');
+              if (getComputedStyle(document.body).position === 'fixed') {
+                document.body.style.setProperty('position', 'static', 'important');
+              }
             }
           }
         } catch(e) {}
@@ -863,13 +921,14 @@ private final class VeritasAdBlockerManager {
         var obs = new MutationObserver(function() { sweep(); });
         obs.observe(document.documentElement || document.body, { childList: true, subtree: true });
       } catch(e) {}
-      setInterval(cleanYouTubeAds, 350);
+      setInterval(cleanYouTubeAds, 250);
     })();
     """
 }
 
 private struct VeritasRawWebView: UIViewRepresentable {
     let url: URL
+    let pageZoom: CGFloat
     let onWebViewReady: (WKWebView) -> Void
     let onYouTubeState: (Bool, Bool, Double, Double) -> Void
 
@@ -881,10 +940,21 @@ private struct VeritasRawWebView: UIViewRepresentable {
         controller.add(WeakYTMessageHandler(target: context.coordinator), name: "ytState")
         VeritasAdBlockerManager.shared.installUserScripts(into: controller)
 
+        let isYT = VeritasInlineWebView.youtubeVideoID(from: url) != nil
         let wv = WKWebView(frame: .zero, configuration: config)
-        wv.isOpaque = false
-        wv.backgroundColor = .clear
+        wv.isOpaque = !isYT
+        wv.backgroundColor = isYT ? .clear : .white
+        wv.scrollView.backgroundColor = isYT ? .clear : .white
         wv.scrollView.contentInsetAdjustmentBehavior = .never
+        wv.scrollView.isScrollEnabled = !isYT
+        wv.scrollView.bounces = !isYT
+        wv.scrollView.alwaysBounceVertical = !isYT
+        wv.scrollView.delaysContentTouches = false
+        wv.scrollView.minimumZoomScale = 1.0
+        wv.scrollView.maximumZoomScale = 1.0
+        if !isYT {
+            wv.pageZoom = max(0.35, min(3.0, pageZoom))
+        }
         wv.navigationDelegate = context.coordinator
         wv.uiDelegate = context.coordinator
         DispatchQueue.main.async {
@@ -907,6 +977,13 @@ private struct VeritasRawWebView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {
+        let isYT = VeritasInlineWebView.youtubeVideoID(from: url) != nil
+        if !isYT {
+            let clamped = max(0.35, min(3.0, pageZoom))
+            if abs(uiView.pageZoom - clamped) > 0.01 {
+                uiView.pageZoom = clamped
+            }
+        }
         context.coordinator.pendingURL = url
         guard context.coordinator.ruleListReady else { return }
         let sig = url.absoluteString
