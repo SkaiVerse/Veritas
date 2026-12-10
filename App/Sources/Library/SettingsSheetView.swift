@@ -25,7 +25,7 @@ public enum SettingsSection: String, CaseIterable, Identifiable {
     }
 }
 
-/// Split-modal Settings sheet matching Notability 16.15 (`IMG_0241`, `0244`–`0247`)
+/// Split-modal Settings sheet
 /// including Sideloadly-safe Files/iCloud Drive/Google Drive folder backup, themes, gestures & 30-day Trash recovery.
 public struct SettingsSheetView: View {
     @Binding public var manifest: VeritasLibraryStore.LibraryManifest
@@ -350,7 +350,7 @@ public struct SettingsSheetView: View {
                 LabeledContent("Version", value: "V\(shortVer) (Build \(buildVer), Offline Local-First)")
                 LabeledContent("Ink Pipeline", value: "Custom UIKit 240Hz + Metal Vector")
                 LabeledContent("Handwriting Search", value: "On-Device Vision OCR + SQLite FTS5")
-                LabeledContent("Archive Formats", value: ".veritas, .ntb, .note, .pdf")
+                LabeledContent("Archive Formats", value: ".veritas, .pdf")
                 LabeledContent("Build Entitlements", value: "Zero Paid Entitlements (Sideloadly Ready)")
             }
 

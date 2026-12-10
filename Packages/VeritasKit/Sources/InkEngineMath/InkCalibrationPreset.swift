@@ -1,11 +1,11 @@
 import Foundation
 import DocumentModel
 
-/// Live-tunable calibration preset matching Notability 16.15 stroke math.
+/// Live-tunable calibration preset for Veritas vector stroke math.
 public struct InkCalibrationPreset: Codable, Hashable, Sendable {
     /// Non-linear exponent applied to normalized Apple Pencil force (1.0 = linear, >1 softens light touches).
     public var pressureExponent: Double
-    /// How strongly Apple Pencil pressure modulates fountain pen width (0.0 = pure velocity like Notability, 1.0 = full pressure).
+    /// How strongly Apple Pencil pressure modulates fountain pen width (0.0 = pure velocity, 1.0 = full pressure).
     public var forceWidthInfluence: Double
     /// Minimum width multiplier at high speed for small/classic nibs (1pt baseline).
     public var minWidthRatio: Double
@@ -15,9 +15,9 @@ public struct InkCalibrationPreset: Codable, Hashable, Sendable {
     public var largeNibMinWidthRatio: Double
     /// Maximum width multiplier at rest interpolated for large nibs (legacy 30pt baseline).
     public var largeNibMaxWidthRatio: Double
-    /// Weight of stroke velocity thinning in Fountain / Classic mode (Notability default: 0.62).
+    /// Weight of stroke velocity thinning in Fountain / Classic mode (default: 0.62).
     public var velocityInfluenceWeight: Double
-    /// Velocity ceiling in pt/s where thinning reaches maximum (Notability constant: 700.0 pt/s).
+    /// Velocity ceiling in pt/s where thinning reaches maximum.
     public var velocityReferenceCeiling: Double
     /// One-Euro minimum cutoff frequency in Hz (lower = smoother slow strokes, higher = snappier).
     public var oneEuroMinCutoff: Double
@@ -41,7 +41,7 @@ public struct InkCalibrationPreset: Codable, Hashable, Sendable {
     public var wobbleSpeedCeiling: Double
     /// Render UIKit/Apple Pencil predictedTouches on a transient Metal pass to eliminate latency.
     public var enablePredictedTouches: Bool
-    /// Scale factor mapping Notability legacy 768pt coordinates to 612pt paper (612 / 768 = 0.796875).
+    /// Scale factor mapping standard 768pt coordinates to 612pt paper (612 / 768 = 0.796875).
     public var pageWidthScaleFactor: Double
 
     public init(
@@ -90,7 +90,7 @@ public struct InkCalibrationPreset: Codable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        let d = InkCalibrationPreset.notabilityDefault
+        let d = InkCalibrationPreset.veritasDefault
         self.pressureExponent = try c.decodeIfPresent(Double.self, forKey: .pressureExponent) ?? d.pressureExponent
         self.forceWidthInfluence = try c.decodeIfPresent(Double.self, forKey: .forceWidthInfluence) ?? d.forceWidthInfluence
         self.minWidthRatio = try c.decodeIfPresent(Double.self, forKey: .minWidthRatio) ?? d.minWidthRatio
@@ -113,32 +113,32 @@ public struct InkCalibrationPreset: Codable, Hashable, Sendable {
         self.pageWidthScaleFactor = try c.decodeIfPresent(Double.self, forKey: .pageWidthScaleFactor) ?? d.pageWidthScaleFactor
     }
 
-    public static let notabilityDefault = InkCalibrationPreset()
+    public static let veritasDefault = InkCalibrationPreset()
 
-    /// 12 canonical Notability pen widths scaled for US Letter 612pt paper (legacy * 0.796875).
-    public static let notabilityPenWidths: [Double] = [
+    /// 12 canonical pen widths scaled for US Letter 612pt paper (base * 0.796875).
+    public static let veritasPenWidths: [Double] = [
         1.133014, 1.59375, 2.390625, 3.1875, 3.984375, 4.78125,
         5.976562, 7.96875, 9.5625, 11.953125, 15.9375, 23.90625
     ]
 
-    /// Quick 3 size dots matching toolbar sub-tray in IMG_0250 & IMG_0251.
+    /// Quick 3 size dots in the floating toolbar sub-tray.
     public static let quickPenSizes: [Double] = [1.59375, 3.1875, 5.976562]
 
     /// Highlighter width dots.
     public static let quickHighlighterSizes: [Double] = [9.5625, 15.9375, 23.90625]
 
     /// Full 12 sizes for Tape, Eraser & Pointer width parity matching Pen.
-    public static let notabilityTapeWidths: [Double] = [
+    public static let veritasTapeWidths: [Double] = [
         8.0, 11.0, 14.0, 18.0, 22.0, 24.0,
         28.0, 32.0, 36.0, 42.0, 48.0, 56.0
     ]
 
-    public static let notabilityEraserRadii: [Double] = [
+    public static let veritasEraserRadii: [Double] = [
         4.0, 6.0, 8.0, 10.0, 12.0, 14.0,
         18.0, 22.0, 26.0, 32.0, 38.0, 46.0
     ]
 
-    public static let notabilityPointerWidths: [Double] = [
+    public static let veritasPointerWidths: [Double] = [
         2.5, 3.5, 4.5, 5.5, 7.0, 8.5,
         10.0, 12.0, 14.0, 16.0, 20.0, 24.0
     ]

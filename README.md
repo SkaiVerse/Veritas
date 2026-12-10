@@ -1,12 +1,12 @@
 # Veritas for iPadOS
 
-Veritas is a 100% offline, local-first iPadOS note-taking app engineered in native Swift, UIKit, and Metal with zero custom backends, zero paid Apple entitlements, and native `.ntb` / `.note` / `.pdf` import support.
+Veritas is a 100% offline, local-first iPadOS note-taking app engineered in native Swift, UIKit, and Metal with zero custom backends, zero paid Apple entitlements, and native `.veritas` / `.pdf` import & export support.
 
 ## Key Features
 - **Custom 240Hz Ink Engine (UIKit + Metal):** Raw `coalescedTouches` + transient `predictedTouches` overlay, One-Euro jitter filtering, Catmull-Rom cubic Bezier splines rendered as vector triangle strips, behind-ink offscreen MAX-blended Highlighter, Velocity + Force Fountain Pen, Tilt-Shaded Graphite Pencil, and Elliptical Calligraphy nibs.
 - **Tactile Gestures & Tools:** Strict Apple Pencil palm rejection, Apple Pencil hover nib preview, barrel double-tap Pen/Eraser toggle, **two-finger tap Undo**, **three-finger tap Redo**, Partial/Whole Eraser, Hold-to-Snap geometric shapes + tap-and-hold flood fill, interactive Ruler, active-recall Tape strips, and inline Text Boxes (narrow margins + RTL support).
 - **On-Device Handwriting Search:** Background Apple `Vision` (`VNRecognizeTextRequest` `.accurate`) + local SQLite FTS5 spatial bounding-box index (`unicode61`) with direct jump-and-highlight navigation.
-- **Notability Archive Importer:** Native Pure-Swift FlatBuffer & legacy `Session.plist` importer supporting `.ntb` and `.note` files from the iPadOS Files app or Share Sheet.
+- **Portable `.veritas` & PDF Support:** Import and export `.veritas` document bundles and `.pdf` files seamlessly via the iPadOS Files app or Share Sheet.
 - **Audio Ink Sync & Offline Transcription:** Record M4A lectures locally with tap-stroke playback seeking and optional on-device `SFSpeechRecognizer` transcription.
 - **Sideloadly-Safe Files Backup:** Security-Scoped Bookmark folder picker to back up and restore your notes to iCloud Drive, Google Drive, OneDrive, or local storage via the iPadOS Files app without paid Apple Developer entitlements.
 
@@ -39,8 +39,8 @@ Veritas is a 100% offline, local-first iPadOS note-taking app engineered in nati
 
 ---
 
-## Side-by-Side Ink Calibration HUD
-Inside any note in Veritas, tap the **`...`** top-right menu (or open the secondary toolbar pill) and choose **Ink Calibration HUD**. You can open Veritas and Notability side-by-side in iPadOS Split View, adjust sliders live (Pressure Exponent, Min/Max Width Ratio, Velocity Weight, One-Euro Filter, End Taper, Predicted Touches), and tap **Copy Preset** to copy your exact numbers.
+## Live Ink Calibration HUD
+Inside any note in Veritas, tap the **`...`** top-right menu (or open the pen settings popover) and choose **Ink Calibration HUD**. Adjust sliders live (Pressure Exponent, Min/Max Width Ratio, Velocity Weight, One-Euro Filter, End Taper, Predicted Touches), and tap **Copy Preset** to copy your exact numbers.
 
 ---
 

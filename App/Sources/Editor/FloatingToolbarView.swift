@@ -38,15 +38,15 @@ public struct ToolbarToolStyleState {
     public var tapePattern: TapePatternStyle = .diagonalStripes
 
     // Pointer
-    public var pointerColor: ColorRGBA = .notabilityRed
+    public var pointerColor: ColorRGBA = .veritasRed
     public var pointerWidth: Double = 5.0
     public var pointerHasTail: Bool = true
 
     public var quickPenColors: [ColorRGBA] = [
         .black,
-        .notabilityBlue,
-        .notabilityRed,
-        .notabilityGreen
+        .veritasBlue,
+        .veritasRed,
+        .veritasGreen
     ]
 
     public var quickHighlighterColors: [ColorRGBA] = [
@@ -66,10 +66,10 @@ public struct ToolbarToolStyleState {
     ]
 
     public var quickPointerColors: [ColorRGBA] = [
-        .notabilityRed,
+        .veritasRed,
         ColorRGBA(hex: "#F5A623"),
-        .notabilityGreen,
-        .notabilityBlue
+        .veritasGreen,
+        .veritasBlue
     ]
 
     public static let palette24Hex: [String] = [
@@ -81,7 +81,7 @@ public struct ToolbarToolStyleState {
     public init() {}
 }
 
-/// Dual-tier floating pill toolbar matching Notability 16.15 (`Tools.mp4` + `Tape tool in Veritas and Notability.mp4`),
+/// Dual-tier floating pill toolbar for Veritas,
 /// supporting 4-edge docking (Top/Bottom/Left/Right) with automatic horizontal/vertical orientation flip.
 public struct FloatingToolbarView: View {
     @Binding public var activeTool: ActiveEditorTool
@@ -265,6 +265,32 @@ public struct FloatingToolbarView: View {
         .offset(dockDragTranslation)
     }
 
+    private var horizontalToolbarMaxContentWidth: CGFloat {
+        let dockReserve: CGFloat
+        if dockEdge == .top && containerSize.width >= 680 {
+            dockReserve = 392
+        } else if dockEdge == .bottom {
+            dockReserve = 92
+        } else {
+            dockReserve = 88
+        }
+        return max(140, min(690, containerSize.width - dockReserve))
+    }
+
+    private var horizontalSubTrayMaxWidth: CGFloat {
+        let dockReserve: CGFloat
+        if dockEdge == .top && containerSize.width >= 680 {
+            dockReserve = 344
+        } else {
+            dockReserve = 52
+        }
+        return max(180, min(680, containerSize.width - dockReserve))
+    }
+
+    private var verticalScrollMaxHeight: CGFloat {
+        max(120, containerSize.height - 196)
+    }
+
     @ViewBuilder
     private var primaryToolsContainer: some View {
         if isVerticalDock {
@@ -276,7 +302,7 @@ public struct FloatingToolbarView: View {
                     }
                     .padding(.vertical, 4)
                 }
-                .frame(maxHeight: max(240, containerSize.height - 170))
+                .frame(maxHeight: verticalScrollMaxHeight)
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 8)
@@ -290,7 +316,7 @@ public struct FloatingToolbarView: View {
                     }
                     .padding(.horizontal, 4)
                 }
-                .frame(maxWidth: max(320, min(690, containerSize.width - 180)))
+                .frame(maxWidth: horizontalToolbarMaxContentWidth)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
@@ -395,8 +421,9 @@ public struct FloatingToolbarView: View {
             Button("Ink Calibration HUD") { onOpenCalibrationHUD() }
         } label: {
             Image(systemName: "arrow.up.left.and.arrow.down.right")
-                .font(.system(size: 16, weight: .medium))
+                .font(.system(size: 18, weight: .light))
                 .foregroundStyle(palette.pillIcon)
+                .frame(width: 24, height: 24)
                 .frame(width: 42, height: 40)
                 .contentShape(Rectangle())
         }
@@ -461,14 +488,14 @@ public struct FloatingToolbarView: View {
                         .padding(.horizontal, 8)
                         .padding(.vertical, 8)
                 }
-                .frame(maxHeight: max(200, containerSize.height - 200))
+                .frame(maxHeight: verticalScrollMaxHeight)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: max(10, spacing)) { content() }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 6)
                 }
-                .frame(maxWidth: max(300, min(680, containerSize.width - 140)))
+                .frame(maxWidth: horizontalSubTrayMaxWidth)
             }
         }
     }
@@ -617,7 +644,7 @@ public struct FloatingToolbarView: View {
                 Divider().frame(height: 22).overlay(palette.pillBorder)
             }
 
-            // 3 Quick Nib Size Dots + tap selected dot for 12-dot Notability size strip (`Tools.mp4` 1:32)
+            // 3 Quick Nib Size Dots + tap selected dot for 12-dot size strip
             ForEach(Array(sizes.enumerated()), id: \.offset) { idx, w in
                 let isSelected = abs(selectedWidth.wrappedValue - w) < 0.25
                 let dotDiameter = CGFloat(6 + idx * 4)
@@ -667,9 +694,9 @@ public struct FloatingToolbarView: View {
                         wave.addLine(to: CGPoint(x: size.width * 0.50, y: size.height * 0.72))
                         wave.addLine(to: CGPoint(x: size.width * 0.72, y: size.height * 0.30))
                         wave.addLine(to: CGPoint(x: size.width - 3, y: size.height * 0.64))
-                        ctx.stroke(wave, with: .foreground, style: StrokeStyle(lineWidth: 1.9, lineCap: .round, lineJoin: .round))
+                        ctx.stroke(wave, with: .foreground, style: StrokeStyle(lineWidth: 1.32, lineCap: .round, lineJoin: .round))
                     }
-                    .frame(width: 22, height: 20)
+                    .frame(width: 24, height: 24)
                     .foregroundStyle(palette.pillIcon)
                     .frame(width: 36, height: 36)
                     .contentShape(Rectangle())
@@ -713,7 +740,7 @@ public struct FloatingToolbarView: View {
                     set: { if !$0 { showAllEraserWidths = false } }
                 )) {
                     twelveSizeStripPopover(
-                        sizes: InkCalibrationPreset.notabilityEraserRadii,
+                        sizes: InkCalibrationPreset.veritasEraserRadii,
                         selectedValue: $eraserRadius,
                         onClose: { showAllEraserWidths = false }
                     )
@@ -733,7 +760,7 @@ public struct FloatingToolbarView: View {
                 .buttonStyle(.plain)
                 .popover(isPresented: $showAllEraserWidths) {
                     twelveSizeStripPopover(
-                        sizes: InkCalibrationPreset.notabilityEraserRadii,
+                        sizes: InkCalibrationPreset.veritasEraserRadii,
                         selectedValue: $eraserRadius,
                         onClose: { showAllEraserWidths = false }
                     )
@@ -985,7 +1012,7 @@ public struct FloatingToolbarView: View {
                     set: { if !$0 { showAllTapeWidths = false } }
                 )) {
                     twelveSizeStripPopover(
-                        sizes: InkCalibrationPreset.notabilityTapeWidths,
+                        sizes: InkCalibrationPreset.veritasTapeWidths,
                         selectedValue: $styleState.tapeThickness,
                         onClose: { showAllTapeWidths = false }
                     )
@@ -1005,7 +1032,7 @@ public struct FloatingToolbarView: View {
                 .buttonStyle(.plain)
                 .popover(isPresented: $showAllTapeWidths) {
                     twelveSizeStripPopover(
-                        sizes: InkCalibrationPreset.notabilityTapeWidths,
+                        sizes: InkCalibrationPreset.veritasTapeWidths,
                         selectedValue: $styleState.tapeThickness,
                         onClose: { showAllTapeWidths = false }
                     )
@@ -1122,7 +1149,7 @@ public struct FloatingToolbarView: View {
                     set: { if !$0 { showAllPointerWidths = false } }
                 )) {
                     twelveSizeStripPopover(
-                        sizes: InkCalibrationPreset.notabilityPointerWidths,
+                        sizes: InkCalibrationPreset.veritasPointerWidths,
                         selectedValue: $styleState.pointerWidth,
                         onClose: { showAllPointerWidths = false }
                     )
@@ -1228,7 +1255,7 @@ public struct FloatingToolbarView: View {
 
     private func twelveDotWidthStripPopover(selectedWidth: Binding<Double>) -> some View {
         twelveSizeStripPopover(
-            sizes: InkCalibrationPreset.notabilityPenWidths,
+            sizes: InkCalibrationPreset.veritasPenWidths,
             selectedValue: selectedWidth,
             onClose: { showAllWidths = false }
         )
@@ -1239,27 +1266,44 @@ public struct FloatingToolbarView: View {
         selectedValue: Binding<Double>,
         onClose: @escaping () -> Void
     ) -> some View {
-        HStack(spacing: 6) {
-            ForEach(Array(sizes.enumerated()), id: \.offset) { idx, w in
-                let isSelected = abs(selectedValue.wrappedValue - w) < 0.45
-                let dotDiameter = CGFloat(3.5 + Double(idx) * 1.65)
-                Button {
-                    selectedValue.wrappedValue = w
-                    onClose()
-                } label: {
-                    Circle()
-                        .fill(Color.primary)
-                        .frame(width: dotDiameter, height: dotDiameter)
-                        .frame(width: 28, height: 28)
-                        .background(Circle().stroke(isSelected ? Color.blue : Color.clear, lineWidth: 2))
-                        .frame(width: 34, height: 34)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6) {
+                twelveSizeDotButtons(sizes: sizes, selectedValue: selectedValue, onClose: onClose)
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(34), spacing: 6), count: 6), spacing: 6) {
+                twelveSizeDotButtons(sizes: sizes, selectedValue: selectedValue, onClose: onClose)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+    }
+
+    @ViewBuilder
+    private func twelveSizeDotButtons(
+        sizes: [Double],
+        selectedValue: Binding<Double>,
+        onClose: @escaping () -> Void
+    ) -> some View {
+        ForEach(Array(sizes.enumerated()), id: \.offset) { idx, w in
+            let isSelected = abs(selectedValue.wrappedValue - w) < 0.45
+            let dotDiameter = CGFloat(3.5 + Double(idx) * 1.65)
+            Button {
+                selectedValue.wrappedValue = w
+                onClose()
+            } label: {
+                Circle()
+                    .fill(Color.primary)
+                    .frame(width: dotDiameter, height: dotDiameter)
+                    .frame(width: 28, height: 28)
+                    .background(Circle().stroke(isSelected ? Color.blue : Color.clear, lineWidth: 2))
+                    .frame(width: 34, height: 34)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
     }
 
     private var shapeStrokePopover: some View {

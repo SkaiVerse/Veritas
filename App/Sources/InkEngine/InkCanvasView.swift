@@ -84,7 +84,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
     public var layoutMode: CanvasLayoutMode = .seamless
     public var basePageWidth: Double = 612.0
 
-    public var calibrationPreset: InkCalibrationPreset = .notabilityDefault
+    public var calibrationPreset: InkCalibrationPreset = .veritasDefault
     public var settings: VeritasSettings = VeritasSettings()
     public var spatialIndex: SpatialStrokeIndex?
     public var activeAudioOffsetProvider: (() -> Double?)?

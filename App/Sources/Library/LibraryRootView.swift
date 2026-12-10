@@ -4,7 +4,6 @@ import PDFKit
 import UniformTypeIdentifiers
 import DocumentModel
 import InkEngineMath
-import NotabilityParser
 import SearchCore
 
 public enum LibrarySidebarDestination: Hashable {
@@ -28,7 +27,7 @@ public enum NotesSortOption: String, CaseIterable {
     case titleDescending = "Title (Z–A)"
 }
 
-/// Complete offline Notability-matched Library View (`IMG_0239`–`0240`, `0242`–`0243`) with collapsible Dividers,
+/// Complete offline Library View with collapsible Dividers,
 /// color-coded Subjects, drag-and-drop organization, global Vision/FTS5 handwriting search, and live thumbnails.
 public struct LibraryRootView: View {
     @Binding public var manifest: VeritasLibraryStore.LibraryManifest
@@ -264,7 +263,7 @@ public struct LibraryRootView: View {
         }
     }
 
-    // MARK: - Left Sidebar (Notability 16.15 Hierarchy)
+    // MARK: - Left Sidebar Hierarchy
 
     private var sidebarColumn: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -755,7 +754,7 @@ public struct LibraryRootView: View {
                     Button {
                         showUniversalImportPicker = true
                     } label: {
-                        Label("Import (.ntb / .note / .veritas / .pdf)", systemImage: "square.and.arrow.down")
+                        Label("Import (.veritas / .pdf)", systemImage: "square.and.arrow.down")
                     }
                     Button {
                         sidebarDestination = .templates
@@ -810,7 +809,7 @@ public struct LibraryRootView: View {
 
                 quickActionCard(
                     title: "Import a file",
-                    subtitle: ".ntb, .note, .veritas, or .pdf",
+                    subtitle: ".veritas or .pdf",
                     icon: "square.and.arrow.down.fill",
                     tint: .green
                 ) {
@@ -1022,7 +1021,7 @@ public struct LibraryRootView: View {
             ContentUnavailableView(
                 "No Notes Yet",
                 systemImage: "doc.text",
-                description: Text("Tap + New above to create a note, whiteboard, or import a .ntb / .note / .pdf file.")
+                description: Text("Tap + New above to create a note, whiteboard, or import a .veritas / .pdf file.")
             )
             .padding(.top, 48)
         } else if isGridView {
@@ -1424,7 +1423,6 @@ public struct LibraryRootView: View {
     }
 
     private func importExternalURLs(_ urls: [URL]) {
-        let importer = NotabilityArchiveImporter()
         let targetSubject = resolvedTargetSubjectID()
 
         for url in urls {
@@ -1433,20 +1431,7 @@ public struct LibraryRootView: View {
             let ext = url.pathExtension.lowercased()
 
             do {
-                if ext == "ntb" || ext == "note" {
-                    let output = try importer.importArchive(from: url)
-                    var doc = output.document
-                    doc.subjectId = targetSubject
-                    let assetDir = store.assetDirectory(for: doc.id)
-                    try FileManager.default.createDirectory(at: assetDir, withIntermediateDirectories: true)
-                    for (name, data) in output.extractedAssets {
-                        try? data.write(to: assetDir.appendingPathComponent(name))
-                    }
-                    try store.saveDocument(doc)
-                    manifest.summaries.insert(NoteCardSummary(from: doc), at: 0)
-                    ocrIndexer.indexEntireDocument(doc)
-                    AppLogManager.shared.log(.info, category: "IMPORT", "Imported \(url.lastPathComponent): \(doc.strokes.count) strokes, \(output.report.warnings.count) warnings")
-                } else if ext == "pdf" {
+                if ext == "pdf" {
                     var doc = VeritasDocument(
                         title: url.deletingPathExtension().lastPathComponent,
                         subjectId: targetSubject,
@@ -1941,7 +1926,7 @@ private struct LibraryActivityShareSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
-// MARK: - External File Picker (.ntb / .note / .pdf)
+// MARK: - External File Picker (.veritas / .pdf)
 
 private struct UniversalFileImportPicker: UIViewControllerRepresentable {
     let onPick: ([URL]) -> Void
@@ -1949,10 +1934,8 @@ private struct UniversalFileImportPicker: UIViewControllerRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick) }
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let ntbType = UTType(filenameExtension: "ntb") ?? .data
-        let noteType = UTType(filenameExtension: "note") ?? .data
         let veritasType = UTType(filenameExtension: "veritas") ?? UTType("com.veritas.notes.veritasnote") ?? .data
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [ntbType, noteType, veritasType, .pdf, .zip, .json], asCopy: true)
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [veritasType, .pdf, .json], asCopy: true)
         picker.allowsMultipleSelection = true
         picker.delegate = context.coordinator
         return picker

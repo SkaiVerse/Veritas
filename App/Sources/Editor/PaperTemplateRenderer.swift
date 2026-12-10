@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 import DocumentModel
 
-/// Procedural Notability-matched paper background renderer (Dot, College/Narrow/Wide Rule, Grid, Cornell, Isometric),
+/// Procedural paper background renderer (Dot, College/Narrow/Wide Rule, Grid, Cornell, Isometric),
 /// template preview thumbnails, geometric shapes (with centered wrapped text labels), tileable patterned tape strips,
 /// embedded images/scans, and search match bounding box highlights.
 public struct PaperCanvasUnderlayView: View {

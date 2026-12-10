@@ -28,8 +28,8 @@ final class InkPhysicsTests: XCTestCase {
         }
     }
 
-    func testNotabilityFountainPenVelocityThinningCurve() {
-        let preset = InkCalibrationPreset.notabilityDefault
+    func testFountainPenVelocityThinningCurve() {
+        let preset = InkCalibrationPreset.veritasDefault
         let slowW = InkWidthPhysics.computeWidth(
             tool: .fountain,
             baseWidth: 3.1875,
@@ -55,8 +55,8 @@ final class InkPhysicsTests: XCTestCase {
         XCTAssertGreaterThan(slowW, fastW)
         XCTAssertGreaterThan(fastW, 0.5)
 
-        // Size 12 (legacy 30pt -> 23.90625pt) calibrated to Notability: 0.75..1.00 across 0..1000 view pt/s (~0.92 median)
-        let size12 = InkCalibrationPreset.notabilityPenWidths[11]
+        // Size 12 (legacy 30pt -> 23.90625pt) calibrated to 0.75..1.00 across 0..1000 view pt/s (~0.92 median)
+        let size12 = InkCalibrationPreset.veritasPenWidths[11]
         let s12Slow = InkWidthPhysics.computeWidth(
             tool: .fountain, baseWidth: size12, velocity: 0.0, force: 1.0,
             altitude: .pi / 2, azimuth: 0, tangentAngle: 0, nibAngle: .pi / 4, preset: preset
@@ -84,7 +84,7 @@ final class InkPhysicsTests: XCTestCase {
             tool: .pen,
             color: .black,
             baseWidth: 3.1875,
-            preset: .notabilityDefault
+            preset: .veritasDefault
         )
         var t = 0.0
         var samples: [StrokeInputSample] = []
@@ -108,7 +108,7 @@ final class InkPhysicsTests: XCTestCase {
             tool: .fountain,
             color: .black,
             baseWidth: 3.1875,
-            preset: .notabilityDefault
+            preset: .veritasDefault
         )
         fountainBuilder.appendCoalesced(samples)
         let fountainStroke = fountainBuilder.finalizeStroke()
@@ -302,7 +302,7 @@ final class InkPhysicsTests: XCTestCase {
             azimuth: 0,
             tangentAngle: 0,
             nibAngle: 0,
-            preset: .notabilityDefault
+            preset: .veritasDefault
         )
         let tilted = InkWidthPhysics.computeWidth(
             tool: .pencil,
@@ -313,7 +313,7 @@ final class InkPhysicsTests: XCTestCase {
             azimuth: 0,
             tangentAngle: 0,
             nibAngle: 0,
-            preset: .notabilityDefault
+            preset: .veritasDefault
         )
         XCTAssertGreaterThan(tilted / upright, 3.0)
     }
@@ -330,7 +330,7 @@ final class InkPhysicsTests: XCTestCase {
     }
 
     func testLowStabilizationCircleFairingPreservesRadius() {
-        var preset = InkCalibrationPreset.notabilityDefault
+        var preset = InkCalibrationPreset.veritasDefault
         preset.stabilizationStrength = 0.0
         let builder = LiveInkStrokeBuilder(tool: .pen, color: .black, baseWidth: 3.2, preset: preset)
         let center = Vec2(200, 200)
@@ -421,10 +421,10 @@ final class InkPhysicsTests: XCTestCase {
     }
 
     func testRescaledStabilizationBaselineAndCeilingPreserveDirectionAndRoundEnds() {
-        // Zero stabilization already starts at smooth Notability baseline without boxy caps;
+        // Zero stabilization already starts at smooth baseline without boxy caps;
         // full 100% stabilization flows further without distorting endpoint radii or throwing NaNs.
         for strength in [0.0, 0.5, 1.0] {
-            var preset = InkCalibrationPreset.notabilityDefault
+            var preset = InkCalibrationPreset.veritasDefault
             preset.stabilizationStrength = strength
             let builder = LiveInkStrokeBuilder(tool: .pen, color: .black, baseWidth: 3.1875, preset: preset)
             var samples: [StrokeInputSample] = []
@@ -445,7 +445,7 @@ final class InkPhysicsTests: XCTestCase {
     func testCapJunctionContinuousTangentUnder3DegreesAndPredictedJoinNoStartCap() {
         var curvedSegs: [CubicInkSegment] = []
         let R = 45.0
-        let w = InkCalibrationPreset.notabilityPenWidths[11]
+        let w = InkCalibrationPreset.veritasPenWidths[11]
         for i in 0..<12 {
             let a0 = Double(i) * 0.12
             let a1 = Double(i + 1) * 0.12
@@ -469,12 +469,12 @@ final class InkPhysicsTests: XCTestCase {
     }
 
     func testFinalizeStrokeReusesFrozenSegmentsWithinTolerance() {
-        var preset = InkCalibrationPreset.notabilityDefault
+        var preset = InkCalibrationPreset.veritasDefault
         preset.stabilizationStrength = 1.0
         let builder = LiveInkStrokeBuilder(
             tool: .fountain,
             color: .black,
-            baseWidth: InkCalibrationPreset.notabilityPenWidths[11],
+            baseWidth: InkCalibrationPreset.veritasPenWidths[11],
             preset: preset
         )
 
@@ -537,7 +537,7 @@ final class InkPhysicsTests: XCTestCase {
     }
 
     func testSmallCircleR15ShrinkageUnderTwoPercentAndSharpCornersPreserved() {
-        var preset = InkCalibrationPreset.notabilityDefault
+        var preset = InkCalibrationPreset.veritasDefault
         preset.stabilizationStrength = 1.0
 
         // Small circle R=15pt must stay under 2% shrinkage
@@ -618,8 +618,8 @@ final class InkPhysicsTests: XCTestCase {
     }
 
     func testCommitAZoomScreenSpeedStartEndAntiBubbleAndShortDots() {
-        let size12 = InkCalibrationPreset.notabilityPenWidths[11]
-        let preset = InkCalibrationPreset.notabilityDefault
+        let size12 = InkCalibrationPreset.veritasPenWidths[11]
+        let preset = InkCalibrationPreset.veritasDefault
 
         // 1. Same physical hand speed (~400 view pt/s) at 100% and 488% zoom gives matching body multiplier & knot spacing
         func buildAtZoom(_ z: Double) -> InkStroke {
@@ -688,8 +688,8 @@ final class InkPhysicsTests: XCTestCase {
     }
 
     func testCommitBPredictedRibbonCutoffOnSharpTurnAndJoinWidth() {
-        let size12 = InkCalibrationPreset.notabilityPenWidths[11]
-        var preset = InkCalibrationPreset.notabilityDefault
+        let size12 = InkCalibrationPreset.veritasPenWidths[11]
+        var preset = InkCalibrationPreset.veritasDefault
         preset.enablePredictedTouches = true
         let b = LiveInkStrokeBuilder(tool: .fountain, color: .black, baseWidth: size12, preset: preset, zoomScale: 1.0, screenScale: 2.0)
 
@@ -723,7 +723,7 @@ final class InkPhysicsTests: XCTestCase {
     }
 
     func testCommitCWobbleSmootherToggleDefaultOffAndSpeedThresholds() {
-        let defaultPreset = InkCalibrationPreset.notabilityDefault
+        let defaultPreset = InkCalibrationPreset.veritasDefault
         XCTAssertFalse(defaultPreset.enableWobbleSmoother)
 
         // 1. Slow trembling stroke (~15 view pt/s < speed_floor 25): wobble smoother dampens jitter significantly

@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// Crisp outline vector icons matching the Notability 16.15 floating pill toolbar (`Dock tool menu bar Reference.png`).
+/// Crisp outline vector icons for the floating toolbars and Apple Pencil squeeze palette.
+/// Pen, Pencil, and Highlighter render from custom template assets; all sibling icons match their ~1.3pt stroke weight and ~21pt visual height inside a uniform 24x24 frame.
 public enum ToolbarVectorIcon: View {
     case pen
     case pencil
@@ -19,165 +20,162 @@ public enum ToolbarVectorIcon: View {
     case settingsGear
 
     public var body: some View {
+        iconContent
+            .frame(width: 24, height: 24, alignment: .center)
+    }
+
+    @ViewBuilder
+    private var iconContent: some View {
         switch self {
         case .pen:
-            // Classic split-slit fountain nib silhouette
-            Canvas { ctx, size in
-                let w = size.width
-                let h = size.height
-                var nib = Path()
-                nib.move(to: CGPoint(x: w * 0.50, y: h * 0.14))
-                nib.addQuadCurve(
-                    to: CGPoint(x: w * 0.24, y: h * 0.72),
-                    control: CGPoint(x: w * 0.30, y: h * 0.36)
-                )
-                nib.addLine(to: CGPoint(x: w * 0.20, y: h * 0.88))
-                nib.addLine(to: CGPoint(x: w * 0.80, y: h * 0.88))
-                nib.addLine(to: CGPoint(x: w * 0.76, y: h * 0.72))
-                nib.addQuadCurve(
-                    to: CGPoint(x: w * 0.50, y: h * 0.14),
-                    control: CGPoint(x: w * 0.70, y: h * 0.36)
-                )
-                nib.closeSubpath()
-                ctx.stroke(nib, with: .foreground, style: StrokeStyle(lineWidth: 1.65, lineCap: .round, lineJoin: .round))
-
-                var slit = Path()
-                slit.move(to: CGPoint(x: w * 0.50, y: h * 0.15))
-                slit.addLine(to: CGPoint(x: w * 0.50, y: h * 0.54))
-                ctx.stroke(slit, with: .foreground, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
-                ctx.fill(Path(ellipseIn: CGRect(x: w * 0.50 - 1.7, y: h * 0.54 - 1.7, width: 3.4, height: 3.4)), with: .foreground)
-            }
-            .frame(width: 24, height: 24)
+            Image("ToolPenIcon")
+                .renderingMode(.template)
+                .resizable()
+                .interpolation(.high)
+                .scaledToFit()
+                .frame(width: 22, height: 22)
 
         case .pencil:
-            Image(systemName: "pencil")
-                .font(.system(size: 19.5, weight: .regular))
+            Image("ToolPencilIcon")
+                .renderingMode(.template)
+                .resizable()
+                .interpolation(.high)
+                .scaledToFit()
+                .frame(width: 22, height: 22)
 
         case .highlighter:
-            Image(systemName: "highlighter")
-                .font(.system(size: 19, weight: .regular))
+            Image("ToolHighlighterIcon")
+                .renderingMode(.template)
+                .resizable()
+                .interpolation(.high)
+                .scaledToFit()
+                .frame(width: 24, height: 22)
 
         case .eraser:
-            // Angled eraser outline + crisp dashed swipe trace
+            // Angled eraser outline + crisp dashed swipe trace matched to 1.32pt stroke and ~21pt height
             Canvas { ctx, size in
                 let w = size.width
                 let h = size.height
                 ctx.drawLayer { layer in
-                    layer.translateBy(x: w * 0.44, y: h * 0.46)
+                    layer.translateBy(x: w * 0.44, y: h * 0.44)
                     layer.rotate(by: .degrees(-42))
-                    let body = CGRect(x: -8.0, y: -4.8, width: 16, height: 9.6)
+                    let body = CGRect(x: -9.2, y: -5.0, width: 18.4, height: 10.0)
                     let p = Path(roundedRect: body, cornerRadius: 2.2)
-                    layer.stroke(p, with: .foreground, style: StrokeStyle(lineWidth: 1.65, lineCap: .round, lineJoin: .round))
+                    layer.stroke(p, with: .foreground, style: StrokeStyle(lineWidth: 1.32, lineCap: .round, lineJoin: .round))
                     var split = Path()
-                    split.move(to: CGPoint(x: -0.5, y: -4.8))
-                    split.addLine(to: CGPoint(x: -0.5, y: 4.8))
-                    layer.stroke(split, with: .foreground, style: StrokeStyle(lineWidth: 1.45))
+                    split.move(to: CGPoint(x: -0.6, y: -5.0))
+                    split.addLine(to: CGPoint(x: -0.6, y: 5.0))
+                    layer.stroke(split, with: .foreground, style: StrokeStyle(lineWidth: 1.25))
                 }
                 var dash = Path()
-                dash.move(to: CGPoint(x: w * 0.40, y: h * 0.84))
-                dash.addLine(to: CGPoint(x: w * 0.88, y: h * 0.84))
-                ctx.stroke(dash, with: .foreground, style: StrokeStyle(lineWidth: 1.55, lineCap: .round, dash: [3.2, 2.5]))
+                dash.move(to: CGPoint(x: w * 0.42, y: h * 0.88))
+                dash.addLine(to: CGPoint(x: w * 0.92, y: h * 0.88))
+                ctx.stroke(dash, with: .foreground, style: StrokeStyle(lineWidth: 1.32, lineCap: .round, dash: [3.2, 2.5]))
             }
             .frame(width: 24, height: 24)
 
         case .lasso:
             Image(systemName: "lasso")
-                .font(.system(size: 19, weight: .regular))
+                .font(.system(size: 19.5, weight: .light))
 
         case .shapes:
-            // Clean overlapping circle + rounded square matching Notability Shapes icon
+            // Overlapping circle + rounded square filling 20x20 inside 24x24 with clean knockout
             Canvas { ctx, size in
                 let w = size.width
                 let h = size.height
-                let circle = Path(ellipseIn: CGRect(x: w * 0.14, y: h * 0.14, width: w * 0.46, height: w * 0.46))
-                let square = Path(roundedRect: CGRect(x: w * 0.40, y: h * 0.40, width: w * 0.46, height: w * 0.46), cornerRadius: 2.4)
+                let circle = Path(ellipseIn: CGRect(x: w * 0.09, y: h * 0.09, width: w * 0.50, height: h * 0.50))
+                let square = Path(roundedRect: CGRect(x: w * 0.39, y: h * 0.39, width: w * 0.52, height: h * 0.52), cornerRadius: 2.4)
                 ctx.drawLayer { layer in
-                    layer.stroke(circle, with: .foreground, style: StrokeStyle(lineWidth: 1.65))
+                    layer.stroke(circle, with: .foreground, style: StrokeStyle(lineWidth: 1.32))
                     layer.blendMode = .clear
                     layer.fill(square, with: .color(.black))
                 }
-                ctx.stroke(square, with: .foreground, style: StrokeStyle(lineWidth: 1.65, lineJoin: .round))
+                ctx.stroke(square, with: .foreground, style: StrokeStyle(lineWidth: 1.32, lineJoin: .round))
             }
             .frame(width: 24, height: 24)
 
         case .pageManager:
             Image(systemName: "doc.text")
-                .font(.system(size: 18.5, weight: .regular))
+                .font(.system(size: 19.5, weight: .light))
 
         case .textBox:
             Text("Tt")
-                .font(.system(size: 19, weight: .semibold, design: .rounded))
+                .font(.system(size: 21.5, weight: .light, design: .rounded))
 
         case .insertMedia:
             Image(systemName: "plus.circle")
-                .font(.system(size: 19.5, weight: .regular))
+                .font(.system(size: 20, weight: .light))
 
         case .ruler:
-            // Horizontal ruler outline with crisp tick marks
+            // Angled ruler outline with tick marks matching 21pt height and 1.32pt stroke weight
             Canvas { ctx, size in
                 let w = size.width
                 let h = size.height
-                let body = CGRect(x: w * 0.08, y: h * 0.30, width: w * 0.84, height: h * 0.40)
-                ctx.stroke(Path(roundedRect: body, cornerRadius: 2.2), with: .foreground, style: StrokeStyle(lineWidth: 1.65))
-                var ticks = Path()
-                for i in 0..<4 {
-                    let x = body.minX + body.width * (0.20 + CGFloat(i) * 0.20)
-                    let tickH: CGFloat = (i % 2 == 0) ? 4.5 : 3.0
-                    ticks.move(to: CGPoint(x: x, y: body.maxY))
-                    ticks.addLine(to: CGPoint(x: x, y: body.maxY - tickH))
+                ctx.drawLayer { layer in
+                    layer.translateBy(x: w * 0.50, y: h * 0.50)
+                    layer.rotate(by: .degrees(-45))
+                    let body = CGRect(x: -10.5, y: -4.1, width: 21.0, height: 8.2)
+                    layer.stroke(Path(roundedRect: body, cornerRadius: 1.8), with: .foreground, style: StrokeStyle(lineWidth: 1.32, lineCap: .round, lineJoin: .round))
+                    var ticks = Path()
+                    for i in 0..<5 {
+                        let x = body.minX + body.width * (0.18 + CGFloat(i) * 0.16)
+                        let tickH: CGFloat = (i % 2 == 0) ? 3.8 : 2.5
+                        ticks.move(to: CGPoint(x: x, y: body.maxY))
+                        ticks.addLine(to: CGPoint(x: x, y: body.maxY - tickH))
+                    }
+                    layer.stroke(ticks, with: .foreground, style: StrokeStyle(lineWidth: 1.15, lineCap: .round))
                 }
-                ctx.stroke(ticks, with: .foreground, style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
             }
             .frame(width: 24, height: 24)
 
         case .pointer:
-            // Clean 8-ray starburst laser icon (no wand stick)
+            // Clean 8-ray starburst laser icon (~20.5pt diameter)
             Canvas { ctx, size in
                 let c = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
-                ctx.fill(Path(ellipseIn: CGRect(x: c.x - 1.9, y: c.y - 1.9, width: 3.8, height: 3.8)), with: .foreground)
+                ctx.fill(Path(ellipseIn: CGRect(x: c.x - 1.6, y: c.y - 1.6, width: 3.2, height: 3.2)), with: .foreground)
                 var rays = Path()
                 for i in 0..<8 {
                     let angle = CGFloat(i) * (.pi / 4.0)
-                    let inner: CGFloat = 4.2
-                    let outer: CGFloat = (i % 2 == 0) ? 9.4 : 7.4
+                    let inner: CGFloat = 3.7
+                    let outer: CGFloat = (i % 2 == 0) ? 10.2 : 8.0
                     rays.move(to: CGPoint(x: c.x + cos(angle) * inner, y: c.y + sin(angle) * inner))
                     rays.addLine(to: CGPoint(x: c.x + cos(angle) * outer, y: c.y + sin(angle) * outer))
                 }
-                ctx.stroke(rays, with: .foreground, style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+                ctx.stroke(rays, with: .foreground, style: StrokeStyle(lineWidth: 1.32, lineCap: .round))
             }
             .frame(width: 24, height: 24)
 
         case .tape:
-            // Angled active-recall masking tape strip with diagonal stripe marks
+            // Angled active-recall masking tape strip (~21pt height) with diagonal hatch marks
             Canvas { ctx, size in
                 let w = size.width
                 let h = size.height
                 ctx.drawLayer { layer in
                     layer.translateBy(x: w * 0.5, y: h * 0.5)
-                    layer.rotate(by: .degrees(-32))
-                    let strip = CGRect(x: -10.0, y: -4.4, width: 20, height: 8.8)
-                    layer.stroke(Path(roundedRect: strip, cornerRadius: 2.2), with: .foreground, style: StrokeStyle(lineWidth: 1.6))
+                    layer.rotate(by: .degrees(-42))
+                    let strip = CGRect(x: -10.5, y: -4.1, width: 21.0, height: 8.2)
+                    layer.stroke(Path(roundedRect: strip, cornerRadius: 1.8), with: .foreground, style: StrokeStyle(lineWidth: 1.32, lineCap: .round, lineJoin: .round))
                     var hatches = Path()
-                    for x in [-4.8, 0.0, 4.8] {
-                        hatches.move(to: CGPoint(x: x - 1.6, y: 4.2))
-                        hatches.addLine(to: CGPoint(x: x + 1.6, y: -4.2))
+                    for x in [-5.0, 0.0, 5.0] {
+                        hatches.move(to: CGPoint(x: x - 1.6, y: 3.9))
+                        hatches.addLine(to: CGPoint(x: x + 1.6, y: -3.9))
                     }
-                    layer.stroke(hatches, with: .foreground, style: StrokeStyle(lineWidth: 1.4))
+                    layer.stroke(hatches, with: .foreground, style: StrokeStyle(lineWidth: 1.15, lineCap: .round))
                 }
             }
             .frame(width: 24, height: 24)
 
         case .panHand:
             Image(systemName: "hand.raised")
-                .font(.system(size: 18.5, weight: .regular))
+                .font(.system(size: 19.5, weight: .light))
 
         case .audioMic:
             Image(systemName: "mic")
-                .font(.system(size: 18.5, weight: .regular))
+                .font(.system(size: 19.5, weight: .light))
 
         case .settingsGear:
             Image(systemName: "gearshape")
-                .font(.system(size: 18.5, weight: .regular))
+                .font(.system(size: 19.5, weight: .light))
         }
     }
 }

@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 import InkEngineMath
 
-/// Floating draggable developer HUD inside the editor for live Split-View calibration against Notability.
+/// Floating draggable developer HUD inside the editor for live Split-View ink calibration.
 public struct InkCalibrationHUD: View {
     @Binding public var preset: InkCalibrationPreset
     @Binding public var isPresented: Bool
@@ -24,7 +24,7 @@ public struct InkCalibrationHUD: View {
                     .font(.system(size: 13, weight: .semibold))
                 Spacer()
                 Button {
-                    preset = .notabilityDefault
+                    preset = .veritasDefault
                 } label: {
                     Text("Reset")
                         .font(.system(size: 11, weight: .medium))

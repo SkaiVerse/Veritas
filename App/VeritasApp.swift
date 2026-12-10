@@ -2,7 +2,6 @@ import SwiftUI
 import UIKit
 import DocumentModel
 import InkEngineMath
-import NotabilityParser
 
 @main
 public struct VeritasApp: App {
@@ -32,7 +31,7 @@ public struct VeritasApp: App {
            let decoded = try? JSONDecoder().decode(InkCalibrationPreset.self, from: data) {
             self._calibrationPreset = State(initialValue: decoded)
         } else {
-            self._calibrationPreset = State(initialValue: .notabilityDefault)
+            self._calibrationPreset = State(initialValue: .veritasDefault)
         }
     }
 
@@ -149,30 +148,16 @@ public struct VeritasApp: App {
         }
     }
 
-    // MARK: - Open in Veritas (.ntb / .note / .pdf / .veritas)
+    // MARK: - Open in Veritas (.veritas / .pdf)
 
     private func handleIncomingExternalFile(url: URL) {
         let accessed = url.startAccessingSecurityScopedResource()
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
 
         let ext = url.pathExtension.lowercased()
-        let importer = NotabilityArchiveImporter()
 
         do {
-            if ext == "ntb" || ext == "note" {
-                let out = try importer.importArchive(from: url)
-                let assetDir = store.assetDirectory(for: out.document.id)
-                try FileManager.default.createDirectory(at: assetDir, withIntermediateDirectories: true)
-                for (filename, data) in out.extractedAssets {
-                    try? data.write(to: assetDir.appendingPathComponent(filename))
-                }
-                saveUpdatedDocument(out.document)
-                ocrIndexer.indexEntireDocument(out.document)
-                pendingSearchJump = nil
-                editorDocument = out.document
-                isEditingNote = true
-                AppLogManager.shared.log(.info, category: "IMPORT", "Opened external archive \(url.lastPathComponent): \(out.document.strokes.count) strokes")
-            } else if ext == "pdf" {
+            if ext == "pdf" {
                 var doc = VeritasDocument(
                     title: url.deletingPathExtension().lastPathComponent,
                     layoutMode: .seamless,

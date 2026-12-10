@@ -11,7 +11,7 @@ import DocumentModel
 import InkEngineMath
 import SearchCore
 
-/// Primary Notability-matched note editor hosting the 240Hz UIKit+Metal vector ink engine,
+/// Primary Veritas note editor hosting the 240Hz UIKit+Metal vector ink engine,
 /// layered Paper Fill -> Vector PDF -> Procedural Patterns/Shapes/Tape -> Metal Ink,
 /// 4-edge dockable dual-tier toolbar, live Shape/Lasso manipulation, interactive full-screen Ruler
 /// with straight-edge snapping, UIKit UITextView Type tool, multi-note split view, and Vision OCR search.
@@ -113,7 +113,7 @@ public struct NoteEditorView: View {
     @State private var liveArrowTransform: (id: UUID, start: Vec2, end: Vec2, control: Vec2?)?
     @State private var arrowDragStart: (start: Vec2, end: Vec2, control: Vec2?)?
 
-    // Eraser gesture batching (1 undo + 1 async save per swipe -> zero .ntb lag)
+    // Eraser gesture batching (1 undo + 1 async save per swipe -> zero lag)
     @State private var hasPushedUndoInEraseGesture = false
     @State private var didEraseMutateDocument = false
     @State private var activePartialEraseMaskIndexByShape: [UUID: Int] = [:]
@@ -2496,9 +2496,49 @@ public struct NoteEditorView: View {
 
     // MARK: - Top / Bottom / Left / Right Floating Toolbar & Chrome
 
+    private var hasActiveToolbarSubTray: Bool {
+        switch activeTool {
+        case .pen, .fountain, .calligraphy, .pencil, .highlighter, .eraser, .shapes, .lasso, .tape, .pointer:
+            return true
+        default:
+            return false
+        }
+    }
+
+    @ViewBuilder
+    private var contextualFloatingActionPill: some View {
+        if let imgSelID = selectedImageID, document.images.contains(where: { $0.id == imgSelID }) {
+            imageSelectedActionPill(imageID: imgSelID)
+        } else if let stSelID = selectedStickerID, document.stickers.contains(where: { $0.id == stSelID }) {
+            stickerSelectedActionPill(stickerID: stSelID)
+        } else if let embSelID = selectedMediaEmbedID, document.mediaEmbeds.contains(where: { $0.id == embSelID }) {
+            mediaEmbedSelectedActionPill(embedID: embSelID)
+        } else if let pdfSelID = selectedWhiteboardPDFPageID,
+                  document.layoutMode == .whiteboard,
+                  document.pages.contains(where: { $0.id == pdfSelID && $0.pdfAssetFilename != nil }) {
+            whiteboardPDFSelectedActionPill(pageID: pdfSelID)
+        } else if let selID = selectedShapeID, document.shapes.contains(where: { $0.id == selID }), editingShapeLabelID == nil {
+            shapeSelectedActionPill(shapeID: selID)
+        } else if let boxSelID = selectedTextBoxID, document.textBoxes.contains(where: { $0.id == boxSelID }), editingTextBoxID == nil {
+            textBoxSelectedActionPill(boxID: boxSelID)
+        } else if hasLassoSelection {
+            lassoActionPill
+        } else if shouldShowNewNoteQuickBar {
+            newNoteQuickBar
+        }
+    }
+
     private func editorChromeLayer(containerSize: CGSize) -> some View {
         let isEditingRichText = (editingTextBoxID != nil || editingShapeLabelID != nil)
-        let isBottomDockOverlapZoom = (settings.toolbarDock == .bottom && containerSize.width < 840)
+        let isVerticalDock = (settings.toolbarDock == .left || settings.toolbarDock == .right)
+        let topDockNeedsSecondRow = (settings.toolbarDock == .top && containerSize.width < 680)
+        let isBottomDockOverlapZoom = (
+            settings.toolbarDock == .bottom &&
+            (containerSize.width < 1040 || (document.layoutMode == .singlePage && containerSize.width < 1120))
+        )
+        let verticalDockClearance: CGFloat = hasActiveToolbarSubTray ? 132 : 76
+        let pillLeadingClearance: CGFloat = settings.toolbarDock == .left ? verticalDockClearance : 16
+        let pillTrailingClearance: CGFloat = settings.toolbarDock == .right ? verticalDockClearance : 16
 
         return ZStack {
             // 4 Translucent Edge Drop Zones shown while dragging the dockable toolbar
@@ -2541,10 +2581,11 @@ public struct NoteEditorView: View {
                                 .overlay(Circle().stroke(palette.pillBorder, lineWidth: 1))
                         }
                     }
+                    .fixedSize()
 
                     Spacer(minLength: 4)
 
-                    if settings.toolbarDock == .top {
+                    if settings.toolbarDock == .top && !topDockNeedsSecondRow {
                         floatingToolbar(containerSize: containerSize)
                     }
 
@@ -2660,43 +2701,46 @@ public struct NoteEditorView: View {
                     .background(palette.pillBackground, in: Capsule())
                     .overlay(Capsule().stroke(palette.pillBorder, lineWidth: 1))
                     .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+                    .fixedSize()
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 12)
 
+                if topDockNeedsSecondRow {
+                    floatingToolbar(containerSize: containerSize)
+                        .padding(.horizontal, 12)
+                }
+
                 if showInNoteSearch {
-                    inNoteSearchPanel.padding(.horizontal, 24)
+                    inNoteSearchPanel
+                        .padding(.leading, pillLeadingClearance)
+                        .padding(.trailing, pillTrailingClearance)
                 }
 
                 if audioManager.isRecording || !document.audioTracks.isEmpty {
                     audioBarPill
+                        .padding(.leading, pillLeadingClearance)
+                        .padding(.trailing, pillTrailingClearance)
                 }
 
                 Spacer()
 
-                // Contextual action bars (Image / Shape / Text Box / Lasso / Empty Note Quick Setup) — strictly UUID-safe!
-                if let imgSelID = selectedImageID, document.images.contains(where: { $0.id == imgSelID }) {
-                    imageSelectedActionPill(imageID: imgSelID)
-                } else if let stSelID = selectedStickerID, document.stickers.contains(where: { $0.id == stSelID }) {
-                    stickerSelectedActionPill(stickerID: stSelID)
-                } else if let embSelID = selectedMediaEmbedID, document.mediaEmbeds.contains(where: { $0.id == embSelID }) {
-                    mediaEmbedSelectedActionPill(embedID: embSelID)
-                } else if let pdfSelID = selectedWhiteboardPDFPageID,
-                          document.layoutMode == .whiteboard,
-                          document.pages.contains(where: { $0.id == pdfSelID && $0.pdfAssetFilename != nil }) {
-                    whiteboardPDFSelectedActionPill(pageID: pdfSelID)
-                } else if let selID = selectedShapeID, document.shapes.contains(where: { $0.id == selID }), editingShapeLabelID == nil {
-                    shapeSelectedActionPill(shapeID: selID)
-                } else if let boxSelID = selectedTextBoxID, document.textBoxes.contains(where: { $0.id == boxSelID }), editingTextBoxID == nil {
-                    textBoxSelectedActionPill(boxID: boxSelID)
-                } else if hasLassoSelection {
-                    lassoActionPill
-                } else if shouldShowNewNoteQuickBar {
-                    newNoteQuickBar
+                // Contextual action bars (Image / Shape / Text Box / Lasso / Empty Note Quick Setup) — bounded cleanly against side docks and narrow Split View widths
+                let contextualPillMaxWidth = max(200, containerSize.width - (isVerticalDock ? (pillLeadingClearance + pillTrailingClearance) : 24))
+                ViewThatFits(in: .horizontal) {
+                    contextualFloatingActionPill
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        contextualFloatingActionPill
+                            .padding(.horizontal, 4)
+                    }
+                    .frame(maxWidth: contextualPillMaxWidth)
                 }
+                .padding(.leading, isVerticalDock ? pillLeadingClearance : 12)
+                .padding(.trailing, isVerticalDock ? pillTrailingClearance : 12)
 
-                // Single-row flush bottom baseline (`floatingToolbar` sits right at the bottom edge with zero dead space; `zoomPillControl` tucks into bottom-right)
+                // Single-row flush bottom baseline (`floatingToolbar` sits right at the bottom edge with zero dead space; `zoomPillControl` shifts cleanly when overlapped)
                 ZStack(alignment: .bottom) {
+                    let bottomOverlapOffset: CGFloat = isBottomDockOverlapZoom ? (hasActiveToolbarSubTray ? 108 : 60) : 0
                     HStack {
                         if document.layoutMode == .singlePage {
                             HStack(spacing: 8) {
@@ -2722,11 +2766,12 @@ public struct NoteEditorView: View {
                             .padding(.vertical, 5)
                             .background(palette.pillBackground, in: Capsule())
                             .overlay(Capsule().stroke(palette.pillBorder, lineWidth: 1))
+                            .padding(.bottom, bottomOverlapOffset)
                         }
 
                         Spacer()
                         zoomPillControl
-                            .padding(.bottom, isBottomDockOverlapZoom ? 104 : 0)
+                            .padding(.bottom, bottomOverlapOffset)
                     }
                     .padding(.horizontal, 16)
 
@@ -2736,7 +2781,7 @@ public struct NoteEditorView: View {
                 }
                 .padding(.bottom, isEditingRichText ? 6 : 8)
 
-                // Full-width Notability Bottom Text Formatting Bar (strictly UUID-safe -> zero index crashes!)
+                // Full-width Bottom Text Formatting Bar (strictly UUID-safe -> zero index crashes!)
                 if let editID = editingTextBoxID, document.textBoxes.contains(where: { $0.id == editID }) {
                     fullWidthTextFormattingBar(boxID: editID)
                 } else if let shapeEditID = editingShapeLabelID, document.shapes.contains(where: { $0.id == shapeEditID }) {
@@ -2750,7 +2795,7 @@ public struct NoteEditorView: View {
                     floatingToolbar(containerSize: containerSize)
                         .padding(.leading, 12)
                         .padding(.top, 64)
-                        .padding(.bottom, 54)
+                        .padding(.bottom, 58)
                     Spacer()
                 }
             } else if settings.toolbarDock == .right {
@@ -2759,7 +2804,7 @@ public struct NoteEditorView: View {
                     floatingToolbar(containerSize: containerSize)
                         .padding(.trailing, 12)
                         .padding(.top, 64)
-                        .padding(.bottom, 54)
+                        .padding(.bottom, 58)
                 }
             }
 
@@ -3053,7 +3098,7 @@ public struct NoteEditorView: View {
         .buttonStyle(.plain)
     }
 
-    /// Notability floating Shape Capsule Menu (`ScreenRecording_12-04-2026 23-32-08_1.mp4`)
+    /// Floating Shape Capsule Menu
     private func shapeSelectedActionPill(shapeID: UUID) -> some View {
         let currentIdx = document.shapes.firstIndex(where: { $0.id == shapeID })
         let shape = currentIdx.map { document.shapes[$0] }
@@ -3527,7 +3572,7 @@ public struct NoteEditorView: View {
         onSaveDocument(document)
     }
 
-    /// Notability floating Text Box Capsule Menu — strictly UUID-safe (zero index-out-of-range crashes!)
+    /// Floating Text Box Capsule Menu — strictly UUID-safe (zero index-out-of-range crashes!)
     private func textBoxSelectedActionPill(boxID: UUID) -> some View {
         let currentBox = document.textBoxes.first(where: { $0.id == boxID })
         let hasWideFlow = (currentBox?.rect.width ?? 0) > 340
@@ -4117,7 +4162,7 @@ public struct NoteEditorView: View {
         !lassoSelectedPDFPageIDs.isEmpty
     }
 
-    /// Notability floating Lasso Capsule Menu (`ScreenRecording_12-04-2026 23-45-43_1.mp4`) + Photoshop `+` / `−` selection modes
+    /// Floating Lasso Capsule Menu with `+` / `−` selection modes
     private var lassoActionPill: some View {
         HStack(spacing: 8) {
             // 1. Add (+) / Subtract (−) selection modes (works INSIDE or OUTSIDE current selection!)

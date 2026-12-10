@@ -1,10 +1,10 @@
 import Foundation
 import DocumentModel
 
-// MARK: - Notability-Calibrated Stroke Width Physics
+// MARK: - Calibrated Vector Stroke Width Physics
 
 public enum InkWidthPhysics {
-    /// Computes stroke width in canvas points for a sample using exact Notability curves + calibration overrides.
+    /// Computes stroke width in canvas points for a sample using Veritas velocity, pressure, and tilt curves.
     public static func computeWidth(
         tool: InkToolKind,
         baseWidth: Double,
@@ -26,7 +26,7 @@ public enum InkWidthPhysics {
             return baseWidth
 
         case .fountain:
-            // Interpolated velocity-driven Notability curve (at size 12 / legacy 30pt, range spans largeNibMin..Max = 0.60..1.00)
+            // Interpolated velocity-driven curve (at size 12 / legacy 30pt, range spans largeNibMin..Max = 0.60..1.00)
             let legacyWidth = baseWidth / max(preset.pageWidthScaleFactor, 0.2)
             let t = min(max((legacyWidth - 1.0) / 29.0, 0.0), 1.0)
 
@@ -262,7 +262,7 @@ public final class LiveInkStrokeBuilder {
         nibAngle: Double = .pi / 4.0,
         pageIndex: Int = 0,
         audioOffsetSeconds: Double? = nil,
-        preset: InkCalibrationPreset = .notabilityDefault,
+        preset: InkCalibrationPreset = .veritasDefault,
         zoomScale: Double = 1.0,
         screenScale: Double = 2.0
     ) {

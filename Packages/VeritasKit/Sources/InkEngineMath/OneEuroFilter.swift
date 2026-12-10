@@ -170,7 +170,7 @@ public struct StrokePointFilter2D: Sendable {
     private var aFilter: OneEuroScalarFilter
     private var recentPositions: [(pos: Vec2, timestamp: TimeInterval)] = []
 
-    /// Notability DataProviderSmooth 8ms rolling average window.
+    /// Veritas 8ms rolling average smoothing window.
     private let smoothWindowSeconds: TimeInterval = 0.008
 
     public init(minCutoff: Double = 3.2, beta: Double = 0.025, dCutoff: Double = 1.0) {
@@ -312,7 +312,7 @@ public struct StrokePointFilter2D: Sendable {
     }
 }
 
-/// Velocity smoother mirroring Notability InkCurveBuilderClassic (4-sample window + deceleration freeze).
+/// Velocity smoother (4-sample window + deceleration freeze).
 public struct VelocitySmoother: Sendable {
     private var window: [Double] = []
     private var lastClampedMultiplier: Double = 0

@@ -10,7 +10,6 @@ let package = Package(
     products: [
         .library(name: "DocumentModel", targets: ["DocumentModel"]),
         .library(name: "InkEngineMath", targets: ["InkEngineMath"]),
-        .library(name: "NotabilityParser", targets: ["NotabilityParser"]),
         .library(name: "SearchCore", targets: ["SearchCore"]),
     ],
     targets: [
@@ -23,10 +22,6 @@ let package = Package(
             dependencies: ["DocumentModel"]
         ),
         .target(
-            name: "NotabilityParser",
-            dependencies: ["DocumentModel"]
-        ),
-        .target(
             name: "SearchCore",
             dependencies: ["DocumentModel"]
         ),
@@ -35,7 +30,6 @@ let package = Package(
             dependencies: [
                 "DocumentModel",
                 "InkEngineMath",
-                "NotabilityParser",
                 "SearchCore",
             ]
         ),
