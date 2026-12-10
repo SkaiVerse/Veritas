@@ -192,6 +192,18 @@ public struct NoteEditorView: View {
     @State private var squeezeArchAnchorPoint: CGPoint = .zero
     @State private var lastPencilSqueezeAt: Date = .distantPast
 
+    // Floating Calculator, Compass, Tables, Mind Maps & Pins
+    @State private var showCalculator = false
+    @State private var showCompassOverlay = false
+    @State private var compassCenterCanvas: Vec2 = Vec2(306, 360)
+    @State private var compassRadiusCanvas: Double = 110
+    @State private var showPinsPanel = false
+    @State private var editingPinID: UUID?
+    @State private var selectedTableID: UUID?
+    @State private var editingTableCell: (tableID: UUID, row: Int, col: Int)?
+    @State private var selectedMindMapNodeRef: (mapID: UUID, nodeID: UUID)?
+    @State private var longPressCanvasMenuPoint: Vec2?
+
     @Environment(\.colorScheme) private var systemColorScheme
     @Environment(\.scenePhase) private var scenePhase
 
@@ -263,6 +275,15 @@ public struct NoteEditorView: View {
         )
     }
 
+    private var currentCompassGeometry: ActiveCompassGeometry? {
+        guard showCompassOverlay else { return nil }
+        return ActiveCompassGeometry(
+            center: compassCenterCanvas,
+            radius: compassRadiusCanvas,
+            snapThresholdCanvas: 24.0 / max(Double(viewport.zoom), 0.25)
+        )
+    }
+
     @State private var showRulerPersistent = false
     private var showRulerAlongsideTools: Bool { showRulerPersistent }
 
@@ -292,13 +313,57 @@ public struct NoteEditorView: View {
     @ViewBuilder
     private var splitPaneContainerView: some View {
         HStack(spacing: 2) {
-            primaryEditorCanvas
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 2)
-                        .stroke(secondaryDocument != nil && !focusedSplitPaneIsSecondary ? palette.accentBlue.opacity(0.45) : Color.clear, lineWidth: 2)
-                        .allowsHitTesting(false)
-                )
+            Group {
+                if document.layoutMode == .textDocument {
+                    TextDocumentEditorView(
+                        document: $document,
+                        settings: $settings,
+                        store: store,
+                        ocrIndexer: ocrIndexer,
+                        audioManager: audioManager,
+                        palette: palette,
+                        assetDirectory: assetDirectory,
+                        hasNoteSwitcherTarget: !allSummaries.isEmpty,
+                        onBack: { dismissPrimaryEditor() },
+                        onToggleSwitcher: {
+                            withAnimation(.spring(response: 0.28)) { showNoteSwitcher.toggle() }
+                        },
+                        onSaveDocument: { updated in onSaveDocument(updated) },
+                        onOpenSettings: { onOpenSettings() },
+                        onOpenTemplates: { showPaperTemplateSheet = true },
+                        onOpenAudioSheet: { showAudioSheet = true },
+                        onInsertPhotoLibrary: { showPhotoPicker = true },
+                        onInsertImageFile: { showImageFilePicker = true },
+                        onScanDocument: {
+                            #if canImport(VisionKit) && !targetEnvironment(macCatalyst)
+                            if VNDocumentCameraViewController.isSupported {
+                                showDocumentScanner = true
+                            }
+                            #endif
+                        },
+                        onExportPDF: { exportVectorPDFToShareSheet() },
+                        onExportVeritas: { exportVeritasNoteToShareSheet() },
+                        onSwitchLayoutMode: { newMode in
+                            document.layoutMode = newMode
+                            document.modifiedAt = Date()
+                            onSaveDocument(document)
+                        }
+                    )
+                    .overlay {
+                        if showNoteSwitcher {
+                            noteSwitcherDrawerOverlay
+                        }
+                    }
+                } else {
+                    primaryEditorCanvas
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay(
+                RoundedRectangle(cornerRadius: 2)
+                    .stroke(secondaryDocument != nil && !focusedSplitPaneIsSecondary ? palette.accentBlue.opacity(0.45) : Color.clear, lineWidth: 2)
+                    .allowsHitTesting(false)
+            )
             if let secondaryBinding = secondaryDocumentBinding {
                 Divider().overlay(palette.accentBlue)
                 SecondarySplitPaneView(
@@ -773,6 +838,48 @@ public struct NoteEditorView: View {
                 // 5. Above-Ink Elements (Shapes/Images/Stickers with zOrder > inkZOrder, TextBoxes/Media >= inkZOrder) + Selection Handles
                 interactiveOverlaysLayer
 
+                // 5a. Tables, Mind Maps & Pins
+                VeritasTableOverlayLayer(
+                    document: $document,
+                    viewport: viewport,
+                    palette: palette,
+                    isDarkPaper: document.paperColor.isDarkPaper,
+                    contentMatchesTheme: settings.contentMatchesTheme,
+                    selectedTableID: $selectedTableID,
+                    editingCell: $editingTableCell,
+                    clampTableRect: { rect in clampedEmbedRect(rect).rect },
+                    onPushUndo: { pushUndoSnapshot() },
+                    onSave: {
+                        document.modifiedAt = Date()
+                        onSaveDocument(document)
+                    }
+                )
+
+                VeritasMindMapOverlayLayer(
+                    document: $document,
+                    viewport: viewport,
+                    palette: palette,
+                    isDarkPaper: document.paperColor.isDarkPaper,
+                    selectedNodeRef: $selectedMindMapNodeRef,
+                    onPushUndo: { pushUndoSnapshot() },
+                    onSave: {
+                        document.modifiedAt = Date()
+                        onSaveDocument(document)
+                    }
+                )
+
+                CanvasPinsOverlayLayer(
+                    document: $document,
+                    viewport: viewport,
+                    palette: palette,
+                    editingPinID: $editingPinID,
+                    onPushUndo: { pushUndoSnapshot() },
+                    onSave: {
+                        document.modifiedAt = Date()
+                        onSaveDocument(document)
+                    }
+                )
+
                 // 5b. Masking Tape ALWAYS stays at the very front above Text, Shapes, Images, Stickers, Ink, and Media
                 TapeCanvasOverlayView(
                     document: document,
@@ -803,8 +910,108 @@ public struct NoteEditorView: View {
                     )
                 }
 
+                // 6b. Interactive Drafting Compass Overlay (`Compass option in Pages.mp4`)
+                if showCompassOverlay {
+                    CompassOverlayView(
+                        isPresented: $showCompassOverlay,
+                        centerCanvas: $compassCenterCanvas,
+                        radiusCanvas: $compassRadiusCanvas,
+                        viewport: viewport,
+                        strokeTool: activeTool == .pencil ? .pencil : (activeTool == .highlighter ? .highlighter : (activeTool == .fountain ? .fountain : (activeTool == .calligraphy ? .calligraphy : .pen))),
+                        strokeColor: activeStrokeColor,
+                        strokeWidth: activeStrokeWidth,
+                        dashPattern: styleState.dashPattern,
+                        isDarkPaper: document.paperColor.isDarkPaper,
+                        contentMatchesTheme: settings.contentMatchesTheme,
+                        pageIndex: pageIndex(at: compassCenterCanvas),
+                        palette: palette,
+                        onCommitArcStroke: { stroke in
+                            pushUndoSnapshot()
+                            hideNewNoteQuickBar = true
+                            document.strokes.append(stroke)
+                            spatialIndex.insert(stroke)
+                            document.modifiedAt = Date()
+                            scheduleOCRAndSave(pageIndex: stroke.pageIndex)
+                        }
+                    )
+                    .zIndex(39)
+                }
+
+                // 6c. Long-Press Canvas Quick Bar (Pin, Table, Mind Map, Text, Image, Paste)
+                if let lpPt = longPressCanvasMenuPoint {
+                    longPressCanvasActionBar(at: lpPt, containerSize: geo.size)
+                        .zIndex(44)
+                }
+
                 // 7. Dockable 4-Edge Toolbar, Top Controls, Zoom Pill, Search, Text Bar & Drawers
                 editorChromeLayer(containerSize: geo.size)
+                    .zIndex(42)
+
+                // 7a. Floating Pins Directory & Pin Editor Card
+                if showPinsPanel {
+                    VStack {
+                        HStack {
+                            Spacer()
+                            PinsFloatingPanel(
+                                isPresented: $showPinsPanel,
+                                pins: document.pins,
+                                palette: palette,
+                                onAddPinAtCenter: {
+                                    let center = viewport.viewToCanvas(CGPoint(x: geo.size.width * 0.5, y: geo.size.height * 0.45))
+                                    createAndEditPin(at: center)
+                                },
+                                onJumpToPin: { pin in
+                                    jumpToCanvasPin(pin, containerSize: geo.size)
+                                },
+                                onEditPin: { id in
+                                    editingPinID = id
+                                }
+                            )
+                            .padding(.top, 58)
+                            .padding(.trailing, 18)
+                        }
+                        Spacer()
+                    }
+                    .zIndex(47)
+                }
+
+                if let editPinID = editingPinID,
+                   let pinIdx = document.pins.firstIndex(where: { $0.id == editPinID }) {
+                    ZStack {
+                        Color.black.opacity(0.24)
+                            .ignoresSafeArea()
+                            .onTapGesture {
+                                editingPinID = nil
+                                onSaveDocument(document)
+                            }
+                        EditPinPopoverCard(
+                            pin: $document.pins[pinIdx],
+                            palette: palette,
+                            onSave: {
+                                editingPinID = nil
+                                document.modifiedAt = Date()
+                                onSaveDocument(document)
+                            },
+                            onDelete: {
+                                pushUndoSnapshot()
+                                document.pins.removeAll { $0.id == editPinID }
+                                editingPinID = nil
+                                document.modifiedAt = Date()
+                                onSaveDocument(document)
+                            }
+                        )
+                    }
+                    .zIndex(49)
+                }
+
+                // 7c. Draggable On-Screen Calculator Overlay
+                if showCalculator {
+                    FloatingCalculatorView(
+                        isPresented: $showCalculator,
+                        palette: palette
+                    )
+                    .zIndex(48)
+                }
 
                 // 7b. Apple Pencil Pro Squeeze Arch Menu anchored near hover pose
                 if showSqueezeArchMenu {
@@ -1014,6 +1221,7 @@ public struct NoteEditorView: View {
             layoutMode: document.layoutMode,
             basePageWidth: document.pages.first?.width ?? document.paperSize.pointSize.width,
             activeRulerGeometry: currentRulerGeometry,
+            activeCompassGeometry: currentCompassGeometry,
             calibrationPreset: calibrationPreset,
             settings: settings,
             palette: palette,
@@ -1236,6 +1444,12 @@ public struct NoteEditorView: View {
             },
             onMultiNoteSwitcher: {
                 withAnimation(.spring(response: 0.28)) { showNoteSwitcher = true }
+            },
+            onLongPressBlankCanvas: { canvasPt in
+                pendingPasteCanvasPoint = nil
+                withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) {
+                    longPressCanvasMenuPoint = canvasPt
+                }
             },
             viewportExternal: viewport
         )
@@ -2832,24 +3046,17 @@ public struct NoteEditorView: View {
                 // Top Row: Back + Switcher | Optional Top Toolbar | Undo/Redo/Share/More
                 HStack(alignment: .top, spacing: 12) {
                     HStack(spacing: 6) {
-                        Button {
-                            if audioManager.isRecording, let track = audioManager.stopRecording() {
-                                document.audioTracks.append(track)
-                                document.modifiedAt = Date()
-                            }
-                            syncLastViewportToDocument(size: containerSize)
-                            didExplicitlyDismiss = true
-                            onSaveDocument(document)
-                            onDismissWithDocument(document)
-                        } label: {
+                        Button(action: dismissPrimaryEditor) {
                             Image(systemName: "chevron.left")
                                 .font(.system(size: 16, weight: .semibold))
                                 .foregroundStyle(palette.pillIcon)
-                                .frame(width: 40, height: 40)
+                                .frame(width: 44, height: 44)
                                 .background(palette.pillBackground, in: Circle())
                                 .overlay(Circle().stroke(palette.pillBorder, lineWidth: 1))
                                 .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+                                .contentShape(Circle())
                         }
+                        .buttonStyle(.plain)
 
                         Button {
                             withAnimation(.spring(response: 0.28)) { showNoteSwitcher.toggle() }
@@ -2857,10 +3064,12 @@ public struct NoteEditorView: View {
                             Image(systemName: "sidebar.left")
                                 .font(.system(size: 14, weight: .medium))
                                 .foregroundStyle(palette.pillIcon)
-                                .frame(width: 38, height: 38)
+                                .frame(width: 40, height: 40)
                                 .background(palette.pillBackground, in: Circle())
                                 .overlay(Circle().stroke(palette.pillBorder, lineWidth: 1))
+                                .contentShape(Circle())
                         }
+                        .buttonStyle(.plain)
                     }
                     .fixedSize()
 
@@ -2887,8 +3096,10 @@ public struct NoteEditorView: View {
                             Image(systemName: "arrow.uturn.backward")
                                 .font(.system(size: 15, weight: .medium))
                                 .foregroundStyle(!activeCanUndo ? palette.secondaryText.opacity(0.45) : palette.pillIcon)
-                                .frame(width: 34, height: 34)
+                                .frame(width: 36, height: 36)
+                                .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
                         .disabled(!activeCanUndo)
 
                         Button {
@@ -2901,8 +3112,10 @@ public struct NoteEditorView: View {
                             Image(systemName: "arrow.uturn.forward")
                                 .font(.system(size: 15, weight: .medium))
                                 .foregroundStyle(!activeCanRedo ? palette.secondaryText.opacity(0.45) : palette.pillIcon)
-                                .frame(width: 34, height: 34)
+                                .frame(width: 36, height: 36)
+                                .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
                         .disabled(!activeCanRedo)
 
                         Divider().frame(height: 18).overlay(palette.pillBorder)
@@ -2918,8 +3131,10 @@ public struct NoteEditorView: View {
                             Image(systemName: "square.and.arrow.up")
                                 .font(.system(size: 15, weight: .medium))
                                 .foregroundStyle(palette.pillIcon)
-                                .frame(width: 34, height: 34)
+                                .frame(width: 36, height: 36)
+                                .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
 
                         Menu {
                             Button {
@@ -2927,6 +3142,28 @@ public struct NoteEditorView: View {
                             } label: {
                                 Label("Search in Note", systemImage: "magnifyingglass")
                             }
+                            Button {
+                                withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                    showCalculator.toggle()
+                                }
+                            } label: {
+                                Label(showCalculator ? "Hide Calculator" : "Calculator", systemImage: "function")
+                            }
+                            Divider()
+                            Button { insertTableAtViewportCenter() } label: {
+                                Label("Insert Table", systemImage: "tablecells")
+                            }
+                            Button { insertMindMapAtViewportCenter() } label: {
+                                Label("Insert Mind Map", systemImage: "point.3.connected.trianglepath.dotted")
+                            }
+                            Button {
+                                withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                    showPinsPanel.toggle()
+                                }
+                            } label: {
+                                Label("Pins (\(document.pins.count))", systemImage: "pin")
+                            }
+                            Divider()
                             Button { showPaperTemplateSheet = true } label: {
                                 Label("Templates & Paper", systemImage: "doc.richtext")
                             }
@@ -2955,6 +3192,12 @@ public struct NoteEditorView: View {
                                     } label: {
                                         Label("Single Page Swipe", systemImage: document.layoutMode == .singlePage ? "checkmark" : "arrow.left.and.right")
                                     }
+                                    Button {
+                                        document.layoutMode = .textDocument
+                                        onSaveDocument(document)
+                                    } label: {
+                                        Label("Text Document", systemImage: document.layoutMode == .textDocument ? "checkmark" : "doc.text")
+                                    }
                                 }
                             }
                             Button {
@@ -2974,8 +3217,10 @@ public struct NoteEditorView: View {
                             Image(systemName: "ellipsis")
                                 .font(.system(size: 15, weight: .semibold))
                                 .foregroundStyle(palette.pillIcon)
-                                .frame(width: 34, height: 34)
+                                .frame(width: 36, height: 36)
+                                .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
                     }
                     .padding(.horizontal, 6)
                     .frame(height: 40)
@@ -3099,79 +3344,7 @@ public struct NoteEditorView: View {
 
             // Left-edge Multi-Note Switcher Drawer (always reads latest library summaries sorted newest-first!)
             if showNoteSwitcher {
-                let liveSummaries = (store.loadManifestOrBootstrap().summaries.isEmpty ? allSummaries : store.loadManifestOrBootstrap().summaries)
-                    .sorted { $0.modifiedAt > $1.modifiedAt }
-                HStack {
-                    MultiNoteSwitcherDrawer(
-                        summaries: liveSummaries,
-                        currentPrimaryID: document.id,
-                        secondaryNoteID: secondaryDocument?.id,
-                        palette: palette,
-                        onOpenPrimary: { chosenID in
-                            if chosenID == document.id {
-                                showNoteSwitcher = false
-                                return
-                            }
-                            if let sec = secondaryDocument, sec.id == chosenID {
-                                let oldPri = document
-                                onSaveDocument(oldPri)
-                                try? store.saveDocument(sec)
-                                undoStack.removeAll()
-                                redoStack.removeAll()
-                                canSplitUndo = false
-                                canSplitRedo = false
-                                clearLassoSelection()
-                                document = sec
-                                secondaryDocument = oldPri
-                                focusedSplitPaneIsSecondary = false
-                                spatialIndex.rebuild(from: document.strokes)
-                                ocrIndexer.indexEntireDocument(document)
-                                showNoteSwitcher = false
-                                return
-                            }
-                            if let loaded = try? store.loadDocument(id: chosenID) {
-                                onSaveDocument(document)
-                                undoStack.removeAll()
-                                redoStack.removeAll()
-                                clearLassoSelection()
-                                selectedShapeID = nil
-                                selectedTextBoxID = nil
-                                selectedImageID = nil
-                                selectedStickerID = nil
-                                selectedMediaEmbedID = nil
-                                selectedWhiteboardPDFPageID = nil
-                                document = loaded
-                                focusedSplitPaneIsSecondary = false
-                                spatialIndex.rebuild(from: document.strokes)
-                                ocrIndexer.indexEntireDocument(document)
-                                showNoteSwitcher = false
-                            }
-                        },
-                        onOpenSecondary: { chosenID in
-                            if chosenID == document.id {
-                                showToast("Note is already open on the left side")
-                                return
-                            }
-                            if let loaded = try? store.loadDocument(id: chosenID) {
-                                canSplitUndo = false
-                                canSplitRedo = false
-                                secondaryDocument = loaded
-                                focusedSplitPaneIsSecondary = true
-                                showNoteSwitcher = false
-                            }
-                        },
-                        onCloseSecondary: {
-                            if let sec = secondaryDocument {
-                                try? store.saveDocument(sec)
-                            }
-                            secondaryDocument = nil
-                        },
-                        onDismiss: { showNoteSwitcher = false }
-                    )
-                    Spacer()
-                }
-                .transition(.move(edge: .leading))
-                .zIndex(40)
+                noteSwitcherDrawerOverlay
             }
 
             // Right-edge Slide-out Page & Media Manager Drawer
@@ -3256,6 +3429,16 @@ public struct NoteEditorView: View {
         FloatingToolbarView(
             activeTool: $activeTool,
             isRulerVisible: $showRulerPersistent,
+            isCompassVisible: Binding(
+                get: { showCompassOverlay },
+                set: { show in
+                    showCompassOverlay = show
+                    if show {
+                        let center = viewport.viewToCanvas(CGPoint(x: containerSize.width * 0.5, y: containerSize.height * 0.45))
+                        compassCenterCanvas = center
+                    }
+                }
+            ),
             eraserMode: $eraserMode,
             eraserRadius: $eraserRadius,
             styleState: $styleState,
@@ -3311,9 +3494,12 @@ public struct NoteEditorView: View {
     private var shouldShowNewNoteQuickBar: Bool {
         !hideNewNoteQuickBar &&
         document.layoutMode != .whiteboard &&
+        document.layoutMode != .textDocument &&
         document.strokes.isEmpty &&
         document.shapes.isEmpty &&
         document.textBoxes.isEmpty &&
+        document.tables.isEmpty &&
+        document.mindMaps.isEmpty &&
         document.tapes.isEmpty &&
         document.pages.allSatisfy { $0.pdfAssetFilename == nil }
     }
@@ -3321,6 +3507,11 @@ public struct NoteEditorView: View {
     /// Matching `New Note.mp4`: generously sized bottom quick setup bar inside freshly opened blank notes.
     private var newNoteQuickBar: some View {
         HStack(spacing: 16) {
+            quickSetupChip("Text", icon: "doc.text") {
+                document.layoutMode = .textDocument
+                document.paperPattern = .blank
+                onSaveDocument(document)
+            }
             quickSetupChip("Whiteboard", icon: "scribble.variable") {
                 document.layoutMode = .whiteboard
                 document.paperSize = .whiteboard
@@ -5599,6 +5790,10 @@ public struct NoteEditorView: View {
         selectedStickerID = nil
         selectedMediaEmbedID = nil
         selectedWhiteboardPDFPageID = nil
+        selectedTableID = nil
+        editingTableCell = nil
+        selectedMindMapNodeRef = nil
+        longPressCanvasMenuPoint = nil
         liveWhiteboardPDFRect = nil
         liveShapeTransform = nil
         liveArrowTransform = nil
@@ -7693,6 +7888,255 @@ public struct NoteEditorView: View {
         .padding(.bottom, 6)
     }
 
+    private func dismissPrimaryEditor() {
+        if audioManager.isRecording, let track = audioManager.stopRecording() {
+            document.audioTracks.append(track)
+            document.modifiedAt = Date()
+        }
+        syncLastViewportToDocument(size: containerSize)
+        didExplicitlyDismiss = true
+        onSaveDocument(document)
+        onDismissWithDocument(document)
+    }
+
+    private var noteSwitcherDrawerOverlay: some View {
+        let liveSummaries = (store.loadManifestOrBootstrap().summaries.isEmpty ? allSummaries : store.loadManifestOrBootstrap().summaries)
+            .sorted { $0.modifiedAt > $1.modifiedAt }
+        return HStack {
+            MultiNoteSwitcherDrawer(
+                summaries: liveSummaries,
+                currentPrimaryID: document.id,
+                secondaryNoteID: secondaryDocument?.id,
+                palette: palette,
+                onOpenPrimary: { chosenID in
+                    if chosenID == document.id {
+                        showNoteSwitcher = false
+                        return
+                    }
+                    if let sec = secondaryDocument, sec.id == chosenID {
+                        let oldPri = document
+                        onSaveDocument(oldPri)
+                        try? store.saveDocument(sec)
+                        undoStack.removeAll()
+                        redoStack.removeAll()
+                        canSplitUndo = false
+                        canSplitRedo = false
+                        clearLassoSelection()
+                        document = sec
+                        secondaryDocument = oldPri
+                        focusedSplitPaneIsSecondary = false
+                        spatialIndex.rebuild(from: document.strokes)
+                        ocrIndexer.indexEntireDocument(document)
+                        showNoteSwitcher = false
+                        return
+                    }
+                    if let loaded = try? store.loadDocument(id: chosenID) {
+                        onSaveDocument(document)
+                        undoStack.removeAll()
+                        redoStack.removeAll()
+                        clearLassoSelection()
+                        selectedShapeID = nil
+                        selectedTextBoxID = nil
+                        selectedImageID = nil
+                        selectedStickerID = nil
+                        selectedMediaEmbedID = nil
+                        selectedWhiteboardPDFPageID = nil
+                        document = loaded
+                        focusedSplitPaneIsSecondary = false
+                        spatialIndex.rebuild(from: document.strokes)
+                        ocrIndexer.indexEntireDocument(document)
+                        showNoteSwitcher = false
+                    }
+                },
+                onOpenSecondary: { chosenID in
+                    if chosenID == document.id {
+                        showToast("Note is already open on the left side")
+                        return
+                    }
+                    if let loaded = try? store.loadDocument(id: chosenID) {
+                        canSplitUndo = false
+                        canSplitRedo = false
+                        secondaryDocument = loaded
+                        focusedSplitPaneIsSecondary = true
+                        showNoteSwitcher = false
+                    }
+                },
+                onCloseSecondary: {
+                    if let sec = secondaryDocument {
+                        try? store.saveDocument(sec)
+                    }
+                    secondaryDocument = nil
+                },
+                onDismiss: { showNoteSwitcher = false }
+            )
+            Spacer()
+        }
+        .background(Color.black.opacity(0.24).ignoresSafeArea().onTapGesture { showNoteSwitcher = false })
+        .transition(.move(edge: .leading))
+        .zIndex(40)
+    }
+
+    private func insertTableAtViewportCenter(at optionalCanvasPoint: Vec2? = nil) {
+        let center = optionalCanvasPoint ?? viewport.viewToCanvas(CGPoint(x: containerSize.width * 0.5, y: containerSize.height * 0.45))
+        let rawRect = RectD(x: center.x - 160, y: center.y - 60, width: 320, height: 120)
+        let clamped = clampedEmbedRect(rawRect)
+        pushUndoSnapshot()
+        hideNewNoteQuickBar = true
+        let tbl = VeritasTableObject(
+            rect: clamped.rect,
+            rows: 3,
+            columns: 3,
+            pageIndex: clamped.pageIndex
+        )
+        document.tables.append(tbl)
+        selectedTableID = tbl.id
+        editingTableCell = (tbl.id, 0, 0)
+        document.modifiedAt = Date()
+        onSaveDocument(document)
+    }
+
+    private func insertMindMapAtViewportCenter(at optionalCanvasPoint: Vec2? = nil) {
+        let center = optionalCanvasPoint ?? viewport.viewToCanvas(CGPoint(x: containerSize.width * 0.5, y: containerSize.height * 0.45))
+        let pIdx = pageIndex(at: center)
+        pushUndoSnapshot()
+        hideNewNoteQuickBar = true
+        let map = VeritasMindMapObject.starterMap(centeredAt: center, pageIndex: pIdx)
+        document.mindMaps.append(map)
+        if let root = map.nodes.first(where: { $0.parentID == nil }) {
+            selectedMindMapNodeRef = (map.id, root.id)
+        }
+        document.modifiedAt = Date()
+        onSaveDocument(document)
+    }
+
+    private func createAndEditPin(at canvasPoint: Vec2) {
+        let pIdx = pageIndex(at: canvasPoint)
+        pushUndoSnapshot()
+        let nextNum = document.pins.count + 1
+        let pin = VeritasPinObject(
+            title: "Pin \(nextNum)",
+            showTitle: false,
+            iconName: "pin.fill",
+            color: ColorRGBA(hex: "#F59E0B"),
+            position: canvasPoint,
+            zoomLock: false,
+            savedZoom: Double(viewport.zoom),
+            pageIndex: pIdx
+        )
+        document.pins.append(pin)
+        editingPinID = pin.id
+        document.modifiedAt = Date()
+        onSaveDocument(document)
+    }
+
+    private func jumpToCanvasPin(_ pin: VeritasPinObject, containerSize: CGSize) {
+        let targetZoom = pin.zoomLock ? CGFloat(min(max(pin.savedZoom, 0.25), 5.0)) : viewport.zoom
+        let ox = containerSize.width * 0.5 - CGFloat(pin.position.x) * targetZoom
+        let oy = containerSize.height * 0.45 - CGFloat(pin.position.y) * targetZoom
+        withAnimation(.easeInOut(duration: 0.28)) {
+            viewport = clampedViewport(
+                CanvasViewportTransform(offset: CGPoint(x: ox, y: oy), zoom: targetZoom),
+                containerWidth: containerSize.width
+            )
+        }
+        if document.layoutMode != .whiteboard {
+            currentPageIndex = pageIndex(at: pin.position)
+        }
+    }
+
+    private func longPressCanvasActionBar(at canvasPt: Vec2, containerSize: CGSize) -> some View {
+        let pt = viewport.canvasToView(canvasPt)
+        let clampedX = min(max(130, pt.x), max(130, containerSize.width - 130))
+        let clampedY = max(72, pt.y - 46)
+        return HStack(spacing: 12) {
+            if copiedLassoPayload != nil || copiedTextBoxPayload != nil {
+                Button {
+                    longPressCanvasMenuPoint = nil
+                    pasteClipboardAtCanvasPoint(canvasPt)
+                } label: {
+                    VStack(spacing: 2) {
+                        Image(systemName: "doc.on.clipboard")
+                        Text("Paste").font(.system(size: 10, weight: .semibold))
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+
+            Button {
+                longPressCanvasMenuPoint = nil
+                createAndEditPin(at: canvasPt)
+            } label: {
+                VStack(spacing: 2) {
+                    Image(systemName: "pin.fill")
+                    Text("Pin").font(.system(size: 10, weight: .semibold))
+                }
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                longPressCanvasMenuPoint = nil
+                insertTableAtViewportCenter(at: canvasPt)
+            } label: {
+                VStack(spacing: 2) {
+                    Image(systemName: "tablecells")
+                    Text("Table").font(.system(size: 10, weight: .semibold))
+                }
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                longPressCanvasMenuPoint = nil
+                insertMindMapAtViewportCenter(at: canvasPt)
+            } label: {
+                VStack(spacing: 2) {
+                    Image(systemName: "point.3.connected.trianglepath.dotted")
+                    Text("Mind Map").font(.system(size: 10, weight: .semibold))
+                }
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                longPressCanvasMenuPoint = nil
+                handleTapTextCanvas(at: canvasPt)
+            } label: {
+                VStack(spacing: 2) {
+                    Image(systemName: "textformat")
+                    Text("Text").font(.system(size: 10, weight: .semibold))
+                }
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                longPressCanvasMenuPoint = nil
+                showInsertActionDialog = true
+            } label: {
+                VStack(spacing: 2) {
+                    Image(systemName: "photo.on.rectangle")
+                    Text("Media").font(.system(size: 10, weight: .semibold))
+                }
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                longPressCanvasMenuPoint = nil
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.secondary)
+                    .padding(4)
+            }
+            .buttonStyle(.plain)
+        }
+        .font(.system(size: 14, weight: .semibold))
+        .foregroundStyle(palette.primaryText)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(palette.pillBackground, in: Capsule())
+        .overlay(Capsule().stroke(palette.pillBorder, lineWidth: 1))
+        .shadow(color: .black.opacity(0.24), radius: 10, y: 4)
+        .position(x: clampedX, y: clampedY)
+    }
+
     private func exportVectorPDFToShareSheet() {
         let data = PDFAndExportManager.exportVectorPDF(document: document, assetDirectory: assetDirectory)
         let safeTitle = document.title.replacingOccurrences(of: "/", with: "-")
@@ -8049,6 +8493,7 @@ private struct InkCanvasViewRepresentable: UIViewRepresentable {
     let layoutMode: CanvasLayoutMode
     let basePageWidth: Double
     let activeRulerGeometry: ActiveRulerGeometry?
+    let activeCompassGeometry: ActiveCompassGeometry?
     let calibrationPreset: InkCalibrationPreset
     let settings: VeritasSettings
     let palette: VeritasThemePalette
@@ -8082,6 +8527,7 @@ private struct InkCanvasViewRepresentable: UIViewRepresentable {
     let onPencilDoubleTap: () -> Void
     let onPencilSqueezePalette: (CGPoint?) -> Void
     let onMultiNoteSwitcher: () -> Void
+    let onLongPressBlankCanvas: (Vec2) -> Void
     let viewportExternal: CanvasViewportTransform
 
     func makeCoordinator() -> Coordinator {
@@ -8128,6 +8574,7 @@ private struct InkCanvasViewRepresentable: UIViewRepresentable {
         canvas.layoutMode = layoutMode
         canvas.basePageWidth = basePageWidth
         canvas.activeRulerGeometry = activeRulerGeometry
+        canvas.activeCompassGeometry = activeCompassGeometry
         canvas.calibrationPreset = calibrationPreset
         canvas.settings = settings
         canvas.spatialIndex = spatialIndex
@@ -8301,6 +8748,10 @@ private struct InkCanvasViewRepresentable: UIViewRepresentable {
 
         func canvasDidRequestMultiNoteSwitcher() {
             parent.onMultiNoteSwitcher()
+        }
+
+        func canvasDidLongPressBlankCanvas(at canvasPoint: Vec2) {
+            parent.onLongPressBlankCanvas(canvasPoint)
         }
 
         func canvasDidUpdateViewport(_ viewport: CanvasViewportTransform) {
@@ -9149,6 +9600,7 @@ private struct SecondarySplitPaneView: View {
                 layoutMode: document.layoutMode,
                 basePageWidth: document.pages.first?.width ?? document.paperSize.pointSize.width,
                 activeRulerGeometry: nil,
+                activeCompassGeometry: nil,
                 calibrationPreset: calibrationPreset,
                 settings: settings,
                 palette: palette,
@@ -9520,6 +9972,7 @@ private struct SecondarySplitPaneView: View {
                 onPencilDoubleTap: {},
                 onPencilSqueezePalette: { _ in },
                 onMultiNoteSwitcher: {},
+                onLongPressBlankCanvas: { _ in },
                 viewportExternal: viewport
             )
     }

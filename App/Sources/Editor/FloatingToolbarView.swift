@@ -86,6 +86,7 @@ public struct ToolbarToolStyleState {
 public struct FloatingToolbarView: View {
     @Binding public var activeTool: ActiveEditorTool
     @Binding public var isRulerVisible: Bool
+    @Binding public var isCompassVisible: Bool
     @Binding public var eraserMode: EraserMode
     @Binding public var eraserRadius: Double
     @Binding public var styleState: ToolbarToolStyleState
@@ -126,6 +127,7 @@ public struct FloatingToolbarView: View {
     public init(
         activeTool: Binding<ActiveEditorTool>,
         isRulerVisible: Binding<Bool>,
+        isCompassVisible: Binding<Bool> = .constant(false),
         eraserMode: Binding<EraserMode>,
         eraserRadius: Binding<Double>,
         styleState: Binding<ToolbarToolStyleState>,
@@ -147,6 +149,7 @@ public struct FloatingToolbarView: View {
     ) {
         self._activeTool = activeTool
         self._isRulerVisible = isRulerVisible
+        self._isCompassVisible = isCompassVisible
         self._eraserMode = eraserMode
         self._eraserRadius = eraserRadius
         self._styleState = styleState
@@ -382,6 +385,12 @@ public struct FloatingToolbarView: View {
         toolButton(.ruler, icon: .ruler, underline: palette.accentBlue, isActive: isRulerVisible) {
             withAnimation(.easeInOut(duration: 0.16)) {
                 isRulerVisible.toggle()
+            }
+        }
+
+        actionButton(icon: .compass, isActive: isCompassVisible) {
+            withAnimation(.easeInOut(duration: 0.16)) {
+                isCompassVisible.toggle()
             }
         }
 

@@ -759,6 +759,11 @@ public struct LibraryRootView: View {
                         Label("New Note", systemImage: "square.and.pencil")
                     }
                     Button {
+                        createAndOpenNote(title: "Untitled Note", layout: .textDocument, size: .letter, pattern: .blank)
+                    } label: {
+                        Label("Text Document", systemImage: "doc.text")
+                    }
+                    Button {
                         createAndOpenNote(title: "Whiteboard", layout: .whiteboard, size: .whiteboard, pattern: .dotsMedium)
                     } label: {
                         Label("Whiteboard", systemImage: "scribble.variable")
@@ -1843,6 +1848,22 @@ private struct CachedNoteThumbnailView: View {
             let bgColor = UIColor(rgba: doc.paperColor.lightColor)
             bgColor.setFill()
             ctx.fill(CGRect(origin: .zero, size: size))
+
+            if doc.layoutMode == .textDocument {
+                let textCol = isPaperDark ? UIColor(white: 0.92, alpha: 1) : UIColor(white: 0.12, alpha: 1)
+                let subCol = isPaperDark ? UIColor(white: 0.65, alpha: 1) : UIColor(white: 0.42, alpha: 1)
+                (doc.title as NSString).draw(
+                    in: CGRect(x: 16, y: 16, width: size.width - 32, height: 26),
+                    withAttributes: [.font: UIFont.systemFont(ofSize: 16, weight: .bold), .foregroundColor: textCol]
+                )
+                let snippet = doc.richBodyPlainText.trimmingCharacters(in: .whitespacesAndNewlines)
+                let previewBody = snippet.isEmpty ? "Text Document" : String(snippet.prefix(240))
+                (previewBody as NSString).draw(
+                    in: CGRect(x: 16, y: 46, width: size.width - 32, height: size.height - 62),
+                    withAttributes: [.font: UIFont.systemFont(ofSize: 10.5), .foregroundColor: subCol]
+                )
+                return
+            }
 
             // 1. If note has an imported PDF page 0, draw it crisply
             if let page0 = doc.pages.first,

@@ -316,6 +316,7 @@ public struct SettingsSheetView: View {
                     Text("Seamless").tag(CanvasLayoutMode.seamless)
                     Text("Single Page").tag(CanvasLayoutMode.singlePage)
                     Text("Whiteboard").tag(CanvasLayoutMode.whiteboard)
+                    Text("Text Document").tag(CanvasLayoutMode.textDocument)
                 }
 
                 Picker("Toolbar dock position", selection: $manifest.settings.toolbarDock) {

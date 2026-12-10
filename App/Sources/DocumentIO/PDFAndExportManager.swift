@@ -15,6 +15,13 @@ public enum PDFAndExportManager {
         if document.images.contains(where: { $0.pageIndex == pageIndex }) { return false }
         if document.stickers.contains(where: { $0.pageIndex == pageIndex }) { return false }
         if document.mediaEmbeds.contains(where: { $0.pageIndex == pageIndex }) { return false }
+        if document.tables.contains(where: { $0.pageIndex == pageIndex }) { return false }
+        if document.mindMaps.contains(where: { $0.pageIndex == pageIndex }) { return false }
+        if pageIndex == 0 && document.layoutMode == .textDocument {
+            if !document.richBodyPlainText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return false
+            }
+        }
         return true
     }
 
@@ -132,6 +139,20 @@ public enum PDFAndExportManager {
                 document.mediaEmbeds[idx].pageIndex += deltaPages
                 document.mediaEmbeds[idx].rect.y += deltaY
             }
+            for idx in document.tables.indices where document.tables[idx].pageIndex >= insertIdx {
+                document.tables[idx].pageIndex += deltaPages
+                document.tables[idx].rect.y += deltaY
+            }
+            for idx in document.mindMaps.indices where document.mindMaps[idx].pageIndex >= insertIdx {
+                document.mindMaps[idx].pageIndex += deltaPages
+                for nIdx in document.mindMaps[idx].nodes.indices {
+                    document.mindMaps[idx].nodes[nIdx].position.y += deltaY
+                }
+            }
+            for idx in document.pins.indices where document.pins[idx].pageIndex >= insertIdx {
+                document.pins[idx].pageIndex += deltaPages
+                document.pins[idx].position.y += deltaY
+            }
         }
 
         document.pages.insert(contentsOf: importedPages, at: insertIdx)
@@ -197,11 +218,14 @@ public enum PDFAndExportManager {
         }
     }
 
-    /// Exports an entire note (PDF backgrounds, templates, shapes, highlights, foreground ink, tapes, text) into a vector PDF.
+    /// Exports an entire note (PDF backgrounds, templates, shapes, highlights, foreground ink, tapes, text, tables, mind maps) into a vector PDF.
     public static func exportVectorPDF(
         document: VeritasDocument,
         assetDirectory: URL
     ) -> Data {
+        if document.layoutMode == .textDocument {
+            return exportTextDocumentPDF(document: document, assetDirectory: assetDirectory)
+        }
         let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 612, height: 792))
         let hasAnyNonEmpty = document.pages.indices.contains { !isPageEmpty($0, in: document) }
         return renderer.pdfData { ctx in
@@ -342,8 +366,109 @@ public enum PDFAndExportManager {
                     (box.text as NSString).draw(in: drawRect, withAttributes: attrs)
                 }
 
+                // 7. Tables & Mind Maps
+                drawTables(document.tables.filter { $0.pageIndex == idx }, yShift: yShift, in: cg)
+                drawMindMaps(document.mindMaps.filter { $0.pageIndex == idx }, yShift: yShift, in: cg)
+
                 cumulativeY += page.height + 16.0
             }
+        }
+    }
+
+    private static func exportTextDocumentPDF(document: VeritasDocument, assetDirectory: URL) -> Data {
+        let pageBounds = CGRect(x: 0, y: 0, width: 612, height: 792)
+        let renderer = UIGraphicsPDFRenderer(bounds: pageBounds)
+        return renderer.pdfData { ctx in
+            ctx.beginPage(withBounds: pageBounds, pageInfo: [:])
+            let cg = ctx.cgContext
+            cg.setFillColor(UIColor(rgba: document.paperColor.lightColor).cgColor)
+            cg.fill(pageBounds)
+
+            let fgColor = document.paperColor.isDarkPaper ? UIColor(white: 0.94, alpha: 1) : UIColor(white: 0.10, alpha: 1)
+            let titleAttrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 24, weight: .bold),
+                .foregroundColor: fgColor
+            ]
+            (document.title as NSString).draw(in: CGRect(x: 48, y: 44, width: 516, height: 42), withAttributes: titleAttrs)
+
+            let bodyRect = CGRect(x: 48, y: 96, width: 516, height: 640)
+            if let rtf = document.richBodyRTFData,
+               let attr = try? NSAttributedString(data: rtf, options: [.documentType: NSAttributedString.DocumentType.rtf], documentAttributes: nil) {
+                attr.draw(in: bodyRect)
+            } else {
+                let bodyAttrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: 13.5),
+                    .foregroundColor: fgColor
+                ]
+                (document.richBodyPlainText as NSString).draw(in: bodyRect, withAttributes: bodyAttrs)
+            }
+        }
+    }
+
+    private static func drawTables(_ tables: [VeritasTableObject], yShift: Double, in cg: CGContext) {
+        for table in tables {
+            let rows = max(1, table.rows)
+            let cols = max(1, table.columns)
+            let cellW = table.rect.width / Double(cols)
+            let cellH = table.rect.height / Double(rows)
+            cg.saveGState()
+            cg.setStrokeColor(UIColor(rgba: table.borderColor).cgColor)
+            cg.setLineWidth(max(0.8, CGFloat(table.borderWidth)))
+            for r in 0..<rows {
+                for c in 0..<cols {
+                    let cellRect = CGRect(
+                        x: table.rect.x + Double(c) * cellW,
+                        y: table.rect.y + yShift + Double(r) * cellH,
+                        width: cellW,
+                        height: cellH
+                    )
+                    let cell = table.cell(row: r, col: c)
+                    if let fill = cell.fillColor {
+                        cg.setFillColor(UIColor(rgba: fill).cgColor)
+                        cg.fill(cellRect)
+                    }
+                    cg.stroke(cellRect)
+                    if !cell.text.isEmpty {
+                        let attrs: [NSAttributedString.Key: Any] = [
+                            .font: UIFont.systemFont(ofSize: CGFloat(cell.fontSize), weight: cell.isBold ? .bold : .regular),
+                            .foregroundColor: UIColor(rgba: table.borderColor)
+                        ]
+                        (cell.text as NSString).draw(in: cellRect.insetBy(dx: 5, dy: 4), withAttributes: attrs)
+                    }
+                }
+            }
+            cg.restoreGState()
+        }
+    }
+
+    private static func drawMindMaps(_ maps: [VeritasMindMapObject], yShift: Double, in cg: CGContext) {
+        for map in maps {
+            let byID = Dictionary(uniqueKeysWithValues: map.nodes.map { ($0.id, $0) })
+            cg.saveGState()
+            for node in map.nodes {
+                guard let pid = node.parentID, let parent = byID[pid] else { continue }
+                cg.setStrokeColor(UIColor(rgba: node.color).cgColor)
+                cg.setLineWidth(2.0)
+                let p0 = CGPoint(x: parent.position.x, y: parent.position.y + yShift)
+                let p1 = CGPoint(x: node.position.x, y: node.position.y + yShift)
+                let midX = (p0.x + p1.x) * 0.5
+                cg.move(to: p0)
+                cg.addCurve(to: p1, control1: CGPoint(x: midX, y: p0.y), control2: CGPoint(x: midX, y: p1.y))
+                cg.strokePath()
+            }
+            for node in map.nodes {
+                let rect = CGRect(x: node.position.x - 58, y: node.position.y + yShift - 18, width: 116, height: 36)
+                let path = UIBezierPath(roundedRect: rect, cornerRadius: 10)
+                cg.setFillColor(UIColor(rgba: node.color).cgColor)
+                cg.addPath(path.cgPath)
+                cg.fillPath()
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: 11.5, weight: .semibold),
+                    .foregroundColor: UIColor.white
+                ]
+                (node.title as NSString).draw(in: rect.insetBy(dx: 6, dy: 8), withAttributes: attrs)
+            }
+            cg.restoreGState()
         }
     }
 

@@ -84,6 +84,30 @@ public final class VisionOCRIndexer: @unchecked Sendable {
             snippets.append(RecognizedPageSnippet(text: box.text, normalizedRect: RectD(x: nx, y: ny, width: nw, height: nh), sourceType: "typed"))
         }
 
+        // 1b. Index Text Document rich body, Tables, Mind Maps & Pins
+        if pageIndex == 0 && document.layoutMode == .textDocument {
+            let richBody = document.richBodyPlainText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !richBody.isEmpty {
+                snippets.append(RecognizedPageSnippet(text: richBody, normalizedRect: RectD(x: 0.08, y: 0.08, width: 0.84, height: 0.84), sourceType: "typed"))
+            }
+        }
+        for table in document.tables where table.pageIndex == pageIndex {
+            let joined = table.cells.map { $0.text }.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: " ")
+            if !joined.isEmpty {
+                let nx = max(0.0, min(0.98, table.rect.x / max(page.width, 1)))
+                let ny = max(0.0, min(0.98, (table.rect.y - pageOriginY) / max(page.height, 1)))
+                let nw = max(0.05, min(1.0 - nx, table.rect.width / max(page.width, 1)))
+                let nh = max(0.05, min(1.0 - ny, table.rect.height / max(page.height, 1)))
+                snippets.append(RecognizedPageSnippet(text: joined, normalizedRect: RectD(x: nx, y: ny, width: nw, height: nh), sourceType: "typed"))
+            }
+        }
+        for map in document.mindMaps where map.pageIndex == pageIndex {
+            let joined = map.nodes.map { $0.title }.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: " ")
+            if !joined.isEmpty {
+                snippets.append(RecognizedPageSnippet(text: joined, normalizedRect: RectD(x: 0.1, y: 0.1, width: 0.8, height: 0.8), sourceType: "typed"))
+            }
+        }
+
         // 2. Index embedded PDF text layer OR run Vision OCR on scanned PDF pages (handles page rotation + cropBox!)
         if let pdfName = page.pdfAssetFilename,
            let pdfIdx = page.pdfPageIndex {

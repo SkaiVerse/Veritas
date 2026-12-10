@@ -969,6 +969,283 @@ public enum CanvasLayoutMode: String, Codable, CaseIterable, Sendable {
     case seamless
     case singlePage
     case whiteboard
+    case textDocument
+}
+
+// MARK: - Interactive Tables, Mind Maps & Pins
+
+public struct VeritasTableCell: Identifiable, Codable, Hashable, Sendable {
+    public var id: UUID
+    public var row: Int
+    public var col: Int
+    public var text: String
+    public var fillColor: ColorRGBA?
+    public var textColor: ColorRGBA?
+    public var fontSize: Double
+    public var isBold: Bool
+    public var isItalic: Bool
+    public var isUnderline: Bool
+    public var isStrikethrough: Bool
+    public var alignmentRaw: Int
+
+    public init(
+        id: UUID = UUID(),
+        row: Int,
+        col: Int,
+        text: String = "",
+        fillColor: ColorRGBA? = nil,
+        textColor: ColorRGBA? = nil,
+        fontSize: Double = 15.0,
+        isBold: Bool = false,
+        isItalic: Bool = false,
+        isUnderline: Bool = false,
+        isStrikethrough: Bool = false,
+        alignmentRaw: Int = 0
+    ) {
+        self.id = id
+        self.row = row
+        self.col = col
+        self.text = text
+        self.fillColor = fillColor
+        self.textColor = textColor
+        self.fontSize = fontSize
+        self.isBold = isBold
+        self.isItalic = isItalic
+        self.isUnderline = isUnderline
+        self.isStrikethrough = isStrikethrough
+        self.alignmentRaw = alignmentRaw
+    }
+}
+
+public struct VeritasTableObject: Identifiable, Codable, Hashable, Sendable {
+    public var id: UUID
+    public var rect: RectD
+    public var rows: Int
+    public var columns: Int
+    public var cells: [VeritasTableCell]
+    public var borderColor: ColorRGBA
+    public var borderWidth: Double
+    public var pageIndex: Int
+    public var zOrder: Double
+    public var isLocked: Bool
+
+    public init(
+        id: UUID = UUID(),
+        rect: RectD,
+        rows: Int = 2,
+        columns: Int = 2,
+        cells: [VeritasTableCell]? = nil,
+        borderColor: ColorRGBA = ColorRGBA(r: 0.55, g: 0.58, b: 0.64, a: 1.0),
+        borderWidth: Double = 1.25,
+        pageIndex: Int = 0,
+        zOrder: Double = 12.0,
+        isLocked: Bool = false
+    ) {
+        self.id = id
+        self.rect = rect
+        let rCount = max(1, rows)
+        let cCount = max(1, columns)
+        self.rows = rCount
+        self.columns = cCount
+        if let cells {
+            self.cells = cells
+        } else {
+            var created: [VeritasTableCell] = []
+            for r in 0..<rCount {
+                for c in 0..<cCount {
+                    created.append(VeritasTableCell(row: r, col: c))
+                }
+            }
+            self.cells = created
+        }
+        self.borderColor = borderColor
+        self.borderWidth = borderWidth
+        self.pageIndex = pageIndex
+        self.zOrder = zOrder
+        self.isLocked = isLocked
+    }
+
+    public func cell(row: Int, col: Int) -> VeritasTableCell {
+        cells.first(where: { $0.row == row && $0.col == col }) ?? VeritasTableCell(row: row, col: col)
+    }
+
+    public mutating func updateCell(_ updated: VeritasTableCell) {
+        if let idx = cells.firstIndex(where: { $0.row == updated.row && $0.col == updated.col }) {
+            cells[idx] = updated
+        } else {
+            cells.append(updated)
+        }
+    }
+
+    public mutating func addRow(preserveHeightPerRow: Bool = true) {
+        let oldRows = max(1, rows)
+        let rowH = rect.height / Double(oldRows)
+        let newRowIdx = oldRows
+        rows = oldRows + 1
+        for c in 0..<columns {
+            cells.append(VeritasTableCell(row: newRowIdx, col: c))
+        }
+        if preserveHeightPerRow {
+            rect.height += max(32.0, rowH)
+        }
+    }
+
+    public mutating func addColumn(preserveWidthPerCol: Bool = true) {
+        let oldCols = max(1, columns)
+        let colW = rect.width / Double(oldCols)
+        let newColIdx = oldCols
+        columns = oldCols + 1
+        for r in 0..<rows {
+            cells.append(VeritasTableCell(row: r, col: newColIdx))
+        }
+        if preserveWidthPerCol {
+            rect.width += max(64.0, colW)
+        }
+    }
+
+    public mutating func removeRow(at index: Int) {
+        guard rows > 1, index >= 0, index < rows else { return }
+        let rowH = rect.height / Double(rows)
+        cells.removeAll { $0.row == index }
+        for i in cells.indices where cells[i].row > index {
+            cells[i].row -= 1
+        }
+        rows -= 1
+        rect.height = max(36.0, rect.height - rowH)
+    }
+
+    public mutating func removeColumn(at index: Int) {
+        guard columns > 1, index >= 0, index < columns else { return }
+        let colW = rect.width / Double(columns)
+        cells.removeAll { $0.col == index }
+        for i in cells.indices where cells[i].col > index {
+            cells[i].col -= 1
+        }
+        columns -= 1
+        rect.width = max(80.0, rect.width - colW)
+    }
+}
+
+public struct VeritasMindMapNode: Identifiable, Codable, Hashable, Sendable {
+    public var id: UUID
+    public var parentId: UUID?
+    public var text: String
+    public var position: Vec2
+    public var color: ColorRGBA
+    /// 0 = capsule pill, 1 = rounded rectangle, 2 = circle/oval, 3 = clean underline
+    public var shapeStyle: Int
+    public var isCollapsed: Bool
+
+    public init(
+        id: UUID = UUID(),
+        parentId: UUID? = nil,
+        text: String = "Topic",
+        position: Vec2 = .zero,
+        color: ColorRGBA = .veritasBlue,
+        shapeStyle: Int = 0,
+        isCollapsed: Bool = false
+    ) {
+        self.id = id
+        self.parentId = parentId
+        self.text = text
+        self.position = position
+        self.color = color
+        self.shapeStyle = shapeStyle
+        self.isCollapsed = isCollapsed
+    }
+}
+
+public struct VeritasMindMapObject: Identifiable, Codable, Hashable, Sendable {
+    public var id: UUID
+    public var nodes: [VeritasMindMapNode]
+    public var pageIndex: Int
+    public var zOrder: Double
+    public var isLocked: Bool
+
+    public init(
+        id: UUID = UUID(),
+        nodes: [VeritasMindMapNode] = [],
+        pageIndex: Int = 0,
+        zOrder: Double = 14.0,
+        isLocked: Bool = false
+    ) {
+        self.id = id
+        self.nodes = nodes
+        self.pageIndex = pageIndex
+        self.zOrder = zOrder
+        self.isLocked = isLocked
+    }
+
+    public static func starterMap(centeredAt center: Vec2, pageIndex: Int = 0) -> VeritasMindMapObject {
+        let rootID = UUID()
+        let root = VeritasMindMapNode(
+            id: rootID,
+            parentId: nil,
+            text: "Central Idea",
+            position: center,
+            color: ColorRGBA(hex: "#006FFF"),
+            shapeStyle: 1
+        )
+        let leftChild = VeritasMindMapNode(
+            parentId: rootID,
+            text: "Branch 1",
+            position: Vec2(center.x - 165, center.y - 68),
+            color: ColorRGBA(hex: "#FF9F0A"),
+            shapeStyle: 0
+        )
+        let rightTop = VeritasMindMapNode(
+            parentId: rootID,
+            text: "Branch 2",
+            position: Vec2(center.x + 165, center.y - 68),
+            color: ColorRGBA(hex: "#30D158"),
+            shapeStyle: 0
+        )
+        let rightBottom = VeritasMindMapNode(
+            parentId: rootID,
+            text: "Branch 3",
+            position: Vec2(center.x + 165, center.y + 68),
+            color: ColorRGBA(hex: "#AF52DE"),
+            shapeStyle: 0
+        )
+        return VeritasMindMapObject(nodes: [root, leftChild, rightTop, rightBottom], pageIndex: pageIndex)
+    }
+}
+
+public struct VeritasPinObject: Identifiable, Codable, Hashable, Sendable {
+    public var id: UUID
+    public var title: String
+    public var showTitle: Bool
+    public var iconName: String
+    public var color: ColorRGBA
+    public var position: Vec2
+    public var zoomLock: Bool
+    public var savedZoom: Double
+    public var pageIndex: Int
+    public var createdAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        title: String = "Pin",
+        showTitle: Bool = true,
+        iconName: String = "pin.fill",
+        color: ColorRGBA = ColorRGBA(hex: "#FF9F0A"),
+        position: Vec2 = .zero,
+        zoomLock: Bool = false,
+        savedZoom: Double = 1.0,
+        pageIndex: Int = 0,
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.title = title
+        self.showTitle = showTitle
+        self.iconName = iconName
+        self.color = color
+        self.position = position
+        self.zoomLock = zoomLock
+        self.savedZoom = savedZoom
+        self.pageIndex = pageIndex
+        self.createdAt = createdAt
+    }
 }
 
 public struct VeritasPage: Identifiable, Codable, Hashable, Sendable {
@@ -1091,6 +1368,11 @@ public struct VeritasDocument: Identifiable, Codable, Hashable, Sendable {
     public var stickers: [StickerObject]
     public var mediaEmbeds: [MediaEmbedObject]
     public var audioTracks: [VeritasAudioTrack]
+    public var tables: [VeritasTableObject]
+    public var mindMaps: [VeritasMindMapObject]
+    public var pins: [VeritasPinObject]
+    public var richBodyRTFData: Data?
+    public var richBodyPlainText: String
     public var coverSpec: VeritasCoverSpec?
     public var inkZOrder: Double
     public var lastViewportX: Double?
@@ -1123,6 +1405,11 @@ public struct VeritasDocument: Identifiable, Codable, Hashable, Sendable {
         stickers: [StickerObject] = [],
         mediaEmbeds: [MediaEmbedObject] = [],
         audioTracks: [VeritasAudioTrack] = [],
+        tables: [VeritasTableObject] = [],
+        mindMaps: [VeritasMindMapObject] = [],
+        pins: [VeritasPinObject] = [],
+        richBodyRTFData: Data? = nil,
+        richBodyPlainText: String = "",
         coverSpec: VeritasCoverSpec? = nil,
         inkZOrder: Double = 0.0,
         lastViewportX: Double? = nil,
@@ -1164,6 +1451,11 @@ public struct VeritasDocument: Identifiable, Codable, Hashable, Sendable {
         self.stickers = stickers
         self.mediaEmbeds = mediaEmbeds
         self.audioTracks = audioTracks
+        self.tables = tables
+        self.mindMaps = mindMaps
+        self.pins = pins
+        self.richBodyRTFData = richBodyRTFData
+        self.richBodyPlainText = richBodyPlainText
         self.coverSpec = coverSpec
         self.inkZOrder = inkZOrder
         self.lastViewportX = lastViewportX
@@ -1177,6 +1469,7 @@ public struct VeritasDocument: Identifiable, Codable, Hashable, Sendable {
         case defaultFontFamily, defaultFontSize, handwritingLanguage
         case isHighlighterBehindText, narrowMargins
         case pages, strokes, shapes, tapes, textBoxes, images, stickers, mediaEmbeds, audioTracks
+        case tables, mindMaps, pins, richBodyRTFData, richBodyPlainText
         case coverSpec, inkZOrder, lastViewportX, lastViewportY, lastViewportZoom
     }
 
@@ -1207,6 +1500,11 @@ public struct VeritasDocument: Identifiable, Codable, Hashable, Sendable {
         stickers = try c.decodeIfPresent([StickerObject].self, forKey: .stickers) ?? []
         mediaEmbeds = try c.decodeIfPresent([MediaEmbedObject].self, forKey: .mediaEmbeds) ?? []
         audioTracks = try c.decodeIfPresent([VeritasAudioTrack].self, forKey: .audioTracks) ?? []
+        tables = try c.decodeIfPresent([VeritasTableObject].self, forKey: .tables) ?? []
+        mindMaps = try c.decodeIfPresent([VeritasMindMapObject].self, forKey: .mindMaps) ?? []
+        pins = try c.decodeIfPresent([VeritasPinObject].self, forKey: .pins) ?? []
+        richBodyRTFData = try c.decodeIfPresent(Data.self, forKey: .richBodyRTFData)
+        richBodyPlainText = try c.decodeIfPresent(String.self, forKey: .richBodyPlainText) ?? ""
         coverSpec = try c.decodeIfPresent(VeritasCoverSpec.self, forKey: .coverSpec)
         inkZOrder = try c.decodeIfPresent(Double.self, forKey: .inkZOrder) ?? 0.0
         lastViewportX = try c.decodeIfPresent(Double.self, forKey: .lastViewportX)

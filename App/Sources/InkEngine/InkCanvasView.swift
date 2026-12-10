@@ -273,6 +273,7 @@ public protocol InkCanvasInteractionDelegate: AnyObject {
     func canvasDidRequestPencilSqueezePalette(at viewPoint: CGPoint?)
     func canvasDidRequestMultiNoteSwitcher()
     func canvasDidUpdateViewport(_ viewport: CanvasViewportTransform)
+    func canvasDidLongPressBlankCanvas(at canvasPoint: Vec2)
 }
 
 /// Custom UIKit 240Hz touch + Metal host enforcing strict palm rejection, coalesced + predicted touches,
@@ -302,6 +303,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
     public var currentLassoSelectionRect: RectD?
     public var currentLassoPolygon: [Vec2] = []
     public var activeRulerGeometry: ActiveRulerGeometry?
+    public var activeCompassGeometry: ActiveCompassGeometry?
     public var existingTapes: [TapeStrip] = []
     public var layoutMode: CanvasLayoutMode = .seamless
     public var basePageWidth: Double = 612.0
@@ -321,6 +323,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
     private var liveBuilder: LiveInkStrokeBuilder?
     private var activeDrawingPageBounds: RectD?
     private var snappedRulerEdge: (start: Vec2, dir: Vec2)?
+    private var snappedCompassArc: ActiveCompassGeometry?
     private var lastErasePoint: Vec2?
     private var isErasingActive = false
     private var lassoPoints: [Vec2] = []
@@ -363,6 +366,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
     private var singleFingerTap: UITapGestureRecognizer!
     private var twoFingerTap: UITapGestureRecognizer!
     private var threeFingerTap: UITapGestureRecognizer!
+    private var longPressGesture: UILongPressGestureRecognizer!
     private var leftEdgePanGesture: UIScreenEdgePanGestureRecognizer!
     private var hoverRecognizer: UIHoverGestureRecognizer!
 
@@ -495,6 +499,16 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
         leftEdgePanGesture.cancelsTouchesInView = false
         leftEdgePanGesture.delegate = self
         addGestureRecognizer(leftEdgePanGesture)
+
+        // Long-press on blank canvas to drop Pin / Quick Insert capsule (direct finger only)
+        longPressGesture = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
+        longPressGesture.minimumPressDuration = 0.48
+        longPressGesture.allowableMovement = 14
+        longPressGesture.allowedTouchTypes = fingerOnly
+        longPressGesture.delaysTouchesBegan = false
+        longPressGesture.cancelsTouchesInView = false
+        longPressGesture.delegate = self
+        addGestureRecognizer(longPressGesture)
 
         // Apple Pencil hover nib preview
         hoverRecognizer = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
@@ -701,8 +715,12 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
             guard let boundedFirst = samples.first else { return }
 
             snappedRulerEdge = matchingRulerEdge(near: boundedFirst.position)
+            snappedCompassArc = nil
             if let edge = snappedRulerEdge {
                 samples = samples.map { clampSample(projectSample($0, onto: edge), to: activeDrawingPageBounds) }
+            } else if let compass = matchingCompassRing(near: boundedFirst.position) {
+                snappedCompassArc = compass
+                samples = samples.map { clampSample(projectSample($0, ontoCompass: compass), to: activeDrawingPageBounds) }
             }
             lastHoldMotionAnchor = samples.first?.position
 
@@ -836,6 +854,9 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
             if let edge = snappedRulerEdge {
                 samples = samples.map { clampSample(projectSample($0, onto: edge), to: activeDrawingPageBounds) }
                 predictedSamples = predictedSamples.map { clampSample(projectSample($0, onto: edge), to: activeDrawingPageBounds) }
+            } else if let compass = snappedCompassArc {
+                samples = samples.map { clampSample(projectSample($0, ontoCompass: compass), to: activeDrawingPageBounds) }
+                predictedSamples = predictedSamples.map { clampSample(projectSample($0, ontoCompass: compass), to: activeDrawingPageBounds) }
             }
             if let lastPos = samples.last?.position,
                let anchor = lastHoldMotionAnchor,
@@ -843,7 +864,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
                 lastHoldMotionAnchor = lastPos
                 holdSnapWorkItem?.cancel()
                 scheduleHoldToSnap()
-            } else if holdSnapWorkItem == nil && snappedRulerEdge == nil {
+            } else if holdSnapWorkItem == nil && snappedRulerEdge == nil && snappedCompassArc == nil {
                 scheduleHoldToSnap()
             }
 
@@ -938,6 +959,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
             activeDrawingPageBounds = nil
             liveBuilder = nil
             snappedRulerEdge = nil
+            snappedCompassArc = nil
             lastHoldMotionAnchor = nil
             renderer.activeStrokeSnapshot = nil
             mtkView.setNeedsDisplay()
@@ -964,11 +986,14 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
             }
             if let edge = snappedRulerEdge {
                 samples = samples.map { clampSample(projectSample($0, onto: edge), to: sheetBounds) }
+            } else if let compass = snappedCompassArc {
+                samples = samples.map { clampSample(projectSample($0, ontoCompass: compass), to: sheetBounds) }
             }
             builder.appendCoalesced(samples)
             let finished = builder.finalizeStroke()
             self.liveBuilder = nil
             self.snappedRulerEdge = nil
+            self.snappedCompassArc = nil
             self.lastHoldMotionAnchor = nil
             renderer.activeStrokeSnapshot = nil
 
@@ -1145,6 +1170,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
             let committedSegs = builder.currentCommittedSegments()
             self.liveBuilder = nil
             self.snappedRulerEdge = nil
+            self.snappedCompassArc = nil
             self.lastHoldMotionAnchor = nil
             renderer?.activeStrokeSnapshot = nil
 
@@ -1169,6 +1195,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
         activeHoldLine = nil
         activeDrawingPageBounds = nil
         snappedRulerEdge = nil
+        snappedCompassArc = nil
         lastHoldMotionAnchor = nil
         renderer?.activeStrokeSnapshot = nil
         renderer?.selectedStrokeTranslation = .zero
@@ -1234,6 +1261,36 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
         let v = sample.position - edge.start
         let projLen = v.x * edge.dir.x + v.y * edge.dir.y
         let projected = Vec2(edge.start.x + edge.dir.x * projLen, edge.start.y + edge.dir.y * projLen)
+        return StrokeInputSample(
+            position: projected,
+            timestamp: sample.timestamp,
+            force: sample.force,
+            altitude: sample.altitude,
+            azimuth: sample.azimuth,
+            isPredicted: sample.isPredicted,
+            estimationIndex: sample.estimationIndex
+        )
+    }
+
+    // MARK: - Compass Ring Arc Snap
+
+    private func matchingCompassRing(near pt: Vec2) -> ActiveCompassGeometry? {
+        guard let compass = activeCompassGeometry, compass.radius > 10 else { return nil }
+        let dist = pt.distance(to: compass.center)
+        if abs(dist - compass.radius) <= compass.snapThresholdCanvas {
+            return compass
+        }
+        return nil
+    }
+
+    private func projectSample(_ sample: StrokeInputSample, ontoCompass compass: ActiveCompassGeometry) -> StrokeInputSample {
+        let dx = sample.position.x - compass.center.x
+        let dy = sample.position.y - compass.center.y
+        let angle = atan2(dy, dx)
+        let projected = Vec2(
+            compass.center.x + cos(angle) * compass.radius,
+            compass.center.y + sin(angle) * compass.radius
+        )
         return StrokeInputSample(
             position: projected,
             timestamp: sample.timestamp,
@@ -1726,7 +1783,28 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
         }
     }
 
+    @objc private func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
+        guard gesture.state == .began,
+              let renderer,
+              activePencilTouch == nil,
+              !isPencilHovering,
+              !isErasingActive,
+              !isDraggingLassoSelection else { return }
+        let loc = gesture.location(in: self)
+        guard loc.y >= 84.0 else { return }
+        let canvasPt = renderer.viewport.viewToCanvas(loc)
+        interactionDelegate?.canvasDidLongPressBlankCanvas(at: canvasPt)
+    }
+
     public override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer == longPressGesture {
+            if activePencilTouch != nil || isPencilHovering || activeTool == .lasso || activeTool == .eraser || activeTool == .pointer {
+                return false
+            }
+            if gestureRecognizer.location(in: self).y < 84.0 {
+                return false
+            }
+        }
         if gestureRecognizer == panGesture || gestureRecognizer == pinchGesture || gestureRecognizer == twoFingerTap {
             if activePencilTouch != nil || (activeFingerDrawTouch != nil && activeTool == .shapes) {
                 return false
@@ -1744,6 +1822,11 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
         }
         // Strictly ignore Apple Pencil in all pan/pinch/tap gestures so Pencil ink can never be cancelled
         if touch.type == .pencil {
+            return false
+        }
+        let loc = touch.location(in: self)
+        // Exclude top chrome bar zone so Back / Switcher / Undo / Menu buttons never lose touches
+        if (gestureRecognizer == leftEdgePanGesture || gestureRecognizer == longPressGesture) && loc.y < 88.0 {
             return false
         }
         // Prevent palm rest or holding a Shift modifier finger while drawing a shape from panning/zooming

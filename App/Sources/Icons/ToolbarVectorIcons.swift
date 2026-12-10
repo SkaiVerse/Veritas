@@ -13,6 +13,7 @@ public enum ToolbarVectorIcon: View {
     case textBox
     case insertMedia
     case ruler
+    case compass
     case pointer
     case tape
     case panHand
@@ -125,6 +126,29 @@ public enum ToolbarVectorIcon: View {
                     }
                     layer.stroke(ticks, with: .foreground, style: StrokeStyle(lineWidth: 1.15, lineCap: .round))
                 }
+            }
+            .frame(width: 24, height: 24)
+
+        case .compass:
+            // Drafting compass matching 24x24 / 1.32pt outline weight
+            Canvas { ctx, size in
+                let topX = size.width * 0.5
+                var p = Path()
+                // Top handle
+                p.move(to: CGPoint(x: topX, y: 2.2))
+                p.addLine(to: CGPoint(x: topX, y: 4.6))
+                // Pivot ring
+                p.addEllipse(in: CGRect(x: topX - 2.3, y: 4.6, width: 4.6, height: 4.6))
+                // Left leg to needle tip
+                p.move(to: CGPoint(x: topX - 1.5, y: 8.8))
+                p.addLine(to: CGPoint(x: 6.0, y: 20.8))
+                // Right leg to pencil tip
+                p.move(to: CGPoint(x: topX + 1.5, y: 8.8))
+                p.addLine(to: CGPoint(x: 18.0, y: 20.8))
+                // Cross-brace arc
+                p.move(to: CGPoint(x: 8.4, y: 14.8))
+                p.addQuadCurve(to: CGPoint(x: 15.6, y: 14.8), control: CGPoint(x: topX, y: 16.4))
+                ctx.stroke(p, with: .foreground, style: StrokeStyle(lineWidth: 1.32, lineCap: .round, lineJoin: .round))
             }
             .frame(width: 24, height: 24)
 
