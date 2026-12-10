@@ -1612,11 +1612,11 @@ public struct NoteEditorView: View {
                     lassoShiftedTapeIDs: shiftedTapes,
                     lassoDragTranslation: activeElementDelta,
                     committedShapeOverrides: lassoCommittedShapeOverrides,
-                    editingShapeLabelID: editingShapeLabelID,
                     filterElementsAboveInk: true,
                     includePattern: false,
                     includeElements: true,
-                    onlyItemID: sh.id
+                    onlyItemID: sh.id,
+                    editingShapeLabelID: editingShapeLabelID
                 )
                 .zIndex(sh.zOrder)
             }
