@@ -42,7 +42,6 @@ public struct SettingsSheetView: View {
     @State private var logPreviewText: String = AppLogManager.shared.recentLogText()
     @State private var exportedLogURL: URL?
     @State private var copiedLogsBanner = false
-    @State private var showConnectFolderSheet = false
     @State private var pendingBackupExport: (url: URL, count: Int)?
     @State private var showPermanentDeleteConfirm = false
     @Environment(\.dismiss) private var dismiss
@@ -185,7 +184,7 @@ public struct SettingsSheetView: View {
                 .padding(.vertical, 4)
 
                 Button {
-                    showConnectFolderSheet = true
+                    backupManager.presentNativeFolderPicker(store: store)
                 } label: {
                     Label(
                         backupManager.destinationName == nil ? "Connect Folder (Drive / iCloud / Files)..." : "Change Connected Folder...",
@@ -237,18 +236,6 @@ public struct SettingsSheetView: View {
                 Text("Manual Export")
             } footer: {
                 Text("Save a one-time backup copy directly to iCloud Drive, Google Drive, or On My iPad.")
-            }
-        }
-        .fileImporter(
-            isPresented: $showConnectFolderSheet,
-            allowedContentTypes: [.folder]
-        ) { result in
-            switch result {
-            case .success(let url):
-                backupManager.savePickedFolderBookmark(url: url)
-                backupManager.backupLibrary(store: store)
-            case .failure(let err):
-                AppLogManager.shared.log(.warning, category: "BACKUP", "Folder selection cancelled or failed: \(err.localizedDescription)")
             }
         }
         .sheet(isPresented: Binding(

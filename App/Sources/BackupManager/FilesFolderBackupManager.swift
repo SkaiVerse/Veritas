@@ -17,13 +17,14 @@ public final class FilesFolderBackupManager: ObservableObject {
     private var isPresentingPicker = false
     private var pendingAutoSyncWorkItem: DispatchWorkItem?
     private var activeFallbackURL: URL?
+    private var activeSecurityScopedURL: URL?
 
     public init() {
         restoreSavedFolderDisplayName()
     }
 
     @MainActor
-    public func presentNativeFolderPicker() {
+    public func presentNativeFolderPicker(store: VeritasLibraryStore? = nil) {
         guard !isPresentingPicker else { return }
         guard let presenter = Self.topMostViewController() else {
             statusMessage = "Unable to open Files folder picker (no active window)"
@@ -34,25 +35,26 @@ public final class FilesFolderBackupManager: ObservableObject {
         isPresentingPicker = true
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder])
         picker.allowsMultipleSelection = false
-        picker.directoryURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        picker.shouldShowFileExtensions = true
         picker.modalPresentationStyle = .formSheet
 
         let coordinator = NativeFolderPickerCoordinator(
             onPick: { [weak self] url in
                 guard let self else { return }
                 if let url {
-                    AppLogManager.shared.log(.info, category: "BACKUP", "Picked backup folder URL: \(url.lastPathComponent)")
+                    AppLogManager.shared.log(.info, category: "BACKUP", "Picked backup folder URL: \(url.path)")
                     self.savePickedFolderBookmark(url: url)
+                    if let store {
+                        self.backupLibrary(store: store)
+                    }
                 } else {
                     AppLogManager.shared.log(.warning, category: "BACKUP", "Folder picker returned empty URL selection")
+                    self.statusMessage = "No folder selected in Files"
                 }
             },
             onFinish: { [weak self] in
                 self?.activePickerCoordinator = nil
-                Task { @MainActor [weak self] in
-                    try? await Task.sleep(for: .milliseconds(350))
-                    self?.isPresentingPicker = false
-                }
+                self?.isPresentingPicker = false
             }
         )
         activePickerCoordinator = coordinator
@@ -198,13 +200,23 @@ public final class FilesFolderBackupManager: ObservableObject {
     }
 
     public func savePickedFolderBookmark(url: URL) {
+        if let prev = activeSecurityScopedURL, prev != url {
+            prev.stopAccessingSecurityScopedResource()
+            activeSecurityScopedURL = nil
+        }
         let accessed = url.startAccessingSecurityScopedResource()
-        if !accessed {
+        if accessed {
+            activeSecurityScopedURL = url
+        } else {
             AppLogManager.shared.log(.warning, category: "BACKUP", "startAccessingSecurityScopedResource returned false for \(url.lastPathComponent)")
         }
-        defer {
-            if accessed { url.stopAccessingSecurityScopedResource() }
-        }
+
+        let rawName = url.lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayName = (!rawName.isEmpty && rawName != "/")
+            ? rawName
+            : FileManager.default.displayName(atPath: url.path)
+        let finalName = displayName.isEmpty ? "Connected Folder" : displayName
+
         activeFallbackURL = url
         UserDefaults.standard.set(url.path, forKey: fallbackPathKey)
         do {
@@ -224,17 +236,22 @@ public final class FilesFolderBackupManager: ObservableObject {
                 )
             }
             UserDefaults.standard.set(bookmark, forKey: bookmarkKey)
-            destinationName = url.lastPathComponent
-            statusMessage = "Connected to \(url.lastPathComponent)"
-            AppLogManager.shared.log(.info, category: "BACKUP", "Connected backup folder: \(url.lastPathComponent)")
+            destinationName = finalName
+            statusMessage = "Connected to \(finalName)"
+            AppLogManager.shared.log(.info, category: "BACKUP", "Connected backup folder: \(finalName)")
         } catch {
-            destinationName = url.lastPathComponent
-            statusMessage = "Connected to \(url.lastPathComponent) (session access)"
-            AppLogManager.shared.log(.warning, category: "BACKUP", "Bookmark fallback for \(url.lastPathComponent): \(error.localizedDescription)")
+            UserDefaults.standard.removeObject(forKey: bookmarkKey)
+            destinationName = finalName
+            statusMessage = "Connected to \(finalName) (session access)"
+            AppLogManager.shared.log(.warning, category: "BACKUP", "Bookmark fallback for \(finalName): \(error.localizedDescription)")
         }
     }
 
     public func clearBookmark() {
+        if let prev = activeSecurityScopedURL {
+            prev.stopAccessingSecurityScopedResource()
+            activeSecurityScopedURL = nil
+        }
         UserDefaults.standard.removeObject(forKey: bookmarkKey)
         UserDefaults.standard.removeObject(forKey: fallbackPathKey)
         activeFallbackURL = nil
@@ -247,7 +264,8 @@ public final class FilesFolderBackupManager: ObservableObject {
             statusMessage = "Choose a folder in Files first."
             return
         }
-        let accessed = url.startAccessingSecurityScopedResource()
+        let alreadyActive = (activeSecurityScopedURL == url)
+        let accessed = alreadyActive ? false : url.startAccessingSecurityScopedResource()
         defer {
             if accessed { url.stopAccessingSecurityScopedResource() }
         }
@@ -256,7 +274,7 @@ public final class FilesFolderBackupManager: ObservableObject {
             let backupDir = url.appendingPathComponent("VeritasBackup", isDirectory: true)
             let copiedCount = try writeCompleteBackup(toBackupRoot: backupDir, store: store)
             lastBackupDate = Date()
-            statusMessage = "Backed up \(copiedCount) notes + assets to \(url.lastPathComponent)"
+            statusMessage = "Backed up \(copiedCount) notes + assets to \(destinationName ?? url.lastPathComponent)"
             AppLogManager.shared.log(.info, category: "BACKUP", "Backed up \(copiedCount) notes & assets to \(url.lastPathComponent)")
         } catch {
             statusMessage = "Backup error: \(error.localizedDescription)"
@@ -319,7 +337,8 @@ public final class FilesFolderBackupManager: ObservableObject {
             statusMessage = "Choose a backup folder first."
             return 0
         }
-        let accessed = url.startAccessingSecurityScopedResource()
+        let alreadyActive = (activeSecurityScopedURL == url)
+        let accessed = alreadyActive ? false : url.startAccessingSecurityScopedResource()
         defer {
             if accessed { url.stopAccessingSecurityScopedResource() }
         }
@@ -358,6 +377,9 @@ public final class FilesFolderBackupManager: ObservableObject {
     }
 
     private func resolveBookmarkedURL() -> URL? {
+        if let activeSecurityScopedURL {
+            return activeSecurityScopedURL
+        }
         if let data = UserDefaults.standard.data(forKey: bookmarkKey) {
             var stale = false
             do {
@@ -386,8 +408,12 @@ public final class FilesFolderBackupManager: ObservableObject {
 
     private func restoreSavedFolderDisplayName() {
         if let url = resolveBookmarkedURL() {
-            destinationName = url.lastPathComponent
-            statusMessage = "Connected to \(url.lastPathComponent)"
+            let rawName = url.lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+            let displayName = (!rawName.isEmpty && rawName != "/")
+                ? rawName
+                : FileManager.default.displayName(atPath: url.path)
+            destinationName = displayName.isEmpty ? "Connected Folder" : displayName
+            statusMessage = "Connected to \(destinationName ?? url.lastPathComponent)"
         }
     }
 }
@@ -395,6 +421,7 @@ public final class FilesFolderBackupManager: ObservableObject {
 private final class NativeFolderPickerCoordinator: NSObject, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
     private let onPick: @MainActor @Sendable (URL?) -> Void
     private let onFinish: @MainActor @Sendable () -> Void
+    private var didFinish = false
 
     init(
         onPick: @escaping @MainActor @Sendable (URL?) -> Void,
@@ -406,7 +433,9 @@ private final class NativeFolderPickerCoordinator: NSObject, UIDocumentPickerDel
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         let pickedURL = urls.first
-        Task { @MainActor [onPick, onFinish] in
+        MainActor.assumeIsolated {
+            guard !didFinish else { return }
+            didFinish = true
             onPick(pickedURL)
             onFinish()
         }
@@ -414,14 +443,18 @@ private final class NativeFolderPickerCoordinator: NSObject, UIDocumentPickerDel
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
         AppLogManager.shared.log(.info, category: "BACKUP", "Native folder picker cancelled by user")
-        Task { @MainActor [onFinish] in
+        MainActor.assumeIsolated {
+            guard !didFinish else { return }
+            didFinish = true
             onFinish()
         }
     }
 
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
         AppLogManager.shared.log(.info, category: "BACKUP", "Native folder picker swiped away")
-        Task { @MainActor [onFinish] in
+        MainActor.assumeIsolated {
+            guard !didFinish else { return }
+            didFinish = true
             onFinish()
         }
     }
