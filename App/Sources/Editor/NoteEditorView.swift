@@ -7981,14 +7981,14 @@ public struct NoteEditorView: View {
                 EditPinPopoverCard(
                     pin: $document.pins[pinIdx],
                     palette: palette,
-                    onSave: {
+                    onRemove: {
+                        pushUndoSnapshot()
+                        document.pins.removeAll { $0.id == editPinID }
                         editingPinID = nil
                         document.modifiedAt = Date()
                         onSaveDocument(document)
                     },
-                    onDelete: {
-                        pushUndoSnapshot()
-                        document.pins.removeAll { $0.id == editPinID }
+                    onDone: {
                         editingPinID = nil
                         document.modifiedAt = Date()
                         onSaveDocument(document)
