@@ -3256,6 +3256,8 @@ public struct NoteEditorView: View {
     private func shapeStrokePopoverEditor(shapeID: UUID) -> some View {
         let idx = document.shapes.firstIndex(where: { $0.id == shapeID })
         let currentDash = idx.map { document.shapes[$0].dashPattern } ?? .solid
+        let currentWidth = idx.map { document.shapes[$0].strokeWidth } ?? 0.0
+        let currentStrokeColor = idx.map { document.shapes[$0].strokeColor } ?? .black
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("Stroke Width")
@@ -4351,7 +4353,7 @@ public struct NoteEditorView: View {
                                         .frame(width: 58, height: 18)
                                         .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                                         .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).stroke(Color.primary.opacity(0.25), lineWidth: 1))
-                                    Text(pat.displayName)
+                                    Text(tapePatternTitle(pat))
                                         .font(.caption.weight(isActivePat ? .bold : .medium))
                                         .foregroundStyle(palette.primaryText)
                                     Spacer()
@@ -5700,6 +5702,16 @@ public struct NoteEditorView: View {
         document.modifiedAt = Date()
         if commitSave {
             onSaveDocument(document)
+        }
+    }
+
+    private func tapePatternTitle(_ pattern: TapePatternStyle) -> String {
+        switch pattern {
+        case .solid: return "Solid"
+        case .diagonalStripes: return "Diagonal Stripes"
+        case .checkerboard: return "Checkerboard"
+        case .dots: return "Dots"
+        case .crosshatch: return "Crosshatch"
         }
     }
 
