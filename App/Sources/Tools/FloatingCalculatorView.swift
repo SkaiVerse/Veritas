@@ -55,43 +55,50 @@ public struct FloatingCalculatorView: View {
     }
 
     public var body: some View {
-        let panelW: CGFloat = isScientific ? 536 : 262
+        let activePanel = showHistory || showConverter
+        let panelW: CGFloat = activePanel ? max(isScientific ? 536 : 308, 308) : (isScientific ? 536 : 262)
         VStack(spacing: 10) {
             topControlsBar
 
-            // Display readout + expression
-            VStack(alignment: .trailing, spacing: 2) {
-                HStack {
-                    if isScientific {
-                        Text(isRadians ? "RAD" : "DEG")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(.secondary)
+            if showHistory {
+                historyInlinePanel
+            } else if showConverter {
+                converterInlinePanel
+            } else {
+                // Display readout + expression
+                VStack(alignment: .trailing, spacing: 2) {
+                    HStack {
+                        if isScientific {
+                            Text(isRadians ? "RAD" : "DEG")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if !expression.isEmpty {
+                            Text(expression)
+                                .font(.system(size: 13, weight: .medium).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
                     }
-                    Spacer()
-                    if !expression.isEmpty {
-                        Text(expression)
-                            .font(.system(size: 13, weight: .medium).monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
+                    Text(displayValue)
+                        .font(.system(size: 38, weight: .regular, design: .rounded).monospacedDigit())
+                        .foregroundStyle(Color.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.45)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
                 }
-                Text(displayValue)
-                    .font(.system(size: 38, weight: .regular, design: .rounded).monospacedDigit())
-                    .foregroundStyle(Color.white)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.45)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-            }
-            .padding(.horizontal, 8)
-            .padding(.top, 2)
+                .padding(.horizontal, 8)
+                .padding(.top, 2)
 
-            if isScientific {
-                HStack(spacing: 8) {
-                    scientificGrid
+                if isScientific {
+                    HStack(spacing: 8) {
+                        scientificGrid
+                        standardGrid
+                    }
+                } else {
                     standardGrid
                 }
-            } else {
-                standardGrid
             }
         }
         .padding(14)
@@ -115,13 +122,9 @@ public struct FloatingCalculatorView: View {
                     dragBaseOffset = cardOffset
                 }
         )
-        .popover(isPresented: $showHistory) {
-            historyPopover
-        }
-        .popover(isPresented: $showConverter) {
-            converterPopover
-        }
         .animation(.spring(response: 0.24, dampingFraction: 0.86), value: isScientific)
+        .animation(.spring(response: 0.22, dampingFraction: 0.88), value: showHistory)
+        .animation(.spring(response: 0.22, dampingFraction: 0.88), value: showConverter)
     }
 
     private var topControlsBar: some View {
@@ -141,10 +144,11 @@ public struct FloatingCalculatorView: View {
                 HStack(spacing: 2) {
                     Button {
                         showHistory.toggle()
+                        if showHistory { showConverter = false }
                     } label: {
                         Image(systemName: "clock")
                             .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(showHistory ? Color.orange : Color.white)
                             .frame(width: 34, height: 32)
                     }
                     .buttonStyle(.plain)
@@ -154,10 +158,11 @@ public struct FloatingCalculatorView: View {
                             converterInputText = Self.formatNumber(parsed)
                         }
                         showConverter.toggle()
+                        if showConverter { showHistory = false }
                     } label: {
                         Image(systemName: "arrow.left.arrow.right")
                             .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(showConverter ? Color.orange : Color.white)
                             .frame(width: 34, height: 32)
                     }
                     .buttonStyle(.plain)
@@ -617,16 +622,16 @@ public struct FloatingCalculatorView: View {
         return str
     }
 
-    // MARK: - History & Unit Converter Popovers
+    // MARK: - Inline History & Unit Converter Panels (Always Anchored Inside Dragged Card)
 
-    private var historyPopover: some View {
+    private var historyInlinePanel: some View {
         let filtered = historySearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? history
             : history.filter {
                 $0.expression.localizedCaseInsensitiveContains(historySearch) ||
                 $0.result.localizedCaseInsensitiveContains(historySearch)
             }
-        return VStack(spacing: 12) {
+        return VStack(spacing: 10) {
             HStack {
                 Menu {
                     Button("Clear History", role: .destructive) {
@@ -635,68 +640,83 @@ public struct FloatingCalculatorView: View {
                     }
                 } label: {
                     Image(systemName: "ellipsis.circle.fill")
-                        .font(.system(size: 20))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 18))
+                        .foregroundStyle(.white.opacity(0.65))
                 }
                 Spacer()
                 Text("History")
-                    .font(.headline)
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(Color.white)
                 Spacer()
                 Button {
                     showHistory = false
                 } label: {
                     Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 22))
+                        .font(.system(size: 20))
                         .foregroundStyle(.orange)
                 }
+                .buttonStyle(.plain)
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 14)
 
             HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Search equations or results", text: $historySearch)
+                Image(systemName: "magnifyingglass").foregroundStyle(.white.opacity(0.55))
+                TextField("Search", text: $historySearch)
                     .textFieldStyle(.plain)
+                    .foregroundStyle(Color.white)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(Color.secondary.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
 
             if filtered.isEmpty {
-                ContentUnavailableView("No History Yet", systemImage: "clock", description: Text("Evaluated equations will appear here."))
-                    .frame(maxHeight: .infinity)
+                VStack(spacing: 6) {
+                    Image(systemName: "clock")
+                        .font(.system(size: 26))
+                        .foregroundStyle(.white.opacity(0.4))
+                    Text("No History Yet")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.75))
+                }
+                .frame(maxWidth: .infinity, minHeight: 210)
             } else {
-                List(filtered) { item in
-                    Button {
-                        displayValue = item.result
-                        expression = item.result
-                        justEvaluated = true
-                        showHistory = false
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(item.expression)
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                                Text(item.result)
-                                    .font(.headline.monospacedDigit())
-                                    .foregroundStyle(.primary)
+                ScrollView {
+                    LazyVStack(spacing: 6) {
+                        ForEach(filtered) { item in
+                            Button {
+                                displayValue = item.result
+                                expression = item.result
+                                justEvaluated = true
+                                showHistory = false
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(item.expression)
+                                            .font(.caption)
+                                            .foregroundStyle(.white.opacity(0.65))
+                                        Text(item.result)
+                                            .font(.subheadline.weight(.bold).monospacedDigit())
+                                            .foregroundStyle(Color.white)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "arrow.turn.down.left")
+                                        .font(.caption)
+                                        .foregroundStyle(.orange)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
+                                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
                             }
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.caption)
-                                .foregroundStyle(.tertiary)
+                            .buttonStyle(.plain)
                         }
                     }
                 }
-                .listStyle(.insetGrouped)
+                .frame(height: 220)
             }
         }
-        .frame(width: 340, height: 420)
+        .preferredColorScheme(.dark)
     }
 
-    private var converterPopover: some View {
+    private var converterInlinePanel: some View {
         let units = converterCategory.units
         let safeFrom = min(fromUnitIndex, max(0, units.count - 1))
         let safeTo = min(toUnitIndex, max(0, units.count - 1))
@@ -704,18 +724,20 @@ public struct FloatingCalculatorView: View {
         let convertedVal = Measurement(value: inputVal, unit: units[safeFrom].dimension).converted(to: units[safeTo].dimension).value
         let formattedOut = Self.formatNumber(convertedVal)
 
-        return VStack(spacing: 14) {
+        return VStack(spacing: 10) {
             HStack {
                 Button {
                     showConverter = false
                 } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 22))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 20))
+                        .foregroundStyle(.white.opacity(0.65))
                 }
+                .buttonStyle(.plain)
                 Spacer()
                 Text("Convert")
-                    .font(.headline)
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(Color.white)
                 Spacer()
                 Button {
                     displayValue = formattedOut
@@ -724,14 +746,16 @@ public struct FloatingCalculatorView: View {
                     showConverter = false
                 } label: {
                     Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 22))
+                        .font(.system(size: 20))
                         .foregroundStyle(.orange)
                 }
+                .buttonStyle(.plain)
             }
 
             HStack {
-                Text("Measurement Type")
-                    .font(.subheadline)
+                Text("Type")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.75))
                 Spacer()
                 Picker("Type", selection: $converterCategory) {
                     ForEach(ConverterCategory.allCases, id: \.self) { cat in
@@ -745,12 +769,13 @@ public struct FloatingCalculatorView: View {
                     toUnitIndex = min(1, max(0, newCat.units.count - 1))
                 }
             }
-            .padding(12)
-            .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
 
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text("From").font(.caption).foregroundStyle(.secondary)
+                    Text("From").font(.caption2).foregroundStyle(.white.opacity(0.6))
                     Spacer()
                     Picker("From", selection: $fromUnitIndex) {
                         ForEach(0..<units.count, id: \.self) { idx in
@@ -763,9 +788,11 @@ public struct FloatingCalculatorView: View {
                 TextField("0", text: $converterInputText)
                     .keyboardType(.decimalPad)
                     .font(.title3.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(Color.white)
             }
-            .padding(12)
-            .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
 
             Button {
                 let tmp = fromUnitIndex
@@ -773,14 +800,14 @@ public struct FloatingCalculatorView: View {
                 toUnitIndex = tmp
             } label: {
                 Image(systemName: "arrow.up.arrow.down.circle.fill")
-                    .font(.system(size: 24))
+                    .font(.system(size: 22))
                     .foregroundStyle(.orange)
             }
             .buttonStyle(.plain)
 
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text("To").font(.caption).foregroundStyle(.secondary)
+                    Text("To").font(.caption2).foregroundStyle(.white.opacity(0.6))
                     Spacer()
                     Picker("To", selection: $toUnitIndex) {
                         ForEach(0..<units.count, id: \.self) { idx in
@@ -793,6 +820,7 @@ public struct FloatingCalculatorView: View {
                 HStack {
                     Text(formattedOut)
                         .font(.title3.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(Color.white)
                     Spacer()
                     Button {
                         UIPasteboard.general.string = formattedOut
@@ -800,15 +828,14 @@ public struct FloatingCalculatorView: View {
                         Image(systemName: "doc.on.doc")
                             .foregroundStyle(.orange)
                     }
+                    .buttonStyle(.plain)
                 }
             }
-            .padding(12)
-            .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
-
-            Spacer()
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
         }
-        .padding(16)
-        .frame(width: 340, height: 420)
+        .preferredColorScheme(.dark)
     }
 
     private enum CalcKeyStyle {

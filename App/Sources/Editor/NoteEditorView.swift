@@ -11,6 +11,34 @@ import DocumentModel
 import InkEngineMath
 import SearchCore
 
+/// Isolates each editor layer into its own tiny SwiftUI view body so Release `-O`
+/// builds never overflow the 1 MB main-thread stack constructing `primaryEditorCanvas`.
+private struct IsolatedEditorNode<Content: View>: View {
+    let build: () -> Content
+    init(@ViewBuilder _ build: @escaping () -> Content) {
+        self.build = build
+    }
+    var body: some View { build() }
+}
+
+private struct LazyTypeErasedNode: View {
+    let build: () -> AnyView
+    init<V: View>(@ViewBuilder _ build: @escaping () -> V) {
+        self.build = { AnyView(build()) }
+    }
+    var body: some View { build() }
+}
+
+@MainActor
+private enum EditorOpenBreadcrumbs {
+    private static var lastDocID: UUID?
+    static func recordCanvasEntry(docID: UUID, mode: CanvasLayoutMode) {
+        guard lastDocID != docID else { return }
+        lastDocID = docID
+        AppLogManager.shared.logSync(.info, category: "CANVAS", "Entered primaryEditorCanvas (mode=\(mode.rawValue))")
+    }
+}
+
 /// Primary Veritas note editor hosting the 240Hz UIKit+Metal vector ink engine,
 /// layered Paper Fill -> Vector PDF -> Procedural Patterns/Shapes/Tape -> Metal Ink,
 /// 4-edge dockable dual-tier toolbar, live Shape/Lasso manipulation, interactive full-screen Ruler
@@ -315,42 +343,46 @@ public struct NoteEditorView: View {
         HStack(spacing: 2) {
             Group {
                 if document.layoutMode == .textDocument {
-                    TextDocumentEditorView(
-                        document: $document,
-                        settings: $settings,
-                        store: store,
-                        ocrIndexer: ocrIndexer,
-                        audioManager: audioManager,
-                        palette: palette,
-                        assetDirectory: assetDirectory,
-                        hasNoteSwitcherTarget: !allSummaries.isEmpty,
-                        onBack: { dismissPrimaryEditor() },
-                        onToggleSwitcher: {
-                            withAnimation(.spring(response: 0.28)) { showNoteSwitcher.toggle() }
-                        },
-                        onSaveDocument: { updated in onSaveDocument(updated) },
-                        onOpenSettings: { onOpenSettings() },
-                        onOpenTemplates: { showPaperTemplateSheet = true },
-                        onOpenAudioSheet: { showAudioSheet = true },
-                        onInsertPhotoLibrary: { showPhotoPicker = true },
-                        onInsertImageFile: { showImageFilePicker = true },
-                        onScanDocument: {
-                            #if canImport(VisionKit) && !targetEnvironment(macCatalyst)
-                            if VNDocumentCameraViewController.isSupported {
-                                showDocumentScanner = true
+                    LazyTypeErasedNode {
+                        TextDocumentEditorView(
+                            document: $document,
+                            settings: $settings,
+                            store: store,
+                            ocrIndexer: ocrIndexer,
+                            audioManager: audioManager,
+                            palette: palette,
+                            assetDirectory: assetDirectory,
+                            hasNoteSwitcherTarget: !allSummaries.isEmpty,
+                            onBack: { dismissPrimaryEditor() },
+                            onToggleSwitcher: {
+                                withAnimation(.spring(response: 0.28)) { showNoteSwitcher.toggle() }
+                            },
+                            onSaveDocument: { updated in onSaveDocument(updated) },
+                            onOpenSettings: { onOpenSettings() },
+                            onOpenTemplates: { showPaperTemplateSheet = true },
+                            onOpenAudioSheet: { showAudioSheet = true },
+                            onInsertPhotoLibrary: { showPhotoPicker = true },
+                            onInsertImageFile: { showImageFilePicker = true },
+                            onScanDocument: {
+                                #if canImport(VisionKit) && !targetEnvironment(macCatalyst)
+                                if VNDocumentCameraViewController.isSupported {
+                                    showDocumentScanner = true
+                                }
+                                #endif
+                            },
+                            onExportPDF: { exportVectorPDFToShareSheet() },
+                            onExportVeritas: { exportVeritasNoteToShareSheet() }
+                        )
+                        .overlay {
+                            if showNoteSwitcher {
+                                noteSwitcherDrawerOverlay
                             }
-                            #endif
-                        },
-                        onExportPDF: { exportVectorPDFToShareSheet() },
-                        onExportVeritas: { exportVeritasNoteToShareSheet() }
-                    )
-                    .overlay {
-                        if showNoteSwitcher {
-                            noteSwitcherDrawerOverlay
                         }
                     }
                 } else {
-                    primaryEditorCanvas
+                    LazyTypeErasedNode {
+                        primaryEditorCanvas
+                    }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -782,152 +814,190 @@ public struct NoteEditorView: View {
     // MARK: - Primary Editor Canvas & Chrome
 
     private var primaryEditorCanvas: some View {
-        GeometryReader { geo in
+        let _ = EditorOpenBreadcrumbs.recordCanvasEntry(docID: document.id, mode: document.layoutMode)
+        return GeometryReader { geo in
             ZStack {
                 // 1. Opaque Paper Sheet Backing (BELOW PDFs so PDF pages are NEVER buried!)
-                PaperBackgroundFillLayer(
-                    document: document,
-                    palette: palette,
-                    viewport: viewport
-                )
+                LazyTypeErasedNode {
+                    PaperBackgroundFillLayer(
+                        document: document,
+                        palette: palette,
+                        viewport: viewport
+                    )
+                }
 
                 // 2. Imported PDF Vector Pages (VISIBLE above Paper Backing, below Ink & Annotations)
-                PDFBackgroundCanvasLayer(
-                    document: document,
-                    viewport: viewport,
-                    assetDirectory: assetDirectory,
-                    liveWhiteboardPDFTransform: liveWhiteboardPDFRect,
-                    committedWhiteboardPDFOverrides: committedWhiteboardPDFOverrides,
-                    lassoShiftedPDFPageIDs: Set(lassoSelectedPDFPageIDs),
-                    lassoDragTranslation: lassoDragTranslationCanvas
-                )
+                LazyTypeErasedNode {
+                    PDFBackgroundCanvasLayer(
+                        document: document,
+                        viewport: viewport,
+                        assetDirectory: assetDirectory,
+                        liveWhiteboardPDFTransform: liveWhiteboardPDFRect,
+                        committedWhiteboardPDFOverrides: committedWhiteboardPDFOverrides,
+                        lassoShiftedPDFPageIDs: Set(lassoSelectedPDFPageIDs),
+                        lassoDragTranslation: lassoDragTranslationCanvas
+                    )
+                }
 
                 // 3a. Pattern dots/lines/grid + Search Highlights
-                PaperCanvasUnderlayView(
-                    document: document,
-                    palette: palette,
-                    viewport: viewport,
-                    contentMatchesTheme: settings.contentMatchesTheme,
-                    highlightedHitRect: highlightedHitRect,
-                    assetDirectory: assetDirectory,
-                    stickersDirectory: store.stickersDirectory,
-                    liveShapeOverride: liveShapeTransform,
-                    liveArrowOverride: liveArrowTransform,
-                    lassoShiftedShapeIDs: Set(lassoSelectedShapeIDs),
-                    lassoShiftedStickerIDs: Set(lassoSelectedStickerIDs),
-                    lassoShiftedTapeIDs: Set(lassoSelectedTapeIDs),
-                    lassoDragTranslation: lassoDragTranslationCanvas,
-                    committedShapeOverrides: lassoCommittedShapeOverrides,
-                    filterElementsAboveInk: false,
-                    includePattern: true,
-                    includeElements: false
-                )
+                LazyTypeErasedNode {
+                    PaperCanvasUnderlayView(
+                        document: document,
+                        palette: palette,
+                        viewport: viewport,
+                        contentMatchesTheme: settings.contentMatchesTheme,
+                        highlightedHitRect: highlightedHitRect,
+                        assetDirectory: assetDirectory,
+                        stickersDirectory: store.stickersDirectory,
+                        liveShapeOverride: liveShapeTransform,
+                        liveArrowOverride: liveArrowTransform,
+                        lassoShiftedShapeIDs: Set(lassoSelectedShapeIDs),
+                        lassoShiftedStickerIDs: Set(lassoSelectedStickerIDs),
+                        lassoShiftedTapeIDs: Set(lassoSelectedTapeIDs),
+                        lassoDragTranslation: lassoDragTranslationCanvas,
+                        committedShapeOverrides: lassoCommittedShapeOverrides,
+                        filterElementsAboveInk: false,
+                        includePattern: true,
+                        includeElements: false
+                    )
+                }
 
                 // 3b. Elements ordered BELOW Ink (custom zOrder < inkZOrder + batched zOrder == inkZOrder shapes/images/stickers)
-                belowInkElementsLayer
+                LazyTypeErasedNode {
+                    belowInkElementsLayer
+                }
 
-                // 4. 240Hz Raw UIKit Touch + Metal Vector Ink Layer (Pencil-safe direct gestures & straight-edge snap)
-                inkCanvasLayerView(containerWidth: geo.size.width)
+                // 4. 240Hz Raw UIKit Touch + Metal Vector Ink Layer (concrete IsolatedEditorNode keeps UIViewRepresentable identity)
+                IsolatedEditorNode {
+                    inkCanvasLayerView(containerWidth: geo.size.width)
+                }
 
                 // Floating 1-finger Tap-to-Paste menu pill at canvas tap location
                 if let pastePt = pendingPasteCanvasPoint,
                    (copiedLassoPayload != nil || copiedTextBoxPayload != nil) {
-                    floatingPastePillView(pastePt: pastePt, containerSize: geo.size)
+                    LazyTypeErasedNode {
+                        floatingPastePillView(pastePt: pastePt, containerSize: geo.size)
+                    }
                 }
 
                 // 5. Above-Ink Elements (Shapes/Images/Stickers with zOrder > inkZOrder, TextBoxes/Media >= inkZOrder) + Selection Handles
-                interactiveOverlaysLayer
-
-                // 5a. Tables, Mind Maps & Pins
-                CanvasRichObjectsOverlayLayer(
-                    document: $document,
-                    viewport: viewport,
-                    palette: palette,
-                    isDarkPaper: document.paperColor.isDarkPaper,
-                    contentMatchesTheme: settings.contentMatchesTheme,
-                    selectedTableID: $selectedTableID,
-                    editingCell: $editingTableCell,
-                    selectedNodeRef: $selectedMindMapNodeRef,
-                    editingPinID: $editingPinID,
-                    clampTableRect: { rect in clampedEmbedRect(rect).rect },
-                    onPushUndo: { pushUndoSnapshot() },
-                    onSave: {
-                        document.modifiedAt = Date()
-                        onSaveDocument(document)
-                    }
-                )
-
-                // 5b. Masking Tape ALWAYS stays at the very front above Text, Shapes, Images, Stickers, Ink, and Media
-                TapeCanvasOverlayView(
-                    document: document,
-                    viewport: viewport,
-                    lassoShiftedTapeIDs: Set(lassoSelectedTapeIDs),
-                    lassoDragTranslation: lassoDragTranslationCanvas
-                )
-                .allowsHitTesting(false)
-
-                // 6. Full-Viewport Compass Ruler Overlay (`Tools.mp4` 0:29–1:05)
-                if showRulerAlongsideTools {
-                    RulerOverlayView(
-                        isPresented: Binding(
-                            get: { showRulerAlongsideTools },
-                            set: { show in
-                                showRulerPersistent = show
-                                if !show && activeTool == .ruler {
-                                    activeTool = previousInkTool
-                                }
-                            }
-                        ),
-                        center: $rulerCenter,
-                        angleDegrees: $rulerAngleDegrees,
-                        unit: $rulerUnit,
-                        viewport: viewport,
-                        containerSize: geo.size,
-                        palette: palette
-                    )
+                LazyTypeErasedNode {
+                    interactiveOverlaysLayer
                 }
 
-                // 6b. Interactive Drafting Compass, Long-Press Action Pill, Pins & Calculator Overlays
-                compassAndAuxiliaryOverlays(containerSize: geo.size)
-
-                // 7. Dockable 4-Edge Toolbar, Top Controls, Zoom Pill, Search, Text Bar & Drawers
-                editorChromeLayer(containerSize: geo.size)
-                    .zIndex(42)
-
-                // 7b. Apple Pencil Pro Squeeze Arch Menu anchored near hover pose
-                if showSqueezeArchMenu {
-                    PencilSqueezeArchMenu(
-                        activeTool: $activeTool,
-                        styleState: $styleState,
-                        eraserMode: $eraserMode,
-                        eraserRadius: $eraserRadius,
+                // 5a. Tables, Mind Maps & Pins
+                LazyTypeErasedNode {
+                    CanvasRichObjectsOverlayLayer(
+                        document: $document,
+                        viewport: viewport,
                         palette: palette,
                         isDarkPaper: document.paperColor.isDarkPaper,
                         contentMatchesTheme: settings.contentMatchesTheme,
-                        anchorPoint: squeezeArchAnchorPoint,
-                        containerSize: geo.size,
-                        canUndo: !undoStack.isEmpty,
-                        onUndo: { performUndo() },
-                        onColorPickCustom: { swiftUIColor in
-                            let uiColor = UIColor(swiftUIColor)
-                            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
-                            uiColor.getRed(&r, green: &g, blue: &b, alpha: &a)
-                            let picked = ColorRGBA(r: Double(r), g: Double(g), b: Double(b), a: Double(a))
-                            switch activeTool {
-                            case .pencil: styleState.pencilColor = picked
-                            case .highlighter: styleState.highlighterColor = ColorRGBA(r: Double(r), g: Double(g), b: Double(b), a: 0.42)
-                            default: styleState.penColor = picked
-                            }
-                        },
-                        onSqueezeToggle: {
-                            togglePencilSqueezeArchMenu(at: nil)
-                        },
-                        onDismiss: {
-                            withAnimation(.spring(response: 0.20, dampingFraction: 0.86)) {
-                                showSqueezeArchMenu = false
-                            }
+                        selectedTableID: $selectedTableID,
+                        editingCell: $editingTableCell,
+                        selectedNodeRef: $selectedMindMapNodeRef,
+                        editingPinID: $editingPinID,
+                        clampTableRect: { rect in clampedEmbedRect(rect).rect },
+                        onPushUndo: { pushUndoSnapshot() },
+                        onSave: {
+                            document.modifiedAt = Date()
+                            onSaveDocument(document)
                         }
                     )
+                }
+
+                // 5b. Masking Tape ALWAYS stays at the very front above Text, Shapes, Images, Stickers, Ink, and Media
+                LazyTypeErasedNode {
+                    TapeCanvasOverlayView(
+                        document: document,
+                        viewport: viewport,
+                        lassoShiftedTapeIDs: Set(lassoSelectedTapeIDs),
+                        lassoDragTranslation: lassoDragTranslationCanvas
+                    )
+                    .allowsHitTesting(false)
+                }
+
+                // 6. Full-Viewport Compass Ruler Overlay (`Tools.mp4` 0:29–1:05)
+                if showRulerAlongsideTools {
+                    LazyTypeErasedNode {
+                        RulerOverlayView(
+                            isPresented: Binding(
+                                get: { showRulerAlongsideTools },
+                                set: { show in
+                                    showRulerPersistent = show
+                                    if !show && activeTool == .ruler {
+                                        activeTool = previousInkTool
+                                    }
+                                }
+                            ),
+                            center: $rulerCenter,
+                            angleDegrees: $rulerAngleDegrees,
+                            unit: $rulerUnit,
+                            viewport: viewport,
+                            containerSize: geo.size,
+                            palette: palette
+                        )
+                    }
+                }
+
+                // 6b. Interactive Drafting Compass, Long-Press Action Pill, Pins & Calculator Overlays
+                if showCompassOverlay {
+                    LazyTypeErasedNode {
+                        compassOverlayLayer
+                    }
+                    .zIndex(39)
+                }
+                if showPinsPanel || editingPinID != nil || showCalculator || longPressCanvasMenuPoint != nil {
+                    LazyTypeErasedNode {
+                        ZStack {
+                            auxiliaryOverlaysLayer(containerSize: geo.size)
+                        }
+                    }
+                    .zIndex(48)
+                }
+
+                // 7. Dockable 4-Edge Toolbar, Top Controls, Zoom Pill, Search, Text Bar & Drawers
+                LazyTypeErasedNode {
+                    editorChromeLayer(containerSize: geo.size)
+                }
+                .zIndex(42)
+
+                // 7b. Apple Pencil Pro Squeeze Arch Menu anchored near hover pose
+                if showSqueezeArchMenu {
+                    LazyTypeErasedNode {
+                        PencilSqueezeArchMenu(
+                            activeTool: $activeTool,
+                            styleState: $styleState,
+                            eraserMode: $eraserMode,
+                            eraserRadius: $eraserRadius,
+                            palette: palette,
+                            isDarkPaper: document.paperColor.isDarkPaper,
+                            contentMatchesTheme: settings.contentMatchesTheme,
+                            anchorPoint: squeezeArchAnchorPoint,
+                            containerSize: geo.size,
+                            canUndo: !undoStack.isEmpty,
+                            onUndo: { performUndo() },
+                            onColorPickCustom: { swiftUIColor in
+                                let uiColor = UIColor(swiftUIColor)
+                                var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
+                                uiColor.getRed(&r, green: &g, blue: &b, alpha: &a)
+                                let picked = ColorRGBA(r: Double(r), g: Double(g), b: Double(b), a: Double(a))
+                                switch activeTool {
+                                case .pencil: styleState.pencilColor = picked
+                                case .highlighter: styleState.highlighterColor = ColorRGBA(r: Double(r), g: Double(g), b: Double(b), a: 0.42)
+                                default: styleState.penColor = picked
+                                }
+                            },
+                            onSqueezeToggle: {
+                                togglePencilSqueezeArchMenu(at: nil)
+                            },
+                            onDismiss: {
+                                withAnimation(.spring(response: 0.20, dampingFraction: 0.86)) {
+                                    showSqueezeArchMenu = false
+                                }
+                            }
+                        )
+                    }
                     .zIndex(46)
                     .transition(.scale(scale: 0.90).combined(with: .opacity))
                 }
@@ -7876,37 +7946,35 @@ public struct NoteEditorView: View {
         }
     }
 
-    @ViewBuilder
-    private func compassAndAuxiliaryOverlays(containerSize: CGSize) -> some View {
-        if showCompassOverlay {
-            CompassOverlayView(
-                isPresented: $showCompassOverlay,
-                centerCanvas: $compassCenterCanvas,
-                radiusCanvas: $compassRadiusCanvas,
-                viewport: viewport,
-                strokeTool: activeCompassStrokeTool,
-                strokeColor: activeStrokeColor,
-                strokeWidth: activeStrokeWidth,
-                dashPattern: styleState.dashPattern,
-                isDarkPaper: document.paperColor.isDarkPaper,
-                contentMatchesTheme: settings.contentMatchesTheme,
-                pageIndex: pageIndex(at: compassCenterCanvas),
-                palette: palette,
-                onCommitArcStroke: { stroke in
-                    pushUndoSnapshot()
-                    hideNewNoteQuickBar = true
-                    document.strokes.append(stroke)
-                    spatialIndex.insert(stroke)
-                    document.modifiedAt = Date()
-                    scheduleOCRAndSave(pageIndex: stroke.pageIndex)
-                }
-            )
-            .zIndex(39)
-        }
+    private var compassOverlayLayer: some View {
+        CompassOverlayView(
+            isPresented: $showCompassOverlay,
+            centerCanvas: $compassCenterCanvas,
+            radiusCanvas: $compassRadiusCanvas,
+            viewport: viewport,
+            strokeTool: activeCompassStrokeTool,
+            strokeColor: activeStrokeColor,
+            strokeWidth: activeStrokeWidth,
+            dashPattern: styleState.dashPattern,
+            isDarkPaper: document.paperColor.isDarkPaper,
+            contentMatchesTheme: settings.contentMatchesTheme,
+            pageIndex: pageIndex(at: compassCenterCanvas),
+            palette: palette,
+            onCommitArcStroke: { stroke in
+                pushUndoSnapshot()
+                hideNewNoteQuickBar = true
+                document.strokes.append(stroke)
+                spatialIndex.insert(stroke)
+                document.modifiedAt = Date()
+                scheduleOCRAndSave(pageIndex: stroke.pageIndex)
+            }
+        )
+    }
 
+    @ViewBuilder
+    private func auxiliaryOverlaysLayer(containerSize: CGSize) -> some View {
         if let lpPt = longPressCanvasMenuPoint {
             longPressCanvasActionBar(at: lpPt, containerSize: containerSize)
-                .zIndex(44)
         }
 
         if showPinsPanel {

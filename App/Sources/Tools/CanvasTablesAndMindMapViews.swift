@@ -222,12 +222,14 @@ public struct VeritasTableOverlayLayer: View {
                     onSave()
                 } label: {
                     Image(systemName: "plus.circle.fill")
-                        .font(.system(size: 20))
+                        .font(.system(size: 24))
                         .foregroundStyle(palette.accentBlue, Color.white)
+                        .frame(width: 34, height: 34)
+                        .contentShape(Rectangle())
                         .shadow(color: .black.opacity(0.22), radius: 3)
                 }
                 .buttonStyle(.plain)
-                .position(x: w + 16, y: h * 0.5)
+                .position(x: w + 18, y: h * 0.5)
 
                 // Bottom "+" button to add Row
                 Button {
@@ -239,12 +241,14 @@ public struct VeritasTableOverlayLayer: View {
                     onSave()
                 } label: {
                     Image(systemName: "plus.circle.fill")
-                        .font(.system(size: 20))
+                        .font(.system(size: 24))
                         .foregroundStyle(palette.accentBlue, Color.white)
+                        .frame(width: 34, height: 34)
+                        .contentShape(Rectangle())
                         .shadow(color: .black.opacity(0.22), radius: 3)
                 }
                 .buttonStyle(.plain)
-                .position(x: w * 0.5, y: h + 16)
+                .position(x: w * 0.5, y: h + 18)
 
                 // Bottom-right corner resize knob
                 ZStack {
@@ -375,19 +379,58 @@ public struct VeritasTableOverlayLayer: View {
             Button {
                 editingCell = VeritasTableCellSelection(tableID: table.id, row: 0, col: 0)
             } label: {
-                Image(systemName: "pencil")
+                Label("Edit", systemImage: "pencil")
                     .font(.system(size: 13, weight: .semibold))
+                    .frame(minHeight: 32)
             }
-            Button {
-                guard let idx = document.tables.firstIndex(where: { $0.id == table.id }) else { return }
-                onPushUndo()
-                document.tables[idx].addRow()
-                document.tables[idx].rect = clampTableRect(document.tables[idx].rect)
-                onSave()
+
+            Menu {
+                Section("Rows") {
+                    Button {
+                        mutateTable(tableID: table.id) { $0.insertRow(at: 0) }
+                    } label: {
+                        Label("Insert Row at Top", systemImage: "arrow.up.to.line")
+                    }
+                    Button {
+                        mutateTable(tableID: table.id) { $0.addRow() }
+                    } label: {
+                        Label("Add Row at Bottom", systemImage: "arrow.down.to.line")
+                    }
+                    if table.rows > 1 {
+                        Button(role: .destructive) {
+                            mutateTable(tableID: table.id) { $0.removeRow(at: $0.rows - 1) }
+                        } label: {
+                            Label("Delete Bottom Row", systemImage: "minus.rectangle")
+                        }
+                    }
+                }
+                Section("Columns") {
+                    Button {
+                        mutateTable(tableID: table.id) { $0.insertColumn(at: 0) }
+                    } label: {
+                        Label("Insert Column Left", systemImage: "arrow.left.to.line")
+                    }
+                    Button {
+                        mutateTable(tableID: table.id) { $0.addColumn() }
+                    } label: {
+                        Label("Add Column Right", systemImage: "arrow.right.to.line")
+                    }
+                    if table.columns > 1 {
+                        Button(role: .destructive) {
+                            mutateTable(tableID: table.id) { $0.removeColumn(at: $0.columns - 1) }
+                        } label: {
+                            Label("Delete Rightmost Column", systemImage: "minus.rectangle.portrait")
+                        }
+                    }
+                }
             } label: {
-                Image(systemName: "plus.rectangle")
+                Label("Rows & Cols", systemImage: "tablecells")
                     .font(.system(size: 13, weight: .semibold))
+                    .padding(.horizontal, 8)
+                    .frame(minHeight: 32)
+                    .background(Color.primary.opacity(0.08), in: Capsule())
             }
+
             Button {
                 guard let idx = document.tables.firstIndex(where: { $0.id == table.id }) else { return }
                 onPushUndo()
@@ -401,7 +444,8 @@ public struct VeritasTableOverlayLayer: View {
                 onSave()
             } label: {
                 Image(systemName: "plus.square.on.square")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 15, weight: .semibold))
+                    .frame(width: 32, height: 32)
             }
             Button(role: .destructive) {
                 onPushUndo()
@@ -411,21 +455,24 @@ public struct VeritasTableOverlayLayer: View {
                 onSave()
             } label: {
                 Image(systemName: "trash")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(.red)
+                    .frame(width: 32, height: 32)
             }
             Button {
                 selectedTableID = nil
                 editingCell = nil
             } label: {
                 Text("Done")
-                    .font(.caption.weight(.bold))
+                    .font(.subheadline.weight(.bold))
                     .foregroundStyle(palette.accentBlue)
+                    .padding(.horizontal, 6)
+                    .frame(minHeight: 32)
             }
         }
         .buttonStyle(.plain)
         .foregroundStyle(palette.pillIcon)
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 14)
         .padding(.vertical, 7)
         .background(palette.pillBackground, in: Capsule())
         .overlay(Capsule().stroke(palette.pillBorder, lineWidth: 1))
@@ -434,27 +481,35 @@ public struct VeritasTableOverlayLayer: View {
     }
 
     private func cellFormattingPill(tableID: UUID, row: Int, col: Int) -> some View {
-        let cell = document.tables.first(where: { $0.id == tableID })?.cell(row: row, col: col) ?? VeritasTableCell(row: row, col: col)
+        let table = document.tables.first(where: { $0.id == tableID })
+        let cell = table?.cell(row: row, col: col) ?? VeritasTableCell(row: row, col: col)
         return HStack(spacing: 10) {
+            Text("R\(row + 1)C\(col + 1)")
+                .font(.caption.weight(.bold).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 4)
+                .background(Color.primary.opacity(0.07), in: Capsule())
+
             Button {
                 showCellFillPopover.toggle()
             } label: {
                 Circle()
                     .fill(cell.fillColor.map { Color(rgba: $0) } ?? Color.clear)
                     .overlay(Circle().stroke(palette.pillBorder, lineWidth: 1.5))
-                    .frame(width: 20, height: 20)
+                    .frame(width: 24, height: 24)
             }
             .popover(isPresented: $showCellFillPopover) {
                 VStack(spacing: 10) {
                     Text("Cell Fill Color").font(.caption.weight(.semibold))
-                    LazyVGrid(columns: Array(repeating: GridItem(.fixed(26), spacing: 8), count: 6), spacing: 8) {
+                    LazyVGrid(columns: Array(repeating: GridItem(.fixed(28), spacing: 8), count: 6), spacing: 8) {
                         Button {
                             mutateCell(tableID: tableID, row: row, col: col) { $0.fillColor = nil }
                             showCellFillPopover = false
                         } label: {
                             Image(systemName: "nosign")
-                                .font(.system(size: 13, weight: .semibold))
-                                .frame(width: 24, height: 24)
+                                .font(.system(size: 14, weight: .semibold))
+                                .frame(width: 26, height: 26)
                                 .background(Color.secondary.opacity(0.15), in: Circle())
                         }
                         .buttonStyle(.plain)
@@ -464,7 +519,7 @@ public struct VeritasTableOverlayLayer: View {
                             } label: {
                                 Circle()
                                     .fill(Color(rgba: ColorRGBA(hex: hex)))
-                                    .frame(width: 24, height: 24)
+                                    .frame(width: 26, height: 26)
                                     .overlay(Circle().stroke(Color.primary.opacity(0.2), lineWidth: 1))
                             }
                             .buttonStyle(.plain)
@@ -474,16 +529,18 @@ public struct VeritasTableOverlayLayer: View {
                 .padding(14)
             }
 
-            HStack(spacing: 4) {
+            HStack(spacing: 6) {
                 Button("-") {
                     mutateCell(tableID: tableID, row: row, col: col) { $0.fontSize = max(9, $0.fontSize - 1) }
                 }
+                .frame(width: 26, height: 28)
                 Text("\(Int(cell.fontSize.rounded()))")
-                    .font(.caption.weight(.semibold).monospacedDigit())
-                    .frame(minWidth: 20)
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .frame(minWidth: 22)
                 Button("+") {
                     mutateCell(tableID: tableID, row: row, col: col) { $0.fontSize = min(48, $0.fontSize + 1) }
                 }
+                .frame(width: 26, height: 28)
             }
 
             Menu {
@@ -513,75 +570,95 @@ public struct VeritasTableOverlayLayer: View {
                 }
             } label: {
                 Text("BIU")
-                    .font(.system(size: 12, weight: .bold))
+                    .font(.system(size: 13, weight: .bold))
+                    .frame(minWidth: 32, minHeight: 32)
             }
 
             Menu {
-                Button {
-                    guard let idx = document.tables.firstIndex(where: { $0.id == tableID }) else { return }
-                    onPushUndo()
-                    document.tables[idx].addRow()
-                    document.tables[idx].rect = clampTableRect(document.tables[idx].rect)
-                    onSave()
-                } label: {
-                    Label("Add Row Below", systemImage: "rectangle.split.1x2")
+                Section("Row \(row + 1)") {
+                    Button {
+                        mutateTable(tableID: tableID) { $0.insertRow(at: row) }
+                        editingCell = VeritasTableCellSelection(tableID: tableID, row: row + 1, col: col)
+                    } label: {
+                        Label("Insert Row Above", systemImage: "arrow.up.to.line")
+                    }
+                    Button {
+                        mutateTable(tableID: tableID) { $0.insertRow(at: row + 1) }
+                    } label: {
+                        Label("Insert Row Below", systemImage: "arrow.down.to.line")
+                    }
+                    if (table?.rows ?? 1) > 1 {
+                        Button(role: .destructive) {
+                            mutateTable(tableID: tableID) { $0.removeRow(at: row) }
+                            editingCell = nil
+                        } label: {
+                            Label("Delete Row \(row + 1)", systemImage: "minus.rectangle")
+                        }
+                    }
                 }
-                Button {
-                    guard let idx = document.tables.firstIndex(where: { $0.id == tableID }) else { return }
-                    onPushUndo()
-                    document.tables[idx].addColumn()
-                    document.tables[idx].rect = clampTableRect(document.tables[idx].rect)
-                    onSave()
-                } label: {
-                    Label("Add Column Right", systemImage: "rectangle.split.2x1")
-                }
-                Divider()
-                Button(role: .destructive) {
-                    guard let idx = document.tables.firstIndex(where: { $0.id == tableID }) else { return }
-                    onPushUndo()
-                    document.tables[idx].removeRow(at: row)
-                    editingCell = nil
-                    onSave()
-                } label: {
-                    Label("Delete Row", systemImage: "minus.rectangle")
-                }
-                Button(role: .destructive) {
-                    guard let idx = document.tables.firstIndex(where: { $0.id == tableID }) else { return }
-                    onPushUndo()
-                    document.tables[idx].removeColumn(at: col)
-                    editingCell = nil
-                    onSave()
-                } label: {
-                    Label("Delete Column", systemImage: "minus.rectangle.portrait")
+                Section("Column \(col + 1)") {
+                    Button {
+                        mutateTable(tableID: tableID) { $0.insertColumn(at: col) }
+                        editingCell = VeritasTableCellSelection(tableID: tableID, row: row, col: col + 1)
+                    } label: {
+                        Label("Insert Column Left", systemImage: "arrow.left.to.line")
+                    }
+                    Button {
+                        mutateTable(tableID: tableID) { $0.insertColumn(at: col + 1) }
+                    } label: {
+                        Label("Insert Column Right", systemImage: "arrow.right.to.line")
+                    }
+                    if (table?.columns ?? 1) > 1 {
+                        Button(role: .destructive) {
+                            mutateTable(tableID: tableID) { $0.removeColumn(at: col) }
+                            editingCell = nil
+                        } label: {
+                            Label("Delete Column \(col + 1)", systemImage: "minus.rectangle.portrait")
+                        }
+                    }
                 }
             } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 13, weight: .bold))
+                Label("Row/Col", systemImage: "tablecells")
+                    .font(.system(size: 13, weight: .semibold))
+                    .padding(.horizontal, 8)
+                    .frame(minHeight: 32)
+                    .background(Color.primary.opacity(0.08), in: Capsule())
             }
 
             Button {
                 mutateCell(tableID: tableID, row: row, col: col) { $0.text = "" }
             } label: {
                 Image(systemName: "eraser")
-                    .font(.system(size: 13))
+                    .font(.system(size: 15))
+                    .frame(width: 30, height: 32)
             }
 
             Button {
                 editingCell = nil
             } label: {
                 Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 16))
+                    .font(.system(size: 20))
                     .foregroundStyle(palette.accentBlue)
+                    .frame(width: 30, height: 32)
             }
         }
         .buttonStyle(.plain)
         .foregroundStyle(palette.pillIcon)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
         .background(palette.pillBackground, in: Capsule())
         .overlay(Capsule().stroke(palette.pillBorder, lineWidth: 1))
         .shadow(color: .black.opacity(0.22), radius: 6, y: 2)
         .fixedSize()
+    }
+
+    private func mutateTable(tableID: UUID, transform: (inout VeritasTableObject) -> Void) {
+        guard let idx = document.tables.firstIndex(where: { $0.id == tableID }) else { return }
+        onPushUndo()
+        transform(&document.tables[idx])
+        document.tables[idx].rect = clampTableRect(document.tables[idx].rect)
+        document.modifiedAt = Date()
+        onSave()
     }
 
     private func mutateCell(tableID: UUID, row: Int, col: Int, transform: (inout VeritasTableCell) -> Void) {

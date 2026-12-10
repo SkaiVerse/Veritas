@@ -1110,12 +1110,19 @@ public struct VeritasTableObject: Identifiable, Codable, Hashable, Sendable {
     }
 
     public mutating func addRow(preserveHeightPerRow: Bool = true) {
+        insertRow(at: max(1, rows), preserveHeightPerRow: preserveHeightPerRow)
+    }
+
+    public mutating func insertRow(at index: Int, preserveHeightPerRow: Bool = true) {
         let oldRows = max(1, rows)
+        let clamped = max(0, min(oldRows, index))
         let rowH = rect.height / Double(oldRows)
-        let newRowIdx = oldRows
+        for i in cells.indices where cells[i].row >= clamped {
+            cells[i].row += 1
+        }
         rows = oldRows + 1
         for c in 0..<columns {
-            cells.append(VeritasTableCell(row: newRowIdx, col: c))
+            cells.append(VeritasTableCell(row: clamped, col: c))
         }
         if preserveHeightPerRow {
             rect.height += max(32.0, rowH)
@@ -1123,12 +1130,19 @@ public struct VeritasTableObject: Identifiable, Codable, Hashable, Sendable {
     }
 
     public mutating func addColumn(preserveWidthPerCol: Bool = true) {
+        insertColumn(at: max(1, columns), preserveWidthPerCol: preserveWidthPerCol)
+    }
+
+    public mutating func insertColumn(at index: Int, preserveWidthPerCol: Bool = true) {
         let oldCols = max(1, columns)
+        let clamped = max(0, min(oldCols, index))
         let colW = rect.width / Double(oldCols)
-        let newColIdx = oldCols
+        for i in cells.indices where cells[i].col >= clamped {
+            cells[i].col += 1
+        }
         columns = oldCols + 1
         for r in 0..<rows {
-            cells.append(VeritasTableCell(row: r, col: newColIdx))
+            cells.append(VeritasTableCell(row: r, col: clamped))
         }
         if preserveWidthPerCol {
             rect.width += max(64.0, colW)

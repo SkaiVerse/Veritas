@@ -59,6 +59,8 @@ public struct TextDocumentEditorView: View {
     @State private var showAddLinkSheet = false
     @State private var linkTitleInput = ""
     @State private var linkURLInput = ""
+    @State private var selectedTextForLink = ""
+    @State private var linkClearSelectionForSlash = false
     @State private var activeTappedLinkURL: URL?
     @State private var exportedDocShareURL: URL?
 
@@ -287,10 +289,17 @@ public struct TextDocumentEditorView: View {
                 headings: $detectedHeadings,
                 slashState: $slashMenuState,
                 cursorY: $activeCursorY,
+                selectedTextForLink: $selectedTextForLink,
                 twoFingerUndoEnabled: settings.twoFingerTapUndoEnabled,
                 threeFingerRedoEnabled: settings.threeFingerTapRedoEnabled,
                 onTriggerTwoFingerUndo: { performUndo() },
                 onTriggerThreeFingerRedo: { performRedo() },
+                onRequestAddLinkFromMenu: { pickedText in
+                    linkTitleInput = pickedText
+                    linkURLInput = ""
+                    linkClearSelectionForSlash = false
+                    showAddLinkSheet = true
+                },
                 onTapLinkURL: { url in activeTappedLinkURL = url },
                 onTapBackground: {
                     selectedImageID = nil
@@ -336,6 +345,7 @@ public struct TextDocumentEditorView: View {
             }
         }
         .frame(width: effectiveColumnWidth, height: stageHeight, alignment: .topLeading)
+        .coordinateSpace(name: "TextDocStageSpace")
     }
 
     private func computeTextExclusionRects() -> [CGRect] {
@@ -889,7 +899,7 @@ public struct TextDocumentEditorView: View {
                 selectedImageID = isSel ? nil : imgObj.id
             }
             .gesture(
-                DragGesture(minimumDistance: 3)
+                DragGesture(minimumDistance: 3, coordinateSpace: .named("TextDocStageSpace"))
                     .onChanged { val in
                         selectedImageID = imgObj.id
                         if dragBaseRectByID[imgObj.id] == nil {
@@ -900,8 +910,12 @@ public struct TextDocumentEditorView: View {
                            let idx = document.images.firstIndex(where: { $0.id == imgObj.id }) {
                             let nextX = max(0, min(Double(effectiveColumnWidth) - base.width, base.x + Double(val.translation.width)))
                             let nextY = max(4, base.y + Double(val.translation.height))
-                            document.images[idx].rect.x = nextX
-                            document.images[idx].rect.y = nextY
+                            var tx = Transaction()
+                            tx.disablesAnimations = true
+                            withTransaction(tx) {
+                                document.images[idx].rect.x = nextX
+                                document.images[idx].rect.y = nextY
+                            }
                         }
                     }
                     .onEnded { _ in
@@ -919,12 +933,12 @@ public struct TextDocumentEditorView: View {
                 // Bottom-right Resize Handle
                 Circle()
                     .fill(palette.accentBlue)
-                    .frame(width: 20, height: 20)
+                    .frame(width: 24, height: 24)
                     .overlay(Circle().stroke(.white, lineWidth: 2))
                     .shadow(radius: 3)
                     .position(x: w, y: h)
                     .gesture(
-                        DragGesture(minimumDistance: 2)
+                        DragGesture(minimumDistance: 2, coordinateSpace: .named("TextDocStageSpace"))
                             .onChanged { val in
                                 if dragBaseRectByID[imgObj.id] == nil {
                                     pushDocUndo()
@@ -935,8 +949,12 @@ public struct TextDocumentEditorView: View {
                                     let aspect = max(0.25, base.height / max(base.width, 1))
                                     let maxAllowedW = Double(effectiveColumnWidth) - base.x
                                     let nextW = max(90, min(maxAllowedW, base.width + Double(val.translation.width)))
-                                    document.images[idx].rect.width = nextW
-                                    document.images[idx].rect.height = max(65, nextW * aspect)
+                                    var tx = Transaction()
+                                    tx.disablesAnimations = true
+                                    withTransaction(tx) {
+                                        document.images[idx].rect.width = nextW
+                                        document.images[idx].rect.height = max(65, nextW * aspect)
+                                    }
                                 }
                             }
                             .onEnded { _ in
@@ -949,6 +967,7 @@ public struct TextDocumentEditorView: View {
         }
         .frame(width: w, height: h)
         .position(x: cx, y: cy)
+        .animation(nil, value: imgObj.rect)
         .zIndex(isSel ? 30 : 12)
     }
 
@@ -1043,7 +1062,7 @@ public struct TextDocumentEditorView: View {
                 .background(isSel ? palette.accentBlue : (isPaperDark ? Color.white.opacity(0.08) : Color.black.opacity(0.06)))
                 .contentShape(Rectangle())
                 .gesture(
-                    DragGesture(minimumDistance: 2)
+                    DragGesture(minimumDistance: 2, coordinateSpace: .named("TextDocStageSpace"))
                         .onChanged { val in
                             selectedTableID = table.id
                             selectedImageID = nil
@@ -1055,8 +1074,12 @@ public struct TextDocumentEditorView: View {
                                let idx = document.tables.firstIndex(where: { $0.id == table.id }) {
                                 let nextX = max(0, min(Double(effectiveColumnWidth) - base.width, base.x + Double(val.translation.width)))
                                 let nextY = max(4, base.y + Double(val.translation.height))
-                                document.tables[idx].rect.x = nextX
-                                document.tables[idx].rect.y = nextY
+                                var tx = Transaction()
+                                tx.disablesAnimations = true
+                                withTransaction(tx) {
+                                    document.tables[idx].rect.x = nextX
+                                    document.tables[idx].rect.y = nextY
+                                }
                             }
                         }
                         .onEnded { _ in
@@ -1085,17 +1108,46 @@ public struct TextDocumentEditorView: View {
 
             if isSel {
                 tableActionPillBar(table)
-                    .offset(y: -44)
+                    .offset(y: -48)
+
+                // Quick Notion-style "+" Column button on right edge
+                Button {
+                    modifyTable(id: table.id) {
+                        $0.addColumn()
+                        $0.rect.width = min(Double(effectiveColumnWidth) - $0.rect.x, $0.rect.width)
+                    }
+                } label: {
+                    Image(systemName: "plus.circle.fill")
+                        .font(.system(size: 22))
+                        .foregroundStyle(palette.accentBlue, Color.white)
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .position(x: w + 16, y: h * 0.5)
+
+                // Quick Notion-style "+" Row button on bottom edge
+                Button {
+                    modifyTable(id: table.id) { $0.addRow() }
+                } label: {
+                    Image(systemName: "plus.circle.fill")
+                        .font(.system(size: 22))
+                        .foregroundStyle(palette.accentBlue, Color.white)
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .position(x: w * 0.5, y: h + 16)
 
                 // Bottom-right Resize Handle
                 Circle()
                     .fill(palette.accentBlue)
-                    .frame(width: 20, height: 20)
+                    .frame(width: 24, height: 24)
                     .overlay(Circle().stroke(.white, lineWidth: 2))
                     .shadow(radius: 3)
                     .position(x: w, y: h)
                     .gesture(
-                        DragGesture(minimumDistance: 2)
+                        DragGesture(minimumDistance: 2, coordinateSpace: .named("TextDocStageSpace"))
                             .onChanged { val in
                                 if dragBaseRectByID[table.id] == nil {
                                     pushDocUndo()
@@ -1104,8 +1156,12 @@ public struct TextDocumentEditorView: View {
                                 if let base = dragBaseRectByID[table.id],
                                    let idx = document.tables.firstIndex(where: { $0.id == table.id }) {
                                     let maxW = Double(effectiveColumnWidth) - base.x
-                                    document.tables[idx].rect.width = max(160, min(maxW, base.width + Double(val.translation.width)))
-                                    document.tables[idx].rect.height = max(72, base.height + Double(val.translation.height))
+                                    var tx = Transaction()
+                                    tx.disablesAnimations = true
+                                    withTransaction(tx) {
+                                        document.tables[idx].rect.width = max(160, min(maxW, base.width + Double(val.translation.width)))
+                                        document.tables[idx].rect.height = max(72, base.height + Double(val.translation.height))
+                                    }
                                 }
                             }
                             .onEnded { _ in
@@ -1118,45 +1174,106 @@ public struct TextDocumentEditorView: View {
         }
         .frame(width: w, height: h)
         .position(x: cx, y: cy)
+        .animation(nil, value: table.rect)
         .zIndex(isSel ? 31 : 14)
     }
 
     private func tableActionPillBar(_ table: VeritasTableObject) -> some View {
-        HStack(spacing: 8) {
-            Button("+Row") {
-                modifyTable(id: table.id) { $0.addRow() }
-            }
-            .font(.caption2.weight(.bold))
+        let edCell = (editingTableCell?.tableID == table.id) ? editingTableCell : nil
+        let targetRow = max(0, min(table.rows - 1, edCell?.row ?? 0))
+        let targetCol = max(0, min(table.columns - 1, edCell?.col ?? 0))
 
-            Button("+Col") {
-                modifyTable(id: table.id) {
-                    $0.addColumn()
-                    $0.rect.width = min(Double(effectiveColumnWidth) - $0.rect.x, $0.rect.width)
+        return HStack(spacing: 10) {
+            if let edCell {
+                Text("R\(edCell.row + 1)C\(edCell.col + 1)")
+                    .font(.caption.weight(.bold).monospacedDigit())
+                    .foregroundStyle(palette.secondaryText)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 4)
+                    .background(Color.primary.opacity(0.07), in: Capsule())
+            }
+
+            Menu {
+                Section(edCell != nil ? "Row \(targetRow + 1)" : "Rows") {
+                    Button {
+                        modifyTable(id: table.id) { $0.insertRow(at: targetRow) }
+                        if edCell != nil {
+                            editingTableCell = VeritasTableCellSelection(tableID: table.id, row: targetRow + 1, col: targetCol)
+                        }
+                    } label: {
+                        Label("Insert Row Above", systemImage: "arrow.up.to.line")
+                    }
+                    Button {
+                        let insertIdx = (edCell != nil) ? (targetRow + 1) : table.rows
+                        modifyTable(id: table.id) { $0.insertRow(at: insertIdx) }
+                    } label: {
+                        Label("Insert Row Below", systemImage: "arrow.down.to.line")
+                    }
+                    if table.rows > 1 {
+                        Button(role: .destructive) {
+                            let delIdx = (edCell != nil) ? targetRow : (table.rows - 1)
+                            modifyTable(id: table.id) { $0.removeRow(at: delIdx) }
+                            editingTableCell = nil
+                        } label: {
+                            Label(edCell != nil ? "Delete Row \(targetRow + 1)" : "Delete Bottom Row", systemImage: "minus.rectangle")
+                        }
+                    }
                 }
+            } label: {
+                Label("Row", systemImage: "rectangle.split.1x2")
+                    .font(.system(size: 13, weight: .semibold))
+                    .padding(.horizontal, 8)
+                    .frame(minHeight: 32)
+                    .background(Color.primary.opacity(0.08), in: Capsule())
             }
-            .font(.caption2.weight(.bold))
 
-            if table.rows > 1 {
-                Button {
-                    modifyTable(id: table.id) { $0.removeRow(at: $0.rows - 1) }
-                } label: {
-                    Image(systemName: "minus.rectangle")
+            Menu {
+                Section(edCell != nil ? "Column \(targetCol + 1)" : "Columns") {
+                    Button {
+                        modifyTable(id: table.id) {
+                            $0.insertColumn(at: targetCol)
+                            $0.rect.width = min(Double(effectiveColumnWidth) - $0.rect.x, $0.rect.width)
+                        }
+                        if edCell != nil {
+                            editingTableCell = VeritasTableCellSelection(tableID: table.id, row: targetRow, col: targetCol + 1)
+                        }
+                    } label: {
+                        Label("Insert Column Left", systemImage: "arrow.left.to.line")
+                    }
+                    Button {
+                        let insertIdx = (edCell != nil) ? (targetCol + 1) : table.columns
+                        modifyTable(id: table.id) {
+                            $0.insertColumn(at: insertIdx)
+                            $0.rect.width = min(Double(effectiveColumnWidth) - $0.rect.x, $0.rect.width)
+                        }
+                    } label: {
+                        Label("Insert Column Right", systemImage: "arrow.right.to.line")
+                    }
+                    if table.columns > 1 {
+                        Button(role: .destructive) {
+                            let delIdx = (edCell != nil) ? targetCol : (table.columns - 1)
+                            modifyTable(id: table.id) { $0.removeColumn(at: delIdx) }
+                            editingTableCell = nil
+                        } label: {
+                            Label(edCell != nil ? "Delete Column \(targetCol + 1)" : "Delete Rightmost Column", systemImage: "minus.rectangle.portrait")
+                        }
+                    }
                 }
+            } label: {
+                Label("Column", systemImage: "rectangle.split.2x1")
+                    .font(.system(size: 13, weight: .semibold))
+                    .padding(.horizontal, 8)
+                    .frame(minHeight: 32)
+                    .background(Color.primary.opacity(0.08), in: Capsule())
             }
 
-            if table.columns > 1 {
-                Button {
-                    modifyTable(id: table.id) { $0.removeColumn(at: $0.columns - 1) }
-                } label: {
-                    Image(systemName: "rectangle.badge.minus")
-                }
-            }
-
-            if let ed = editingTableCell, ed.tableID == table.id {
+            if let ed = edCell {
                 Button {
                     showCellFillPopover.toggle()
                 } label: {
                     Image(systemName: "paintbrush.fill")
+                        .font(.system(size: 15, weight: .semibold))
+                        .frame(width: 32, height: 32)
                 }
                 .popover(isPresented: $showCellFillPopover) {
                     tableCellFillPicker(tableID: table.id, row: ed.row, col: ed.col)
@@ -1181,7 +1298,9 @@ public struct TextDocumentEditorView: View {
                 }
             } label: {
                 Text(wrapModeLabel(table.textWrapMode))
-                    .font(.caption2.weight(.semibold))
+                    .font(.system(size: 13, weight: .semibold))
+                    .padding(.horizontal, 6)
+                    .frame(minHeight: 32)
             }
 
             Button(role: .destructive) {
@@ -1192,14 +1311,17 @@ public struct TextDocumentEditorView: View {
                 document.modifiedAt = Date()
                 onSaveDocument(document)
             } label: {
-                Image(systemName: "trash").foregroundStyle(.red)
+                Image(systemName: "trash")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.red)
+                    .frame(width: 32, height: 32)
             }
         }
         .buttonStyle(.plain)
-        .font(.caption)
+        .font(.system(size: 13, weight: .semibold))
         .foregroundStyle(palette.primaryText)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
         .background(palette.pillBackground, in: Capsule())
         .overlay(Capsule().stroke(palette.pillBorder, lineWidth: 1))
         .shadow(color: .black.opacity(0.20), radius: 8, y: 2)
@@ -1415,46 +1537,33 @@ public struct TextDocumentEditorView: View {
 
     private func handleSlashOptionSelected(_ option: TextDocSlashOption, state: TextDocSlashState) {
         slashMenuState = nil
-        dispatchCommand(.removeSlashPrefix(location: state.slashLocation, length: state.matchLength))
-
-        DispatchQueue.main.async {
-            switch option.kind {
-            case .text:
-                dispatchCommand(.applyBlockStyle(.body))
-            case .heading1:
-                dispatchCommand(.applyBlockStyle(.heading1))
-            case .heading2:
-                dispatchCommand(.applyBlockStyle(.heading2))
-            case .heading3:
-                dispatchCommand(.applyBlockStyle(.heading3))
-            case .heading4:
-                dispatchCommand(.applyBlockStyle(.heading4))
-            case .todoList:
-                dispatchCommand(.toggleChecklist)
-            case .bulletList:
-                dispatchCommand(.toggleBulletList)
-            case .numberedList:
-                dispatchCommand(.toggleNumberedList)
-            case .divider:
-                dispatchCommand(.insertDivider)
-            case .monospaced:
-                dispatchCommand(.applyBlockStyle(.monospaced))
-            case .table:
-                insertTable(atY: activeCursorY + 24)
-            case .image:
-                onInsertPhotoLibrary()
-            case .link:
-                openAddLinkPrompt()
-            case .audio:
-                toggleAudioRecording()
-            case .calculator:
-                withAnimation(.spring(response: 0.25)) { showCalculator = true }
+        switch option.kind {
+        case .table:
+            dispatchCommand(.removeSlashPrefix(location: state.slashLocation, length: state.matchLength))
+            insertTable(atY: activeCursorY + 24)
+        case .image:
+            dispatchCommand(.removeSlashPrefix(location: state.slashLocation, length: state.matchLength))
+            onInsertPhotoLibrary()
+        case .link:
+            dispatchCommand(.removeSlashPrefix(location: state.slashLocation, length: state.matchLength))
+            DispatchQueue.main.async {
+                openAddLinkPrompt(clearPrefillForSlash: true)
             }
+        case .audio:
+            dispatchCommand(.removeSlashPrefix(location: state.slashLocation, length: state.matchLength))
+            toggleAudioRecording()
+        case .calculator:
+            dispatchCommand(.removeSlashPrefix(location: state.slashLocation, length: state.matchLength))
+            withAnimation(.spring(response: 0.25)) { showCalculator = true }
+        case .text, .heading1, .heading2, .heading3, .heading4,
+             .todoList, .bulletList, .numberedList, .divider, .monospaced:
+            dispatchCommand(.applySlashAction(kind: option.kind, location: state.slashLocation, length: state.matchLength))
         }
     }
 
-    private func openAddLinkPrompt() {
-        linkTitleInput = ""
+    private func openAddLinkPrompt(clearPrefillForSlash: Bool = false) {
+        linkClearSelectionForSlash = clearPrefillForSlash
+        linkTitleInput = clearPrefillForSlash ? "" : selectedTextForLink
         linkURLInput = ""
         showAddLinkSheet = true
     }
@@ -1465,9 +1574,14 @@ public struct TextDocumentEditorView: View {
         if !raw.contains("://") {
             raw = "https://\(raw)"
         }
-        guard let url = URL(string: raw) else { return }
+        let encoded = raw.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? raw
+        guard let url = URL(string: raw) ?? URL(string: encoded) else {
+            showToast("Enter a valid web address")
+            return
+        }
         let label = linkTitleInput.trimmingCharacters(in: .whitespacesAndNewlines)
         dispatchCommand(.insertLink(text: label.isEmpty ? raw : label, url: url))
+        linkClearSelectionForSlash = false
     }
 
     private func insertTable(atY targetY: Double) {
@@ -1541,6 +1655,7 @@ public struct TextDocumentEditorView: View {
     private func exportDocumentMarkdown() {
         var md = "# \(document.title.isEmpty ? "Untitled Note" : document.title)\n\n"
         md += document.richBodyPlainText
+            .replacingOccurrences(of: VeritasDividerAttachment.tokenString, with: "---")
             .replacingOccurrences(of: "○ ", with: "- [ ] ")
             .replacingOccurrences(of: "☑ ", with: "- [x] ")
             .replacingOccurrences(of: "• ", with: "- ")
@@ -1580,6 +1695,13 @@ public struct TextDocumentEditorView: View {
 
         if let data = document.richBodyRTFData,
            let body = try? NSMutableAttributedString(data: data, options: [.documentType: NSAttributedString.DocumentType.rtf], documentAttributes: nil) {
+            let marker = VeritasDividerAttachment.tokenString
+            while true {
+                let ns = body.string as NSString
+                let rng = ns.range(of: marker)
+                guard rng.location != NSNotFound else { break }
+                body.replaceCharacters(in: rng, with: "\n────────────────────────\n")
+            }
             out.append(body)
         } else {
             out.append(NSAttributedString(string: document.richBodyPlainText, attributes: [.font: UIFont.systemFont(ofSize: 14), .foregroundColor: UIColor.black]))
@@ -1736,7 +1858,63 @@ public enum TextDocFormatCommand {
     case insertText(String)
     case insertLink(text: String, url: URL)
     case removeSlashPrefix(location: Int, length: Int)
+    case applySlashAction(kind: TextDocSlashOption.Kind, location: Int, length: Int)
     case scrollToCharLocation(Int)
+}
+
+/// Non-editable atomic horizontal separator attachment for rich text documents.
+private final class VeritasDividerAttachment: NSTextAttachment {
+    static let tokenString = "[[VERITAS_DIVIDER]]"
+    var isDarkPaper: Bool
+    var lineWidth: CGFloat
+
+    init(isDark: Bool, width: CGFloat) {
+        self.isDarkPaper = isDark
+        self.lineWidth = max(180, width)
+        super.init(data: nil, ofType: nil)
+        rebuildImage()
+    }
+
+    required init?(coder: NSCoder) {
+        self.isDarkPaper = false
+        self.lineWidth = 600
+        super.init(coder: coder)
+        rebuildImage()
+    }
+
+    func updateStyle(isDark: Bool, width: CGFloat) {
+        let clampedW = max(180, width)
+        if self.isDarkPaper != isDark || abs(self.lineWidth - clampedW) > 4 || self.image == nil {
+            self.isDarkPaper = isDark
+            self.lineWidth = clampedW
+            rebuildImage()
+        }
+    }
+
+    private func rebuildImage() {
+        let h: CGFloat = 18
+        let size = CGSize(width: lineWidth, height: h)
+        let strokeColor = isDarkPaper ? UIColor.white.withAlphaComponent(0.24) : UIColor.black.withAlphaComponent(0.18)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        self.image = renderer.image { ctx in
+            let cg = ctx.cgContext
+            cg.setStrokeColor(strokeColor.cgColor)
+            cg.setLineWidth(1.5)
+            cg.move(to: CGPoint(x: 0, y: h * 0.5))
+            cg.addLine(to: CGPoint(x: size.width, y: h * 0.5))
+            cg.strokePath()
+        }
+    }
+
+    override func attachmentBounds(
+        for textContainer: NSTextContainer?,
+        proposedLineFragment lineFrag: CGRect,
+        glyphPosition position: CGPoint,
+        characterIndex charIndex: Int
+    ) -> CGRect {
+        let availW = max(180, (textContainer?.size.width ?? lineFrag.width) - 4)
+        return CGRect(x: 0, y: -2, width: availW, height: 18)
+    }
 }
 
 private struct TextDocSlashMenuCard: View {
@@ -1967,10 +2145,12 @@ private struct TextDocRichTextView: UIViewRepresentable {
     @Binding var headings: [TextDocHeadingItem]
     @Binding var slashState: TextDocSlashState?
     @Binding var cursorY: CGFloat
+    @Binding var selectedTextForLink: String
     let twoFingerUndoEnabled: Bool
     let threeFingerRedoEnabled: Bool
     let onTriggerTwoFingerUndo: () -> Void
     let onTriggerThreeFingerRedo: () -> Void
+    let onRequestAddLinkFromMenu: (String) -> Void
     let onTapLinkURL: (URL) -> Void
     let onTapBackground: () -> Void
     let onCommitEdit: () -> Void
@@ -2039,15 +2219,21 @@ private struct TextDocRichTextView: UIViewRepresentable {
             context.coordinator.recomputeHeightAndHeadings(for: tv)
         }
 
+        var executedCommandThisPass = false
         if context.coordinator.lastCommandNonce != commandNonce, let cmd = pendingCommand {
             context.coordinator.lastCommandNonce = commandNonce
+            executedCommandThisPass = true
             context.coordinator.execute(cmd, on: tv)
             DispatchQueue.main.async {
                 self.pendingCommand = nil
             }
         }
 
-        if !context.coordinator.isLocallyEditing, let rtfData, rtfData != context.coordinator.lastSavedRTFData {
+        if !executedCommandThisPass,
+           !context.coordinator.isLocallyEditing,
+           !context.coordinator.hasPendingAsyncRTFCommit,
+           let rtfData,
+           rtfData != context.coordinator.lastSavedRTFData {
             loadInitialAttributedText(into: tv, coordinator: context.coordinator)
             context.coordinator.recomputeHeightAndHeadings(for: tv)
         }
@@ -2066,6 +2252,7 @@ private struct TextDocRichTextView: UIViewRepresentable {
                documentAttributes: nil
            ) {
             let mutable = NSMutableAttributedString(attributedString: attr)
+            coordinator.restoreDividers(in: mutable, isDark: isPaperDark, width: max(220, columnWidth - 4))
             coordinator.normalizeForegroundIfNeeded(mutable, isDark: isPaperDark)
             tv.attributedText = mutable
             coordinator.lastSavedRTFData = data
@@ -2089,6 +2276,8 @@ private struct TextDocRichTextView: UIViewRepresentable {
         var lastSearchQuery: String = ""
         var lastExclusionRects: [CGRect] = []
         var isLocallyEditing = false
+        var hasPendingAsyncRTFCommit = false
+        var savedSelectionRange: NSRange = NSRange(location: 0, length: 0)
 
         init(parent: TextDocRichTextView) {
             self.parent = parent
@@ -2110,6 +2299,7 @@ private struct TextDocRichTextView: UIViewRepresentable {
 
         func textViewDidBeginEditing(_ textView: UITextView) {
             isLocallyEditing = true
+            captureSelection(from: textView)
             syncStyleSnapshot(from: textView)
             syncUndoRedoState(from: textView)
         }
@@ -2121,9 +2311,66 @@ private struct TextDocRichTextView: UIViewRepresentable {
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
+            // Keep collapsed cursor off non-editable divider attachment lines
+            let sel = textView.selectedRange
+            if sel.length == 0, sel.location < textView.textStorage.length {
+                if textView.textStorage.attribute(.attachment, at: sel.location, effectiveRange: nil) is VeritasDividerAttachment {
+                    let ns = (textView.text ?? "") as NSString
+                    let nextLine = min(ns.length, NSMaxRange(ns.lineRange(for: NSRange(location: sel.location, length: 0))))
+                    if nextLine != sel.location {
+                        textView.selectedRange = NSRange(location: nextLine, length: 0)
+                        return
+                    }
+                }
+            }
+            captureSelection(from: textView)
             syncStyleSnapshot(from: textView)
             updateCursorAndSlashMenu(in: textView)
             syncUndoRedoState(from: textView)
+        }
+
+        private func captureSelection(from tv: UITextView) {
+            let sel = tv.selectedRange
+            guard sel.location != NSNotFound else { return }
+            let len = tv.textStorage.length
+            let clampedLoc = max(0, min(sel.location, len))
+            let clampedLen = max(0, min(sel.length, len - clampedLoc))
+            let clamped = NSRange(location: clampedLoc, length: clampedLen)
+            if tv.isFirstResponder || clamped.length > 0 {
+                savedSelectionRange = clamped
+            }
+            let selectedSnippet: String
+            if clamped.length > 0 {
+                selectedSnippet = ((tv.text ?? "") as NSString).substring(with: clamped).trimmingCharacters(in: .whitespacesAndNewlines)
+            } else {
+                selectedSnippet = ""
+            }
+            DispatchQueue.main.async {
+                if self.parent.selectedTextForLink != selectedSnippet {
+                    self.parent.selectedTextForLink = selectedSnippet
+                }
+            }
+        }
+
+        func textView(
+            _ textView: UITextView,
+            editMenuForTextIn range: NSRange,
+            suggestedActions: [UIMenuElement]
+        ) -> UIMenu? {
+            guard textView.isEditable else { return nil }
+            let ns = (textView.text ?? "") as NSString
+            let safeLoc = max(0, min(range.location, ns.length))
+            let safeLen = max(0, min(range.length, ns.length - safeLoc))
+            let picked = safeLen > 0 ? ns.substring(with: NSRange(location: safeLoc, length: safeLen)) : ""
+            savedSelectionRange = NSRange(location: safeLoc, length: safeLen)
+            let addLinkAction = UIAction(title: "Add Link...", image: UIImage(systemName: "link")) { [weak self] _ in
+                guard let self else { return }
+                self.savedSelectionRange = NSRange(location: safeLoc, length: safeLen)
+                DispatchQueue.main.async {
+                    self.parent.onRequestAddLinkFromMenu(picked)
+                }
+            }
+            return UIMenu(children: [addLinkAction] + suggestedActions)
         }
 
         func textViewDidChange(_ textView: UITextView) {
@@ -2134,8 +2381,47 @@ private struct TextDocRichTextView: UIViewRepresentable {
         }
 
         func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+            // Prevent typing directly on a divider line (allow backspace/deletion only)
+            let ns = (textView.text ?? "") as NSString
+            if !text.isEmpty, ns.length > 0 {
+                let safeLoc = min(range.location, max(0, ns.length - 1))
+                let lineRng = ns.lineRange(for: NSRange(location: safeLoc, length: 0))
+                var lineHasDivider = false
+                textView.textStorage.enumerateAttribute(.attachment, in: lineRng, options: []) { val, _, stop in
+                    if val is VeritasDividerAttachment {
+                        lineHasDivider = true
+                        stop.pointee = true
+                    }
+                }
+                if lineHasDivider && range.length == 0 {
+                    let bodyFont = UIFont.systemFont(ofSize: 15.5, weight: .regular)
+                    let cleanAttrs: [NSAttributedString.Key: Any] = [
+                        .font: bodyFont,
+                        .foregroundColor: parent.defaultForeground
+                    ]
+                    let afterLine = min(ns.length, NSMaxRange(lineRng))
+                    if text == "\n" {
+                        textView.selectedRange = NSRange(location: afterLine, length: 0)
+                        textView.typingAttributes = cleanAttrs
+                        return true
+                    }
+                    let insertPos: Int
+                    if afterLine < ns.length || ns.substring(with: lineRng).hasSuffix("\n") {
+                        insertPos = afterLine
+                    } else {
+                        insertPos = ns.length
+                        replaceWithUndo(in: textView, range: NSRange(location: insertPos, length: 0), replacement: NSAttributedString(string: "\n", attributes: cleanAttrs))
+                    }
+                    let dest = min(textView.textStorage.length, afterLine == insertPos ? insertPos : textView.textStorage.length)
+                    let typed = NSAttributedString(string: text, attributes: cleanAttrs)
+                    replaceWithUndo(in: textView, range: NSRange(location: dest, length: 0), replacement: typed)
+                    textView.selectedRange = NSRange(location: dest + text.utf16.count, length: 0)
+                    textView.typingAttributes = cleanAttrs
+                    return false
+                }
+            }
+
             if text == "\n" {
-                let ns = (textView.text ?? "") as NSString
                 let safeLoc = min(range.location, ns.length)
                 let lineRange = ns.lineRange(for: NSRange(location: safeLoc, length: 0))
                 let line = ns.substring(with: lineRange)
@@ -2173,17 +2459,36 @@ private struct TextDocRichTextView: UIViewRepresentable {
             if ns.length > 0 {
                 let charIdx = lm.characterIndex(for: adj, in: tc, fractionOfDistanceBetweenInsertionPoints: nil)
                 if charIdx < ns.length {
+                    // Tapping on a non-editable Divider places caret cleanly on the line below it
+                    let tappedLineRange = ns.lineRange(for: NSRange(location: charIdx, length: 0))
+                    var tappedDividerLine = false
+                    tv.textStorage.enumerateAttribute(.attachment, in: tappedLineRange, options: []) { val, _, stop in
+                        if val is VeritasDividerAttachment {
+                            tappedDividerLine = true
+                            stop.pointee = true
+                        }
+                    }
+                    if tappedDividerLine {
+                        if !tv.isFirstResponder { tv.becomeFirstResponder() }
+                        let below = min(ns.length, NSMaxRange(tappedLineRange))
+                        tv.selectedRange = NSRange(location: below, length: 0)
+                        tv.typingAttributes = [
+                            .font: UIFont.systemFont(ofSize: 15.5, weight: .regular),
+                            .foregroundColor: parent.defaultForeground
+                        ]
+                        return
+                    }
+
                     // Check link tap
                     if let url = tv.textStorage.attribute(.link, at: charIdx, effectiveRange: nil) as? URL {
                         parent.onTapLinkURL(url)
                     }
 
                     // Toggle checklist if tapped near checkbox symbol
-                    let lineRange = ns.lineRange(for: NSRange(location: charIdx, length: 0))
-                    let line = ns.substring(with: lineRange)
-                    if (line.hasPrefix("○ ") || line.hasPrefix("☑ ")) && charIdx <= lineRange.location + 1 && pt.x <= 34 {
+                    let line = ns.substring(with: tappedLineRange)
+                    if (line.hasPrefix("○ ") || line.hasPrefix("☑ ")) && charIdx <= tappedLineRange.location + 1 && pt.x <= 34 {
                         let checked = line.hasPrefix("☑ ")
-                        let updatedLine = NSMutableAttributedString(attributedString: tv.attributedText.attributedSubstring(from: lineRange))
+                        let updatedLine = NSMutableAttributedString(attributedString: tv.attributedText.attributedSubstring(from: tappedLineRange))
                         updatedLine.replaceCharacters(in: NSRange(location: 0, length: 1), with: checked ? "○" : "☑")
                         let bodySub = NSRange(location: 2, length: max(0, updatedLine.length - 2))
                         if bodySub.length > 0 {
@@ -2193,7 +2498,7 @@ private struct TextDocRichTextView: UIViewRepresentable {
                                 updatedLine.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: bodySub)
                             }
                         }
-                        replaceWithUndo(in: tv, range: lineRange, replacement: updatedLine)
+                        replaceWithUndo(in: tv, range: tappedLineRange, replacement: updatedLine)
                         return
                     }
                 }
@@ -2254,7 +2559,49 @@ private struct TextDocRichTextView: UIViewRepresentable {
                 }
                 return
 
+            case .applySlashAction(let kind, let slashLoc, let len):
+                let fullLen = storage.length
+                var cursorAfterSlash = min(sel.location, fullLen)
+                if slashLoc >= 0, slashLoc + len <= fullLen {
+                    let rng = NSRange(location: slashLoc, length: len)
+                    replaceWithUndo(in: tv, range: rng, replacement: NSAttributedString(string: "", attributes: tv.typingAttributes))
+                    cursorAfterSlash = slashLoc
+                    tv.selectedRange = NSRange(location: cursorAfterSlash, length: 0)
+                    savedSelectionRange = tv.selectedRange
+                }
+                if !tv.isFirstResponder {
+                    tv.becomeFirstResponder()
+                }
+                switch kind {
+                case .text:
+                    execute(.applyBlockStyle(.body), on: tv)
+                case .heading1:
+                    execute(.applyBlockStyle(.heading1), on: tv)
+                case .heading2:
+                    execute(.applyBlockStyle(.heading2), on: tv)
+                case .heading3:
+                    execute(.applyBlockStyle(.heading3), on: tv)
+                case .heading4:
+                    execute(.applyBlockStyle(.heading4), on: tv)
+                case .todoList:
+                    execute(.toggleChecklist, on: tv)
+                case .bulletList:
+                    execute(.toggleBulletList, on: tv)
+                case .numberedList:
+                    execute(.toggleNumberedList, on: tv)
+                case .divider:
+                    execute(.insertDivider, on: tv)
+                case .monospaced:
+                    execute(.applyBlockStyle(.monospaced), on: tv)
+                case .table, .image, .link, .audio, .calculator:
+                    break
+                }
+                return
+
             case .applyBlockStyle(let block):
+                if !tv.isFirstResponder {
+                    tv.becomeFirstResponder()
+                }
                 let targetRange = lineScopeRange(in: tv)
                 let family = (block == .monospaced) ? "Menlo" : parent.styleSnapshot.fontFamily
                 let newFont = resolveUIFont(family: family, size: block.defaultFontSize, bold: block.isDefaultBold, italic: false)
@@ -2266,6 +2613,7 @@ private struct TextDocRichTextView: UIViewRepresentable {
                     storage.endEditing()
                 }
                 tv.typingAttributes[.font] = newFont
+                tv.typingAttributes[.foregroundColor] = tv.typingAttributes[.foregroundColor] ?? parent.defaultForeground
 
             case .toggleBold, .toggleItalic:
                 let targetRange = sel.length > 0 ? sel : NSRange(location: 0, length: 0)
@@ -2323,13 +2671,29 @@ private struct TextDocRichTextView: UIViewRepresentable {
                 replaceWithUndo(in: tv, range: range, replacement: NSAttributedString(string: numbered, attributes: tv.typingAttributes))
 
             case .insertDivider:
-                let loc = min(sel.location, storage.length)
-                let div = NSAttributedString(
-                    string: "\n────────────────────────\n",
-                    attributes: [.font: UIFont.systemFont(ofSize: 12), .foregroundColor: UIColor.tertiaryLabel]
-                )
-                replaceWithUndo(in: tv, range: NSRange(location: loc, length: sel.length), replacement: div)
-                tv.selectedRange = NSRange(location: loc + div.length, length: 0)
+                let ns = (tv.text ?? "") as NSString
+                let rawLoc = (tv.isFirstResponder || sel.location > 0) ? min(sel.location, storage.length) : min(savedSelectionRange.location, storage.length)
+                let len = (sel.location == rawLoc) ? min(sel.length, storage.length - rawLoc) : 0
+                let lineStart = ns.lineRange(for: NSRange(location: rawLoc, length: 0)).location
+                let needLeadingNewline = rawLoc > lineStart
+                let out = NSMutableAttributedString()
+                let cleanBodyAttrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: 15.5, weight: .regular),
+                    .foregroundColor: parent.defaultForeground
+                ]
+                if needLeadingNewline {
+                    out.append(NSAttributedString(string: "\n", attributes: cleanBodyAttrs))
+                }
+                let att = VeritasDividerAttachment(isDark: parent.isPaperDark, width: max(220, parent.columnWidth - 4))
+                let attStr = NSMutableAttributedString(attachment: att)
+                attStr.addAttributes([.font: UIFont.systemFont(ofSize: 15.5, weight: .regular)], range: NSRange(location: 0, length: attStr.length))
+                out.append(attStr)
+                out.append(NSAttributedString(string: "\n", attributes: cleanBodyAttrs))
+                replaceWithUndo(in: tv, range: NSRange(location: rawLoc, length: len), replacement: out)
+                let newPos = min(storage.length, rawLoc + out.length)
+                tv.selectedRange = NSRange(location: newPos, length: 0)
+                savedSelectionRange = tv.selectedRange
+                tv.typingAttributes = cleanBodyAttrs
 
             case .setAlignment(let raw):
                 let range = lineScopeRange(in: tv)
@@ -2404,14 +2768,43 @@ private struct TextDocRichTextView: UIViewRepresentable {
                 tv.selectedRange = NSRange(location: loc + snippet.utf16.count, length: 0)
 
             case .insertLink(let linkText, let url):
-                var attrs = tv.typingAttributes
-                attrs[.link] = url
-                attrs[.foregroundColor] = UIColor.systemBlue
-                attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
-                let linkStr = NSAttributedString(string: linkText, attributes: attrs)
-                let loc = min(sel.location, storage.length)
-                replaceWithUndo(in: tv, range: NSRange(location: loc, length: sel.length), replacement: linkStr)
-                tv.selectedRange = NSRange(location: loc + linkStr.length, length: 0)
+                let useSel: NSRange
+                if tv.isFirstResponder && sel.location != NSNotFound && sel.location <= storage.length && (sel.length > 0 || savedSelectionRange.length == 0) {
+                    useSel = NSRange(location: sel.location, length: min(sel.length, storage.length - sel.location))
+                } else {
+                    let sLoc = max(0, min(savedSelectionRange.location, storage.length))
+                    let sLen = max(0, min(savedSelectionRange.length, storage.length - sLoc))
+                    useSel = NSRange(location: sLoc, length: sLen)
+                }
+                if !tv.isFirstResponder {
+                    tv.becomeFirstResponder()
+                }
+                let existingSlice = useSel.length > 0 ? ((tv.text ?? "") as NSString).substring(with: useSel) : ""
+                if useSel.length > 0 && existingSlice.trimmingCharacters(in: .whitespacesAndNewlines) == linkText.trimmingCharacters(in: .whitespacesAndNewlines) {
+                    let prev = NSAttributedString(attributedString: tv.attributedText)
+                    registerAttributedSnapshotUndo(tv: tv, previous: prev)
+                    storage.beginEditing()
+                    storage.addAttribute(.link, value: url, range: useSel)
+                    storage.addAttribute(.foregroundColor, value: UIColor.systemBlue, range: useSel)
+                    storage.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: useSel)
+                    storage.endEditing()
+                    tv.selectedRange = NSRange(location: min(storage.length, NSMaxRange(useSel)), length: 0)
+                } else {
+                    var attrs = tv.typingAttributes
+                    if attrs[.font] == nil {
+                        attrs[.font] = UIFont.systemFont(ofSize: 15.5, weight: .regular)
+                    }
+                    attrs[.link] = url
+                    attrs[.foregroundColor] = UIColor.systemBlue
+                    attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
+                    let linkStr = NSAttributedString(string: linkText, attributes: attrs)
+                    replaceWithUndo(in: tv, range: useSel, replacement: linkStr)
+                    tv.selectedRange = NSRange(location: min(storage.length, useSel.location + linkStr.length), length: 0)
+                }
+                savedSelectionRange = tv.selectedRange
+                tv.typingAttributes.removeValue(forKey: .link)
+                tv.typingAttributes.removeValue(forKey: .underlineStyle)
+                tv.typingAttributes[.foregroundColor] = parent.defaultForeground
             }
 
             saveAttributedText(from: tv)
@@ -2477,25 +2870,29 @@ private struct TextDocRichTextView: UIViewRepresentable {
             let line = ns.substring(with: range)
             if line.hasPrefix(prefix) {
                 replaceWithUndo(in: tv, range: NSRange(location: range.location, length: prefix.utf16.count), replacement: NSAttributedString(string: ""))
+                tv.selectedRange = NSRange(location: max(range.location, tv.selectedRange.location), length: 0)
             } else {
                 var replaced = false
                 for alt in altPrefixes where line.hasPrefix(alt) {
                     replaceWithUndo(in: tv, range: NSRange(location: range.location, length: alt.utf16.count), replacement: NSAttributedString(string: prefix, attributes: tv.typingAttributes))
+                    tv.selectedRange = NSRange(location: range.location + prefix.utf16.count, length: 0)
                     replaced = true
                     break
                 }
                 if !replaced {
                     let attrPrefix = NSAttributedString(string: prefix, attributes: tv.typingAttributes)
                     replaceWithUndo(in: tv, range: NSRange(location: range.location, length: 0), replacement: attrPrefix)
+                    tv.selectedRange = NSRange(location: range.location + prefix.utf16.count, length: 0)
                 }
             }
+            savedSelectionRange = tv.selectedRange
         }
 
         private func lineScopeRange(in tv: UITextView) -> NSRange {
             let ns = (tv.text ?? "") as NSString
             guard ns.length > 0 else { return NSRange(location: 0, length: 0) }
-            let loc = min(tv.selectedRange.location, max(0, ns.length - 1))
-            let len = min(tv.selectedRange.length, ns.length - loc)
+            let loc = max(0, min(tv.selectedRange.location, ns.length))
+            let len = max(0, min(tv.selectedRange.length, ns.length - loc))
             return ns.lineRange(for: NSRange(location: loc, length: len))
         }
 
@@ -2506,11 +2903,31 @@ private struct TextDocRichTextView: UIViewRepresentable {
                 return
             }
             let mutable = NSMutableAttributedString(attributedString: storage)
+            mutable.enumerateAttribute(.attachment, in: NSRange(location: 0, length: mutable.length), options: []) { val, _, _ in
+                if let div = val as? VeritasDividerAttachment {
+                    div.updateStyle(isDark: isDark, width: max(220, parent.columnWidth - 4))
+                }
+            }
             normalizeForegroundIfNeeded(mutable, isDark: isDark)
             let sel = tv.selectedRange
             tv.attributedText = mutable
             tv.selectedRange = sel
             tv.typingAttributes[.foregroundColor] = parent.defaultForeground
+        }
+
+        func restoreDividers(in mutable: NSMutableAttributedString, isDark: Bool, width: CGFloat) {
+            let markers = [VeritasDividerAttachment.tokenString, "────────────────────────"]
+            for marker in markers {
+                while true {
+                    let ns = mutable.string as NSString
+                    let found = ns.range(of: marker)
+                    guard found.location != NSNotFound else { break }
+                    let att = VeritasDividerAttachment(isDark: isDark, width: width)
+                    let attStr = NSMutableAttributedString(attachment: att)
+                    attStr.addAttributes([.font: UIFont.systemFont(ofSize: 15.5, weight: .regular)], range: NSRange(location: 0, length: attStr.length))
+                    mutable.replaceCharacters(in: found, with: attStr)
+                }
+            }
         }
 
         func normalizeForegroundIfNeeded(_ attr: NSMutableAttributedString, isDark: Bool) {
@@ -2618,10 +3035,15 @@ private struct TextDocRichTextView: UIViewRepresentable {
 
         private func syncStyleSnapshot(from tv: UITextView) {
             let attrs: [NSAttributedString.Key: Any]
-            if tv.selectedRange.location < tv.textStorage.length {
-                attrs = tv.textStorage.attributes(at: tv.selectedRange.location, effectiveRange: nil)
-            } else {
+            let ns = (tv.text ?? "") as NSString
+            let selLoc = max(0, min(tv.selectedRange.location, ns.length))
+            let curLine = ns.length > 0 ? ns.substring(with: ns.lineRange(for: NSRange(location: selLoc, length: 0))).trimmingCharacters(in: .newlines) : ""
+            if tv.selectedRange.length > 0, selLoc < tv.textStorage.length {
+                attrs = tv.textStorage.attributes(at: selLoc, effectiveRange: nil)
+            } else if curLine.isEmpty || selLoc >= tv.textStorage.length {
                 attrs = tv.typingAttributes
+            } else {
+                attrs = tv.textStorage.attributes(at: selLoc, effectiveRange: nil)
             }
             let font = (attrs[.font] as? UIFont) ?? UIFont.systemFont(ofSize: 15.5)
             let traits = font.fontDescriptor.symbolicTraits
@@ -2663,15 +3085,33 @@ private struct TextDocRichTextView: UIViewRepresentable {
 
         private func saveAttributedText(from tv: UITextView) {
             let attr = tv.attributedText ?? NSAttributedString(string: "")
-            let plain = attr.string
-            let data = try? attr.data(
-                from: NSRange(location: 0, length: attr.length),
+            let rtfCopy = NSMutableAttributedString(attributedString: attr)
+            var dividerRanges: [NSRange] = []
+            rtfCopy.enumerateAttribute(.attachment, in: NSRange(location: 0, length: rtfCopy.length), options: []) { val, rng, _ in
+                if val is VeritasDividerAttachment {
+                    dividerRanges.append(rng)
+                }
+            }
+            for rng in dividerRanges.reversed() {
+                rtfCopy.replaceCharacters(
+                    in: rng,
+                    with: NSAttributedString(
+                        string: VeritasDividerAttachment.tokenString,
+                        attributes: [.font: UIFont.systemFont(ofSize: 12), .foregroundColor: UIColor.tertiaryLabel]
+                    )
+                )
+            }
+            let plain = rtfCopy.string.replacingOccurrences(of: VeritasDividerAttachment.tokenString, with: "---")
+            let data = try? rtfCopy.data(
+                from: NSRange(location: 0, length: rtfCopy.length),
                 documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]
             )
             lastSavedRTFData = data
+            hasPendingAsyncRTFCommit = true
             DispatchQueue.main.async {
                 self.parent.plainText = plain
                 self.parent.rtfData = data
+                self.hasPendingAsyncRTFCommit = false
                 self.parent.onCommitEdit()
             }
         }
