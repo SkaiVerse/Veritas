@@ -3,7 +3,7 @@ import UIKit
 import DocumentModel
 
 /// UIKit UITextView wrapper supporting continuous Word-style line flow across canvas width,
-/// automatic virtual keyboard activation, hardware keyboard typing, and rich text formatting.
+/// automatic virtual keyboard activation, hardware keyboard typing, and full Notability text formatting.
 public struct RichTextBoxHostView: UIViewRepresentable {
     @Binding public var text: String
     @Binding public var fontFamily: String

@@ -40,7 +40,7 @@ public struct ActiveRulerGeometry: Equatable {
     }
 }
 
-/// Full-screen draggable & compass-rotatable precision ruler.
+/// Full-screen draggable & compass-rotatable Notability-matched ruler (`Tools.mp4` 0:29–1:05).
 /// Touches outside the rotated ruler bar pass straight through to the canvas for uninterrupted pan/zoom/drawing,
 /// and bringing a pen/pencil/highlighter within threshold of either straight edge snaps into a clean line.
 public struct RulerOverlayView: View {

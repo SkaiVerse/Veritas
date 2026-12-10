@@ -33,7 +33,7 @@ jobs:
             } 2>&1 | tee "$LOG_FILE"
 
       - run:
-          name: Run VeritasKit Unit Tests (Ink Physics, Document Model, FTS5 Search)
+          name: Run VeritasKit Unit Tests (Parser, Ink Physics, FTS5 Search)
           command: |
             set -o pipefail
             {

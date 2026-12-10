@@ -32,6 +32,22 @@ public struct ColorRGBA: Codable, Hashable, Sendable {
         }
     }
 
+    /// Unpacks Notability Model.Color little-endian UInt32 (0xAABBGGRR).
+    public init(notabilityABGR packed: UInt32) {
+        self.r = Double(packed & 0xFF) / 255.0
+        self.g = Double((packed >> 8) & 0xFF) / 255.0
+        self.b = Double((packed >> 16) & 0xFF) / 255.0
+        self.a = Double((packed >> 24) & 0xFF) / 255.0
+    }
+
+    public var notabilityABGR: UInt32 {
+        let rr = UInt32((min(max(r, 0), 1) * 255.0).rounded()) & 0xFF
+        let gg = UInt32((min(max(g, 0), 1) * 255.0).rounded()) & 0xFF
+        let bb = UInt32((min(max(b, 0), 1) * 255.0).rounded()) & 0xFF
+        let aa = UInt32((min(max(a, 0), 1) * 255.0).rounded()) & 0xFF
+        return (aa << 24) | (bb << 16) | (gg << 8) | rr
+    }
+
     /// Dark-mode "Content matches theme" hue-preserving luminosity inversion
     /// (pure black flips to crisp off-white while chromatic ink preserves hue).
     public func invertedForDarkPaper() -> ColorRGBA {
@@ -69,9 +85,9 @@ public struct ColorRGBA: Codable, Hashable, Sendable {
     public static let black = ColorRGBA(r: 0, g: 0, b: 0, a: 1)
     public static let white = ColorRGBA(r: 1, g: 1, b: 1, a: 1)
     public static let clear = ColorRGBA(r: 0, g: 0, b: 0, a: 0)
-    public static let veritasBlue = ColorRGBA(hex: "#006FFF")
-    public static let veritasRed = ColorRGBA(hex: "#F05F50")
-    public static let veritasGreen = ColorRGBA(hex: "#5FB945")
+    public static let notabilityBlue = ColorRGBA(hex: "#006FFF")
+    public static let notabilityRed = ColorRGBA(hex: "#F05F50")
+    public static let notabilityGreen = ColorRGBA(hex: "#5FB945")
     public static let highlighterYellow = ColorRGBA(r: 1.0, g: 0.96, b: 0.15, a: 0.42)
 }
 
@@ -757,7 +773,7 @@ public struct MediaEmbedObject: Identifiable, Codable, Hashable, Sendable {
     }
 }
 
-// MARK: - Paper & Page Specifications
+// MARK: - Paper & Page Specifications (Verified from Notability PaperTemplates)
 
 public enum PaperSizePreset: String, Codable, CaseIterable, Sendable {
     case letter

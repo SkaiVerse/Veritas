@@ -3,7 +3,6 @@ import OSLog
 import Darwin
 
 private nonisolated(unsafe) var veritasCrashPathCStr: UnsafeMutablePointer<CChar>?
-private nonisolated(unsafe) var veritasAltStackBuffer: UnsafeMutableRawPointer?
 
 private func veritasSignalHandler(_ sig: Int32) {
     if let path = veritasCrashPathCStr {
@@ -121,28 +120,7 @@ public final class AppLogManager: @unchecked Sendable {
                 }
             }
 
-            if veritasAltStackBuffer == nil {
-                let stackSize = max(Int(SIGSTKSZ), 65_536)
-                let mem = UnsafeMutableRawPointer.allocate(byteCount: stackSize, alignment: 16)
-                veritasAltStackBuffer = mem
-                var ss = stack_t(ss_sp: mem, ss_size: stackSize, ss_flags: 0)
-                _ = Darwin.sigaltstack(&ss, nil)
-            }
-
-            typealias CSigactionFn = @convention(c) (Int32, UnsafePointer<sigaction>?, UnsafeMutablePointer<sigaction>?) -> Int32
-            let sigactionSym = Darwin.dlsym(UnsafeMutableRawPointer(bitPattern: -2), "sigaction")
-            let sigactionFn: CSigactionFn? = sigactionSym.map { unsafeBitCast($0, to: CSigactionFn.self) }
-
-            let actPtr = UnsafeMutablePointer<sigaction>.allocate(capacity: 1)
-            defer { actPtr.deallocate() }
-            memset(actPtr, 0, MemoryLayout<sigaction>.stride)
-            actPtr.pointee.__sigaction_u.__sa_handler = veritasSignalHandler
-            actPtr.pointee.sa_flags = SA_ONSTACK | SA_RESETHAND
-
             for sig in [SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP] {
-                if let sigactionFn, sigactionFn(sig, actPtr, nil) == 0 {
-                    continue
-                }
                 Darwin.signal(sig, veritasSignalHandler)
             }
         }
@@ -169,25 +147,6 @@ public final class AppLogManager: @unchecked Sendable {
 
         queue.async { [weak self] in
             guard let self, let data = line.data(using: .utf8) else { return }
-            self.appendDataToLog(data)
-        }
-    }
-
-    public func logSync(_ level: Level = .info, category: String, _ message: String) {
-        let timestamp = isoFormatter.string(from: Date())
-        let line = "[\(timestamp)] [\(level.rawValue)] [\(category)] \(message)\n"
-
-        switch level {
-        case .info:
-            osLogger.info("[\(category, privacy: .public)] \(message, privacy: .public)")
-        case .warning:
-            osLogger.warning("[\(category, privacy: .public)] \(message, privacy: .public)")
-        case .error, .crash:
-            osLogger.error("[\(category, privacy: .public)] \(message, privacy: .public)")
-        }
-
-        queue.sync {
-            guard let data = line.data(using: .utf8) else { return }
             self.appendDataToLog(data)
         }
     }

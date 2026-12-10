@@ -32,7 +32,7 @@ jobs:
             ls -la
           } 2>&1 | tee "build/Veritas-build-log-V${APP_VERSION}.log"
 
-      - name: Run VeritasKit Unit Tests (Ink Physics, Document Model, FTS5 Search)
+      - name: Run VeritasKit Unit Tests (Parser, Ink Physics, FTS5 Search)
         run: |
           set -o pipefail
           {

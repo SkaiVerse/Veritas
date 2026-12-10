@@ -57,6 +57,8 @@ targets:
       - package: VeritasKit
         product: InkEngineMath
       - package: VeritasKit
+        product: NotabilityParser
+      - package: VeritasKit
         product: SearchCore
       - sdk: Metal.framework
       - sdk: MetalKit.framework

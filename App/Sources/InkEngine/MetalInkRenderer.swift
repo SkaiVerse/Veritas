@@ -800,7 +800,7 @@ public final class MetalInkRenderer: NSObject, MTKViewDelegate {
         float alpha = uniforms.color.a * coverage;
 
         if (uniforms.toolKind > 1.5f && uniforms.toolKind < 2.5f) {
-            // High-frequency salt-and-pepper graphite tooth stipple + organic powdery edge for textured Pencil
+            // High-frequency salt-and-pepper graphite tooth stipple + organic powdery edge matching Notability Pencil
             float2 wp = in.worldPos;
             float2 wpRot = float2(wp.x * 0.866f - wp.y * 0.5f, wp.x * 0.5f + wp.y * 0.866f);
             float pxScale = clamp(uniforms.zoomScale * 0.85f, 0.75f, 3.0f);

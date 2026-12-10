@@ -21,7 +21,7 @@ public struct VeritasThemePalette {
     public let defaultPaperBackground: ColorRGBA
     public let defaultPaperPatternInk: ColorRGBA
 
-    // Standard UI layout spacing constants (4, 12, 24, 32, 48, 64, 128 pt)
+    // Notability GLPersonalitySpacing constants (4, 12, 24, 32, 48, 64, 128 pt)
     public static let xxxxSmallSpacing: CGFloat = 4
     public static let xxSmallSpacing: CGFloat = 12
     public static let smallSpacing: CGFloat = 24
@@ -33,7 +33,7 @@ public struct VeritasThemePalette {
     public static func palette(for id: VeritasThemeID) -> VeritasThemePalette {
         switch id {
         case .coreDark:
-            // Refined Core Dark theme palette
+            // Exact hex values sampled from user's Notability 16.15 Core Dark screenshots
             return VeritasThemePalette(
                 id: id,
                 isDark: true,

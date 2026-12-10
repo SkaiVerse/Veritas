@@ -25,7 +25,7 @@ public enum SettingsSection: String, CaseIterable, Identifiable {
     }
 }
 
-/// Split-modal Settings sheet
+/// Split-modal Settings sheet matching Notability 16.15 (`IMG_0241`, `0244`–`0247`)
 /// including Sideloadly-safe Files/iCloud Drive/Google Drive folder backup, themes, gestures & 30-day Trash recovery.
 public struct SettingsSheetView: View {
     @Binding public var manifest: VeritasLibraryStore.LibraryManifest

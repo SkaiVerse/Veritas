@@ -1,7 +1,8 @@
 import Foundation
 import DocumentModel
 
-/// Quadtree-based spatial stroke index for fast viewport culling, lasso hit-testing, and vector erasing at 10,000+ strokes.
+/// Quadtree-based spatial stroke index (inspired by Rnote KeyTree & Notability HandwritingObjectQueryCache)
+/// for fast viewport culling, lasso hit-testing, and partial/whole vector erasing at 10,000+ strokes.
 public final class SpatialStrokeIndex {
     private final class Node {
         let bounds: RectD

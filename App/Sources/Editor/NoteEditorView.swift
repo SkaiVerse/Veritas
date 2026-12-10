@@ -11,7 +11,7 @@ import DocumentModel
 import InkEngineMath
 import SearchCore
 
-/// Primary Veritas note editor hosting the 240Hz UIKit+Metal vector ink engine,
+/// Primary Notability-matched note editor hosting the 240Hz UIKit+Metal vector ink engine,
 /// layered Paper Fill -> Vector PDF -> Procedural Patterns/Shapes/Tape -> Metal Ink,
 /// 4-edge dockable dual-tier toolbar, live Shape/Lasso manipulation, interactive full-screen Ruler
 /// with straight-edge snapping, UIKit UITextView Type tool, multi-note split view, and Vision OCR search.
@@ -113,7 +113,7 @@ public struct NoteEditorView: View {
     @State private var liveArrowTransform: (id: UUID, start: Vec2, end: Vec2, control: Vec2?)?
     @State private var arrowDragStart: (start: Vec2, end: Vec2, control: Vec2?)?
 
-    // Eraser gesture batching (1 undo + 1 async save per swipe -> zero lag)
+    // Eraser gesture batching (1 undo + 1 async save per swipe -> zero .ntb lag)
     @State private var hasPushedUndoInEraseGesture = false
     @State private var didEraseMutateDocument = false
     @State private var activePartialEraseMaskIndexByShape: [UUID: Int] = [:]
@@ -404,13 +404,6 @@ public struct NoteEditorView: View {
             }
             .onChange(of: activeTool) { _, newTool in
                 handleActiveToolChanged(newTool)
-            }
-            .onChange(of: selectedShapeID) { _, _ in
-                showShapeActionFillPopover = false
-                showShapeActionStrokePopover = false
-                shapeDragStartRect = nil
-                shapeRotateStartAngle = nil
-                arrowDragStart = nil
             }
     }
 
@@ -995,13 +988,8 @@ public struct NoteEditorView: View {
                 selectedStickerID = nil
                 selectedMediaEmbedID = nil
                 clearLassoSelection()
-                showShapeActionFillPopover = false
-                showShapeActionStrokePopover = false
-                shapeDragStartRect = nil
-                shapeRotateStartAngle = nil
-                arrowDragStart = nil
                 selectedShapeID = shape.id
-                AppLogManager.shared.logSync(.info, category: "SHAPE", "Created interactive shape \(kind.rawValue) on page \(shape.pageIndex + 1)")
+                AppLogManager.shared.log(.info, category: "SHAPE", "Created interactive shape \(kind.rawValue) on page \(shape.pageIndex + 1)")
                 onSaveDocument(document)
             },
             onBeginEraseGesture: {
@@ -1687,19 +1675,13 @@ public struct NoteEditorView: View {
 
     @ViewBuilder
     private func shapeOverlaysLayer(lassoShiftedShapes: Set<UUID>) -> some View {
-        // A. Interactive Shapes (UUID-safe single-shape lookup: avoids ForEach($document.shapes) index bindings!)
-        let activeIDs: [UUID] = {
-            var ids: [UUID] = []
-            if let selID = selectedShapeID { ids.append(selID) }
-            if let editID = editingShapeLabelID, editID != selectedShapeID { ids.append(editID) }
-            return ids
-        }()
-        if !activeIDs.isEmpty {
-            ForEach(activeIDs, id: \.self) { shapeID in
-                if let shape = document.shapes.first(where: { $0.id == shapeID }) {
-                    let isLassoMoving = lassoShiftedShapes.contains(shape.id) && !shape.isLocked
-                    let isSel = (selectedShapeID == shape.id)
-                    let isEditingLabel = (editingShapeLabelID == shape.id)
+        // A. Interactive Shapes (Only selected/editing shape intercepts gestures so unselected shapes pan smoothly!)
+        if selectedShapeID != nil || editingShapeLabelID != nil {
+            ForEach($document.shapes) { $shape in
+                let isLassoMoving = lassoShiftedShapes.contains(shape.id) && !shape.isLocked
+                let isSel = (selectedShapeID == shape.id)
+                let isEditingLabel = (editingShapeLabelID == shape.id)
+                if isSel || isEditingLabel {
                     if shape.kind != .connector && shape.kind != .arrow {
                         let dxCanvas = isLassoMoving ? lassoDragTranslationCanvas.x : 0
                         let dyCanvas = isLassoMoving ? lassoDragTranslationCanvas.y : 0
@@ -1711,127 +1693,121 @@ public struct NoteEditorView: View {
                         let h = max(24, CGFloat(activeRect.height) * viewport.zoom)
 
                         ZStack {
-                            Color.white.opacity(0.001)
-                                .contentShape(Rectangle())
-                                .gesture(
-                                    DragGesture(minimumDistance: 4, coordinateSpace: .named("EditorCanvasSpace"))
-                                        .onChanged { value in
-                                            guard let latest = document.shapes.first(where: { $0.id == shapeID }),
-                                                  (activeTool == .shapes || selectedShapeID == shapeID),
-                                                  !latest.isLocked else { return }
-                                            selectedShapeID = shapeID
-                                            selectedTextBoxID = nil
-                                            if shapeDragStartRect == nil {
-                                                pushUndoSnapshot()
-                                                shapeDragStartRect = latest.rect
-                                            }
-                                            if let base = shapeDragStartRect {
-                                                let moved = RectD(
-                                                    x: base.x + Double(value.translation.width / viewport.zoom),
-                                                    y: base.y + Double(value.translation.height / viewport.zoom),
-                                                    width: base.width,
-                                                    height: base.height
-                                                )
-                                                liveShapeTransform = (shapeID, moved, latest.rotation)
-                                            }
+                        Color.white.opacity(0.001)
+                            .contentShape(Rectangle())
+                            .gesture(
+                                DragGesture(minimumDistance: 4, coordinateSpace: .named("EditorCanvasSpace"))
+                                    .onChanged { value in
+                                        guard (activeTool == .shapes || selectedShapeID == shape.id), !shape.isLocked else { return }
+                                        selectedShapeID = shape.id
+                                        selectedTextBoxID = nil
+                                        if shapeDragStartRect == nil {
+                                            pushUndoSnapshot()
+                                            shapeDragStartRect = shape.rect
                                         }
-                                        .onEnded { _ in
-                                            commitDirectShapeTransform(shapeID: shapeID)
+                                        if let base = shapeDragStartRect {
+                                            let moved = RectD(
+                                                x: base.x + Double(value.translation.width / viewport.zoom),
+                                                y: base.y + Double(value.translation.height / viewport.zoom),
+                                                width: base.width,
+                                                height: base.height
+                                            )
+                                            liveShapeTransform = (shape.id, moved, shape.rotation)
                                         }
-                                )
-                                .onTapGesture(count: 2) {
-                                    selectedShapeID = shapeID
-                                    selectedTextBoxID = nil
-                                    editingShapeLabelID = shapeID
+                                    }
+                                    .onEnded { _ in
+                                        commitDirectShapeTransform(shapeID: shape.id)
+                                    }
+                            )
+                            .onTapGesture(count: 2) {
+                                selectedShapeID = shape.id
+                                selectedTextBoxID = nil
+                                editingShapeLabelID = shape.id
+                            }
+                            .onTapGesture {
+                                if editingShapeLabelID != nil && editingShapeLabelID != shape.id {
+                                    editingShapeLabelID = nil
+                                    onSaveDocument(document)
                                 }
-                                .onTapGesture {
-                                    if editingShapeLabelID != nil && editingShapeLabelID != shapeID {
-                                        editingShapeLabelID = nil
-                                        onSaveDocument(document)
-                                    }
-                                    selectedTextBoxID = nil
-                                    selectedShapeID = shapeID
-                                }
-
-                            if isEditingLabel {
-                                let fillContrast: ColorRGBA = {
-                                    if let fill = shape.fillColor {
-                                        let lum = 0.2126 * fill.r + 0.7152 * fill.g + 0.0722 * fill.b
-                                        return lum > 0.52 ? .black : .white
-                                    }
-                                    return (isPageBackgroundDark(atPageIndex: shape.pageIndex) && settings.contentMatchesTheme) ? .white : .black
-                                }()
-                                RichTextBoxHostView(
-                                    text: Binding(
-                                        get: { document.shapes.first(where: { $0.id == shapeID })?.labelText ?? "" },
-                                        set: { newVal in
-                                            if let idx = document.shapes.firstIndex(where: { $0.id == shapeID }) {
-                                                document.shapes[idx].labelText = newVal
-                                            }
-                                        }
-                                    ),
-                                    fontFamily: $document.defaultFontFamily,
-                                    fontSize: .constant(14.0),
-                                    isBold: .constant(false),
-                                    isItalic: .constant(false),
-                                    isUnderline: .constant(false),
-                                    textAlignmentRaw: .constant(1),
-                                    isRTL: .constant(false),
-                                    narrowMargins: .constant(true),
-                                    color: .constant(fillContrast),
-                                    isEditing: true,
-                                    isCentered: true,
-                                    zoom: viewport.zoom,
-                                    canvasWidth: max(60, activeRect.width - 12),
-                                    displayTextColor: fillContrast,
-                                    onCommit: {
-                                        document.modifiedAt = Date()
-                                        onSaveDocument(document)
-                                    },
-                                    onEndEditing: {
-                                        if editingShapeLabelID == shapeID {
-                                            editingShapeLabelID = nil
-                                        }
-                                        document.modifiedAt = Date()
-                                        onSaveDocument(document)
-                                    }
-                                )
-                                .frame(width: max(36, w - 16), height: max(24, h - 16))
-                                .clipped()
-                            } else if isSel && (shape.labelText ?? "").isEmpty {
-                                Text("Add text")
-                                    .font(.system(size: max(10, 13 * viewport.zoom)))
-                                    .foregroundStyle(palette.secondaryText)
-                                    .onTapGesture {
-                                        editingShapeLabelID = shapeID
-                                    }
+                                selectedTextBoxID = nil
+                                selectedShapeID = shape.id
                             }
 
-                            if isSel {
-                                Rectangle()
-                                    .stroke(shape.isLocked ? Color.orange : palette.accentBlue, lineWidth: 1.6)
-                                    .allowsHitTesting(false)
-
-                                if shape.isLocked {
-                                    Image(systemName: "lock.fill")
-                                        .font(.system(size: 11, weight: .bold))
-                                        .foregroundStyle(.white)
-                                        .padding(5)
-                                        .background(Color.orange, in: Circle())
-                                        .position(x: w - 6, y: 6)
-                                        .allowsHitTesting(false)
-                                } else {
-                                    shapeResizeHandles(shape: shape, width: w, height: h)
-                                    shapeRotateKnob(shape: shape, width: w, height: h, centerScreen: CGPoint(x: tl.x + w * 0.5, y: tl.y + h * 0.5))
+                        if isEditingLabel {
+                            let fillContrast: ColorRGBA = {
+                                if let fill = shape.fillColor {
+                                    let lum = 0.2126 * fill.r + 0.7152 * fill.g + 0.0722 * fill.b
+                                    return lum > 0.52 ? .black : .white
                                 }
+                                return (isPageBackgroundDark(atPageIndex: shape.pageIndex) && settings.contentMatchesTheme) ? .white : .black
+                            }()
+                            RichTextBoxHostView(
+                                text: Binding(
+                                    get: { shape.labelText ?? "" },
+                                    set: { shape.labelText = $0 }
+                                ),
+                                fontFamily: $document.defaultFontFamily,
+                                fontSize: .constant(14.0),
+                                isBold: .constant(false),
+                                isItalic: .constant(false),
+                                isUnderline: .constant(false),
+                                textAlignmentRaw: .constant(1),
+                                isRTL: .constant(false),
+                                narrowMargins: .constant(true),
+                                color: .constant(fillContrast),
+                                isEditing: true,
+                                isCentered: true,
+                                zoom: viewport.zoom,
+                                canvasWidth: max(60, activeRect.width - 12),
+                                displayTextColor: fillContrast,
+                                onCommit: {
+                                    document.modifiedAt = Date()
+                                    onSaveDocument(document)
+                                },
+                                onEndEditing: {
+                                    if editingShapeLabelID == shape.id {
+                                        editingShapeLabelID = nil
+                                    }
+                                    document.modifiedAt = Date()
+                                    onSaveDocument(document)
+                                }
+                            )
+                            .frame(width: max(36, w - 16), height: max(24, h - 16))
+                            .clipped()
+                        } else if isSel && (shape.labelText ?? "").isEmpty {
+                            Text("Add text")
+                                .font(.system(size: max(10, 13 * viewport.zoom)))
+                                .foregroundStyle(palette.secondaryText)
+                                .onTapGesture {
+                                    editingShapeLabelID = shape.id
+                                }
+                        }
+
+                        if isSel {
+                            Rectangle()
+                                .stroke(shape.isLocked ? Color.orange : palette.accentBlue, lineWidth: 1.6)
+                                .allowsHitTesting(false)
+
+                            if shape.isLocked {
+                                Image(systemName: "lock.fill")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .padding(5)
+                                    .background(Color.orange, in: Circle())
+                                    .position(x: w - 6, y: 6)
+                                    .allowsHitTesting(false)
+                            } else {
+                                shapeResizeHandles(shape: $shape, width: w, height: h)
+                                shapeRotateKnob(shape: $shape, width: w, height: h, centerScreen: CGPoint(x: tl.x + w * 0.5, y: tl.y + h * 0.5))
                             }
                         }
-                        .rotationEffect(.radians(activeRot))
-                        .frame(width: w, height: h)
-                        .position(x: tl.x + w * 0.5, y: tl.y + h * 0.5)
-                    } else {
-                        arrowShapeOverlay(shape: shape, lassoShifted: isLassoMoving)
                     }
+                    .rotationEffect(.radians(activeRot))
+                    .frame(width: w, height: h)
+                    .position(x: tl.x + w * 0.5, y: tl.y + h * 0.5)
+                } else {
+                    arrowShapeOverlay(shape: $shape, lassoShifted: isLassoMoving)
+                }
                 }
             }
         }
@@ -2130,55 +2106,58 @@ public struct NoteEditorView: View {
 
     @ViewBuilder
     private var embeddedImageOverlaysLayer: some View {
-        // D. Embedded Photos & Scanned Document Images (UUID-safe direct lookup: avoids ForEach($document.images) index bindings!)
-        if let imgID = selectedImageID,
-           let imgObj = document.images.first(where: { $0.id == imgID }) {
+        // D. Embedded Photos & Scanned Document Images (drag & 4-corner resize when selected or manipulating media)
+        ForEach($document.images) { $imgObj in
             let isLassoMoving = Set(lassoSelectedImageIDs).contains(imgObj.id)
             let dxCanvas = isLassoMoving ? lassoDragTranslationCanvas.x : 0
             let dyCanvas = isLassoMoving ? lassoDragTranslationCanvas.y : 0
             let tl = viewport.canvasToView(Vec2(imgObj.rect.x + dxCanvas, imgObj.rect.y + dyCanvas))
             let w = max(32, CGFloat(imgObj.rect.width) * viewport.zoom)
             let h = max(32, CGFloat(imgObj.rect.height) * viewport.zoom)
+            let isSel = (selectedImageID == imgObj.id)
 
-            ZStack {
-                Color.white.opacity(0.001)
-                    .contentShape(Rectangle())
-                    .gesture(
-                        DragGesture(minimumDistance: 4, coordinateSpace: .named("EditorCanvasSpace"))
-                            .onChanged { val in
-                                selectedImageID = imgID
-                                if imageDragStartRect == nil {
-                                    pushUndoSnapshot()
-                                    imageDragStartRect = document.images.first(where: { $0.id == imgID })?.rect
+            if isSel {
+                ZStack {
+                    Color.white.opacity(0.001)
+                        .contentShape(Rectangle())
+                        .gesture(
+                            DragGesture(minimumDistance: 4, coordinateSpace: .named("EditorCanvasSpace"))
+                                .onChanged { val in
+                                    selectedImageID = imgObj.id
+                                    if imageDragStartRect == nil {
+                                        pushUndoSnapshot()
+                                        imageDragStartRect = imgObj.rect
+                                    }
+                                    if let base = imageDragStartRect {
+                                        imgObj.rect.x = base.x + Double(val.translation.width / viewport.zoom)
+                                        imgObj.rect.y = base.y + Double(val.translation.height / viewport.zoom)
+                                    }
                                 }
-                                if let base = imageDragStartRect,
-                                   let idx = document.images.firstIndex(where: { $0.id == imgID }) {
-                                    document.images[idx].rect.x = base.x + Double(val.translation.width / viewport.zoom)
-                                    document.images[idx].rect.y = base.y + Double(val.translation.height / viewport.zoom)
+                                .onEnded { _ in
+                                    imageDragStartRect = nil
+                                    document.modifiedAt = Date()
+                                    onSaveDocument(document)
                                 }
-                            }
-                            .onEnded { _ in
-                                imageDragStartRect = nil
-                                document.modifiedAt = Date()
-                                onSaveDocument(document)
-                            }
-                    )
-                    .onTapGesture {
-                        selectedImageID = nil
+                        )
+                        .onTapGesture {
+                            selectedImageID = isSel ? nil : imgObj.id
+                        }
+
+                    if isSel {
+                        Rectangle()
+                            .stroke(palette.accentBlue, style: StrokeStyle(lineWidth: 2, dash: [5, 3]))
+                            .allowsHitTesting(false)
+                        imageResizeHandles(image: $imgObj, width: w, height: h)
                     }
-
-                Rectangle()
-                    .stroke(palette.accentBlue, style: StrokeStyle(lineWidth: 2, dash: [5, 3]))
-                    .allowsHitTesting(false)
-                imageResizeHandles(imageID: imgID, width: w, height: h)
+                }
+                .frame(width: w, height: h)
+                .position(x: tl.x + w * 0.5, y: tl.y + h * 0.5)
             }
-            .frame(width: w, height: h)
-            .position(x: tl.x + w * 0.5, y: tl.y + h * 0.5)
         }
     }
 
     @ViewBuilder
-    private func imageResizeHandles(imageID: UUID, width: CGFloat, height: CGFloat) -> some View {
+    private func imageResizeHandles(image: Binding<VeritasImageObject>, width: CGFloat, height: CGFloat) -> some View {
         let corners: [(CGFloat, CGFloat, Bool, Bool)] = [
             (0, 0, true, true),
             (1, 0, false, true),
@@ -2199,48 +2178,46 @@ public struct NoteEditorView: View {
             }
             .highPriorityGesture(
                 DragGesture(minimumDistance: 1, coordinateSpace: .named("EditorCanvasSpace"))
-                    .onChanged { val in
-                        if imageDragStartRect == nil {
-                            pushUndoSnapshot()
-                            imageDragStartRect = document.images.first(where: { $0.id == imageID })?.rect
+                        .onChanged { val in
+                            if imageDragStartRect == nil {
+                                pushUndoSnapshot()
+                                imageDragStartRect = image.wrappedValue.rect
+                            }
+                            guard let base = imageDragStartRect else { return }
+                            let dx = Double(val.translation.width / viewport.zoom)
+                            let dy = Double(val.translation.height / viewport.zoom)
+                            var nx = base.x
+                            var ny = base.y
+                            var nw = base.width
+                            var nh = base.height
+                            if spec.2 {
+                                let shift = min(dx, base.width - 36)
+                                nx += shift
+                                nw -= shift
+                            } else {
+                                nw = max(36, base.width + dx)
+                            }
+                            if spec.3 {
+                                let shift = min(dy, base.height - 36)
+                                ny += shift
+                                nh -= shift
+                            } else {
+                                nh = max(36, base.height + dy)
+                            }
+                            image.wrappedValue.rect = RectD(x: nx, y: ny, width: nw, height: nh)
                         }
-                        guard let base = imageDragStartRect,
-                              let idx = document.images.firstIndex(where: { $0.id == imageID }) else { return }
-                        let dx = Double(val.translation.width / viewport.zoom)
-                        let dy = Double(val.translation.height / viewport.zoom)
-                        var nx = base.x
-                        var ny = base.y
-                        var nw = base.width
-                        var nh = base.height
-                        if spec.2 {
-                            let shift = min(dx, base.width - 36)
-                            nx += shift
-                            nw -= shift
-                        } else {
-                            nw = max(36, base.width + dx)
+                        .onEnded { _ in
+                            imageDragStartRect = nil
+                            document.modifiedAt = Date()
+                            onSaveDocument(document)
                         }
-                        if spec.3 {
-                            let shift = min(dy, base.height - 36)
-                            ny += shift
-                            nh -= shift
-                        } else {
-                            nh = max(36, base.height + dy)
-                        }
-                        document.images[idx].rect = RectD(x: nx, y: ny, width: nw, height: nh)
-                    }
-                    .onEnded { _ in
-                        imageDragStartRect = nil
-                        document.modifiedAt = Date()
-                        onSaveDocument(document)
-                    }
-            )
-            .position(x: spec.0 * width, y: spec.1 * height)
+                )
+                .position(x: spec.0 * width, y: spec.1 * height)
         }
     }
 
     @ViewBuilder
-    private func shapeResizeHandles(shape: ShapeObject, width: CGFloat, height: CGFloat) -> some View {
-        let shapeID = shape.id
+    private func shapeResizeHandles(shape: Binding<ShapeObject>, width: CGFloat, height: CGFloat) -> some View {
         let handleOffsets: [(CGFloat, CGFloat, Bool, Bool, Bool, Bool)] = [
             // (nx, ny, movesMinX, movesMinY, movesMaxX, movesMaxY)
             (0, 0, true, true, false, false),
@@ -2263,10 +2240,9 @@ public struct NoteEditorView: View {
                 .gesture(
                     DragGesture(minimumDistance: 2, coordinateSpace: .named("EditorCanvasSpace"))
                         .onChanged { val in
-                            let currentShape = document.shapes.first(where: { $0.id == shapeID }) ?? shape
                             if shapeDragStartRect == nil {
                                 pushUndoSnapshot()
-                                shapeDragStartRect = currentShape.rect
+                                shapeDragStartRect = shape.wrappedValue.rect
                             }
                             guard let base = shapeDragStartRect else { return }
                             let dx = Double(val.translation.width / viewport.zoom)
@@ -2280,10 +2256,10 @@ public struct NoteEditorView: View {
                             if spec.4 { newW = max(20, base.width + dx) }
                             if spec.5 { newH = max(20, base.height + dy) }
                             let nextRect = RectD(x: newX, y: newY, width: newW, height: newH)
-                            liveShapeTransform = (shapeID, nextRect, currentShape.rotation)
+                            liveShapeTransform = (shape.wrappedValue.id, nextRect, shape.wrappedValue.rotation)
                         }
                         .onEnded { _ in
-                            commitDirectShapeTransform(shapeID: shapeID)
+                            commitDirectShapeTransform(shapeID: shape.wrappedValue.id)
                         }
                 )
                 .position(x: spec.0 * width, y: spec.1 * height)
@@ -2291,8 +2267,7 @@ public struct NoteEditorView: View {
     }
 
     @ViewBuilder
-    private func shapeRotateKnob(shape: ShapeObject, width: CGFloat, height: CGFloat, centerScreen: CGPoint) -> some View {
-        let shapeID = shape.id
+    private func shapeRotateKnob(shape: Binding<ShapeObject>, width: CGFloat, height: CGFloat, centerScreen: CGPoint) -> some View {
         ZStack {
             Rectangle()
                 .fill(palette.accentBlue.opacity(0.65))
@@ -2311,10 +2286,9 @@ public struct NoteEditorView: View {
                 .gesture(
                     DragGesture(minimumDistance: 2, coordinateSpace: .named("EditorCanvasSpace"))
                         .onChanged { val in
-                            let currentShape = document.shapes.first(where: { $0.id == shapeID }) ?? shape
                             if shapeRotateStartAngle == nil {
                                 pushUndoSnapshot()
-                                shapeRotateStartAngle = currentShape.rotation
+                                shapeRotateStartAngle = shape.wrappedValue.rotation
                             }
                             let dx = Double(val.location.x - centerScreen.x)
                             let dy = Double(val.location.y - centerScreen.y)
@@ -2323,11 +2297,11 @@ public struct NoteEditorView: View {
                             let step = Double.pi / 4.0
                             let snapped = (rawAngle / step).rounded() * step
                             if abs(rawAngle - snapped) < 0.055 { rawAngle = snapped }
-                            let baseRect = (liveShapeTransform?.id == shapeID) ? liveShapeTransform!.rect : currentShape.rect
-                            liveShapeTransform = (shapeID, baseRect, rawAngle)
+                            let baseRect = (liveShapeTransform?.id == shape.wrappedValue.id) ? liveShapeTransform!.rect : shape.wrappedValue.rect
+                            liveShapeTransform = (shape.wrappedValue.id, baseRect, rawAngle)
                         }
                         .onEnded { _ in
-                            commitDirectShapeTransform(shapeID: shapeID)
+                            commitDirectShapeTransform(shapeID: shape.wrappedValue.id)
                         }
                 )
                 .position(x: width * 0.5, y: height + 26)
@@ -2352,13 +2326,12 @@ public struct NoteEditorView: View {
     }
 
     @ViewBuilder
-    private func arrowShapeOverlay(shape: ShapeObject, lassoShifted: Bool) -> some View {
-        let shapeID = shape.id
-        let shift = (lassoShifted && !shape.isLocked) ? lassoDragTranslationCanvas : .zero
-        let liveOv = (liveArrowTransform?.id == shapeID) ? liveArrowTransform : nil
-        let baseStart = liveOv?.start ?? shape.lineStart ?? Vec2(shape.rect.x, shape.rect.y)
-        let baseEnd = liveOv?.end ?? shape.lineEnd ?? Vec2(shape.rect.maxX, shape.rect.maxY)
-        let baseCtrl = (liveOv != nil) ? liveOv?.control : shape.controlPoint
+    private func arrowShapeOverlay(shape: Binding<ShapeObject>, lassoShifted: Bool) -> some View {
+        let shift = (lassoShifted && !shape.wrappedValue.isLocked) ? lassoDragTranslationCanvas : .zero
+        let liveOv = (liveArrowTransform?.id == shape.wrappedValue.id) ? liveArrowTransform : nil
+        let baseStart = liveOv?.start ?? shape.wrappedValue.lineStart ?? Vec2(shape.wrappedValue.rect.x, shape.wrappedValue.rect.y)
+        let baseEnd = liveOv?.end ?? shape.wrappedValue.lineEnd ?? Vec2(shape.wrappedValue.rect.maxX, shape.wrappedValue.rect.maxY)
+        let baseCtrl = (liveOv != nil) ? liveOv?.control : shape.wrappedValue.controlPoint
         let sPt = baseStart + shift
         let ePt = baseEnd + shift
         let cPt = baseCtrl.map { $0 + shift }
@@ -2368,12 +2341,16 @@ public struct NoteEditorView: View {
         let p2 = viewport.canvasToView(ePt)
         let pCtrl = cPt.map { viewport.canvasToView($0) }
         let pMid = viewport.canvasToView(midCanvas)
-        let isSel = (selectedShapeID == shapeID)
+        let isSel = (selectedShapeID == shape.wrappedValue.id)
         let hitEnabled = isSel
         let hitPath = arrowCurveHitPath(p1: p1, p2: p2, pCtrl: pCtrl)
             .strokedPath(StrokeStyle(lineWidth: 28, lineCap: .round, lineJoin: .round))
 
         ZStack(alignment: .topLeading) {
+            Color.clear
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .allowsHitTesting(false)
+
             hitPath
                 .fill(Color.white.opacity(0.001))
                 .contentShape(hitPath)
@@ -2381,14 +2358,13 @@ public struct NoteEditorView: View {
                 .onTapGesture {
                     selectedTextBoxID = nil
                     editingShapeLabelID = nil
-                    selectedShapeID = shapeID
+                    selectedShapeID = shape.wrappedValue.id
                 }
                 .gesture(
                     DragGesture(minimumDistance: 4, coordinateSpace: .named("EditorCanvasSpace"))
                         .onChanged { value in
-                            let currentShape = document.shapes.first(where: { $0.id == shapeID }) ?? shape
-                            guard (activeTool == .shapes || isSel), !currentShape.isLocked else { return }
-                            selectedShapeID = shapeID
+                            guard (activeTool == .shapes || isSel), !shape.wrappedValue.isLocked else { return }
+                            selectedShapeID = shape.wrappedValue.id
                             selectedTextBoxID = nil
                             if arrowDragStart == nil {
                                 pushUndoSnapshot()
@@ -2396,16 +2372,16 @@ public struct NoteEditorView: View {
                             }
                             if let base = arrowDragStart {
                                 let delta = Vec2(Double(value.translation.width / viewport.zoom), Double(value.translation.height / viewport.zoom))
-                                liveArrowTransform = (shapeID, base.start + delta, base.end + delta, base.control.map { $0 + delta })
+                                liveArrowTransform = (shape.wrappedValue.id, base.start + delta, base.end + delta, base.control.map { $0 + delta })
                             }
                         }
                         .onEnded { _ in
-                            commitDirectArrowTransform(shapeID: shapeID)
+                            commitDirectArrowTransform(shapeID: shape.wrappedValue.id)
                         }
                 )
 
             if isSel {
-                if shape.isLocked {
+                if shape.wrappedValue.isLocked {
                     Image(systemName: "lock.fill")
                         .font(.system(size: 11, weight: .bold))
                         .foregroundStyle(.white)
@@ -2422,9 +2398,9 @@ public struct NoteEditorView: View {
                     .stroke(palette.accentBlue.opacity(0.45), style: StrokeStyle(lineWidth: 1.2, dash: [4, 4]))
                     .allowsHitTesting(false)
 
-                    arrowEndpointKnob(shapeID: shapeID, isStart: true, position: p1, curStart: baseStart, curEnd: baseEnd, curCtrl: baseCtrl)
-                    arrowEndpointKnob(shapeID: shapeID, isStart: false, position: p2, curStart: baseStart, curEnd: baseEnd, curCtrl: baseCtrl)
-                    arrowBendKnob(shapeID: shapeID, position: pMid, curStart: baseStart, curEnd: baseEnd, curCtrl: baseCtrl)
+                    arrowEndpointKnob(shape: shape, isStart: true, position: p1, curStart: baseStart, curEnd: baseEnd, curCtrl: baseCtrl)
+                    arrowEndpointKnob(shape: shape, isStart: false, position: p2, curStart: baseStart, curEnd: baseEnd, curCtrl: baseCtrl)
+                    arrowBendKnob(shape: shape, position: pMid, curStart: baseStart, curEnd: baseEnd, curCtrl: baseCtrl)
                 }
             }
         }
@@ -2432,7 +2408,7 @@ public struct NoteEditorView: View {
 
     @ViewBuilder
     private func arrowEndpointKnob(
-        shapeID: UUID,
+        shape: Binding<ShapeObject>,
         isStart: Bool,
         position: CGPoint,
         curStart: Vec2,
@@ -2456,10 +2432,10 @@ public struct NoteEditorView: View {
                         let delta = Vec2(Double(val.translation.width / viewport.zoom), Double(val.translation.height / viewport.zoom))
                         let nextS = isStart ? (base.start + delta) : base.start
                         let nextE = isStart ? base.end : (base.end + delta)
-                        liveArrowTransform = (shapeID, nextS, nextE, base.control)
+                        liveArrowTransform = (shape.wrappedValue.id, nextS, nextE, base.control)
                     }
                     .onEnded { _ in
-                        commitDirectArrowTransform(shapeID: shapeID)
+                        commitDirectArrowTransform(shapeID: shape.wrappedValue.id)
                     }
             )
             .position(x: position.x, y: position.y)
@@ -2467,7 +2443,7 @@ public struct NoteEditorView: View {
 
     @ViewBuilder
     private func arrowBendKnob(
-        shapeID: UUID,
+        shape: Binding<ShapeObject>,
         position: CGPoint,
         curStart: Vec2,
         curEnd: Vec2,
@@ -2485,12 +2461,11 @@ public struct NoteEditorView: View {
         .shadow(color: Color.black.opacity(0.22), radius: 3, y: 1)
         .contentShape(Circle().inset(by: -14))
         .onTapGesture(count: 2) {
-            guard let idx = document.shapes.firstIndex(where: { $0.id == shapeID }) else { return }
             pushUndoSnapshot()
-            document.shapes[idx].controlPoint = nil
-            let s = document.shapes[idx].lineStart ?? curStart
-            let e = document.shapes[idx].lineEnd ?? curEnd
-            document.shapes[idx].rect = arrowBoundingRect(start: s, end: e, control: nil)
+            shape.wrappedValue.controlPoint = nil
+            let s = shape.wrappedValue.lineStart ?? curStart
+            let e = shape.wrappedValue.lineEnd ?? curEnd
+            shape.wrappedValue.rect = arrowBoundingRect(start: s, end: e, control: nil)
             document.modifiedAt = Date()
             onSaveDocument(document)
         }
@@ -2510,10 +2485,10 @@ public struct NoteEditorView: View {
                     let nextCtrl: Vec2? = targetMid.distance(to: chordMid) <= snapTol
                         ? nil
                         : Vec2(targetMid.x * 2.0 - chordMid.x, targetMid.y * 2.0 - chordMid.y)
-                    liveArrowTransform = (shapeID, base.start, base.end, nextCtrl)
+                    liveArrowTransform = (shape.wrappedValue.id, base.start, base.end, nextCtrl)
                 }
                 .onEnded { _ in
-                    commitDirectArrowTransform(shapeID: shapeID)
+                    commitDirectArrowTransform(shapeID: shape.wrappedValue.id)
                 }
         )
         .position(x: position.x, y: position.y)
@@ -2521,63 +2496,9 @@ public struct NoteEditorView: View {
 
     // MARK: - Top / Bottom / Left / Right Floating Toolbar & Chrome
 
-    private var hasActiveToolbarSubTray: Bool {
-        switch activeTool {
-        case .pen, .fountain, .calligraphy, .pencil, .highlighter, .eraser, .shapes, .lasso, .tape, .pointer:
-            return true
-        default:
-            return false
-        }
-    }
-
-    private var hasContextualFloatingActionPill: Bool {
-        if let imgSelID = selectedImageID, document.images.contains(where: { $0.id == imgSelID }) { return true }
-        if let stSelID = selectedStickerID, document.stickers.contains(where: { $0.id == stSelID }) { return true }
-        if let embSelID = selectedMediaEmbedID, document.mediaEmbeds.contains(where: { $0.id == embSelID }) { return true }
-        if let pdfSelID = selectedWhiteboardPDFPageID,
-           document.layoutMode == .whiteboard,
-           document.pages.contains(where: { $0.id == pdfSelID && $0.pdfAssetFilename != nil }) { return true }
-        if let selID = selectedShapeID, document.shapes.contains(where: { $0.id == selID }), editingShapeLabelID == nil { return true }
-        if let boxSelID = selectedTextBoxID, document.textBoxes.contains(where: { $0.id == boxSelID }), editingTextBoxID == nil { return true }
-        if hasLassoSelection { return true }
-        if shouldShowNewNoteQuickBar { return true }
-        return false
-    }
-
-    @ViewBuilder
-    private var contextualFloatingActionPill: some View {
-        if let imgSelID = selectedImageID, document.images.contains(where: { $0.id == imgSelID }) {
-            imageSelectedActionPill(imageID: imgSelID)
-        } else if let stSelID = selectedStickerID, document.stickers.contains(where: { $0.id == stSelID }) {
-            stickerSelectedActionPill(stickerID: stSelID)
-        } else if let embSelID = selectedMediaEmbedID, document.mediaEmbeds.contains(where: { $0.id == embSelID }) {
-            mediaEmbedSelectedActionPill(embedID: embSelID)
-        } else if let pdfSelID = selectedWhiteboardPDFPageID,
-                  document.layoutMode == .whiteboard,
-                  document.pages.contains(where: { $0.id == pdfSelID && $0.pdfAssetFilename != nil }) {
-            whiteboardPDFSelectedActionPill(pageID: pdfSelID)
-        } else if let selID = selectedShapeID, document.shapes.contains(where: { $0.id == selID }), editingShapeLabelID == nil {
-            shapeSelectedActionPill(shapeID: selID)
-        } else if let boxSelID = selectedTextBoxID, document.textBoxes.contains(where: { $0.id == boxSelID }), editingTextBoxID == nil {
-            textBoxSelectedActionPill(boxID: boxSelID)
-        } else if hasLassoSelection {
-            lassoActionPill
-        } else if shouldShowNewNoteQuickBar {
-            newNoteQuickBar
-        }
-    }
-
     private func editorChromeLayer(containerSize: CGSize) -> some View {
         let isEditingRichText = (editingTextBoxID != nil || editingShapeLabelID != nil)
-        let isVerticalDock = (settings.toolbarDock == .left || settings.toolbarDock == .right)
-        let topDockNeedsSecondRow = (settings.toolbarDock == .top && containerSize.width < 680)
-        let isBottomDockOverlapZoom = (
-            settings.toolbarDock == .bottom &&
-            (containerSize.width < 1040 || (document.layoutMode == .singlePage && containerSize.width < 1120))
-        )
-        let verticalDockClearance: CGFloat = hasActiveToolbarSubTray ? 132 : 76
-        let pillLeadingClearance: CGFloat = settings.toolbarDock == .left ? verticalDockClearance : 16
-        let pillTrailingClearance: CGFloat = settings.toolbarDock == .right ? verticalDockClearance : 16
+        let isBottomDockOverlapZoom = (settings.toolbarDock == .bottom && containerSize.width < 840)
 
         return ZStack {
             // 4 Translucent Edge Drop Zones shown while dragging the dockable toolbar
@@ -2620,11 +2541,10 @@ public struct NoteEditorView: View {
                                 .overlay(Circle().stroke(palette.pillBorder, lineWidth: 1))
                         }
                     }
-                    .layoutPriority(1)
 
                     Spacer(minLength: 4)
 
-                    if settings.toolbarDock == .top && !topDockNeedsSecondRow {
+                    if settings.toolbarDock == .top {
                         floatingToolbar(containerSize: containerSize)
                     }
 
@@ -2740,52 +2660,43 @@ public struct NoteEditorView: View {
                     .background(palette.pillBackground, in: Capsule())
                     .overlay(Capsule().stroke(palette.pillBorder, lineWidth: 1))
                     .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
-                    .layoutPriority(1)
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 12)
 
-                if topDockNeedsSecondRow {
-                    floatingToolbar(containerSize: containerSize)
-                        .padding(.horizontal, 12)
-                }
-
                 if showInNoteSearch {
-                    inNoteSearchPanel
-                        .padding(.leading, pillLeadingClearance)
-                        .padding(.trailing, pillTrailingClearance)
+                    inNoteSearchPanel.padding(.horizontal, 24)
                 }
 
                 if audioManager.isRecording || !document.audioTracks.isEmpty {
                     audioBarPill
-                        .padding(.leading, pillLeadingClearance)
-                        .padding(.trailing, pillTrailingClearance)
                 }
 
                 Spacer()
 
-                // Contextual action bars (Image / Shape / Text Box / Lasso / Empty Note Quick Setup) — bounded cleanly against side docks and narrow Split View widths
-                if hasContextualFloatingActionPill {
-                    let contextualPillMaxWidth = max(200, containerSize.width - (isVerticalDock ? (pillLeadingClearance + pillTrailingClearance) : 24))
-                    Group {
-                        if contextualPillMaxWidth < 680 {
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                contextualFloatingActionPill
-                                    .padding(.horizontal, 4)
-                            }
-                            .frame(maxWidth: contextualPillMaxWidth)
-                        } else {
-                            contextualFloatingActionPill
-                        }
-                    }
-                    .padding(.leading, isVerticalDock ? pillLeadingClearance : 12)
-                    .padding(.trailing, isVerticalDock ? pillTrailingClearance : 12)
-                    .transaction { $0.animation = nil }
+                // Contextual action bars (Image / Shape / Text Box / Lasso / Empty Note Quick Setup) — strictly UUID-safe!
+                if let imgSelID = selectedImageID, document.images.contains(where: { $0.id == imgSelID }) {
+                    imageSelectedActionPill(imageID: imgSelID)
+                } else if let stSelID = selectedStickerID, document.stickers.contains(where: { $0.id == stSelID }) {
+                    stickerSelectedActionPill(stickerID: stSelID)
+                } else if let embSelID = selectedMediaEmbedID, document.mediaEmbeds.contains(where: { $0.id == embSelID }) {
+                    mediaEmbedSelectedActionPill(embedID: embSelID)
+                } else if let pdfSelID = selectedWhiteboardPDFPageID,
+                          document.layoutMode == .whiteboard,
+                          document.pages.contains(where: { $0.id == pdfSelID && $0.pdfAssetFilename != nil }) {
+                    whiteboardPDFSelectedActionPill(pageID: pdfSelID)
+                } else if let selID = selectedShapeID, document.shapes.contains(where: { $0.id == selID }), editingShapeLabelID == nil {
+                    shapeSelectedActionPill(shapeID: selID)
+                } else if let boxSelID = selectedTextBoxID, document.textBoxes.contains(where: { $0.id == boxSelID }), editingTextBoxID == nil {
+                    textBoxSelectedActionPill(boxID: boxSelID)
+                } else if hasLassoSelection {
+                    lassoActionPill
+                } else if shouldShowNewNoteQuickBar {
+                    newNoteQuickBar
                 }
 
-                // Single-row flush bottom baseline (`floatingToolbar` sits right at the bottom edge with zero dead space; `zoomPillControl` shifts cleanly when overlapped)
+                // Single-row flush bottom baseline (`floatingToolbar` sits right at the bottom edge with zero dead space; `zoomPillControl` tucks into bottom-right)
                 ZStack(alignment: .bottom) {
-                    let bottomOverlapOffset: CGFloat = isBottomDockOverlapZoom ? (hasActiveToolbarSubTray ? 108 : 60) : 0
                     HStack {
                         if document.layoutMode == .singlePage {
                             HStack(spacing: 8) {
@@ -2811,12 +2722,11 @@ public struct NoteEditorView: View {
                             .padding(.vertical, 5)
                             .background(palette.pillBackground, in: Capsule())
                             .overlay(Capsule().stroke(palette.pillBorder, lineWidth: 1))
-                            .padding(.bottom, bottomOverlapOffset)
                         }
 
                         Spacer()
                         zoomPillControl
-                            .padding(.bottom, bottomOverlapOffset)
+                            .padding(.bottom, isBottomDockOverlapZoom ? 104 : 0)
                     }
                     .padding(.horizontal, 16)
 
@@ -2826,7 +2736,7 @@ public struct NoteEditorView: View {
                 }
                 .padding(.bottom, isEditingRichText ? 6 : 8)
 
-                // Full-width Bottom Text Formatting Bar (strictly UUID-safe -> zero index crashes!)
+                // Full-width Notability Bottom Text Formatting Bar (strictly UUID-safe -> zero index crashes!)
                 if let editID = editingTextBoxID, document.textBoxes.contains(where: { $0.id == editID }) {
                     fullWidthTextFormattingBar(boxID: editID)
                 } else if let shapeEditID = editingShapeLabelID, document.shapes.contains(where: { $0.id == shapeEditID }) {
@@ -2840,7 +2750,7 @@ public struct NoteEditorView: View {
                     floatingToolbar(containerSize: containerSize)
                         .padding(.leading, 12)
                         .padding(.top, 64)
-                        .padding(.bottom, 58)
+                        .padding(.bottom, 54)
                     Spacer()
                 }
             } else if settings.toolbarDock == .right {
@@ -2849,7 +2759,7 @@ public struct NoteEditorView: View {
                     floatingToolbar(containerSize: containerSize)
                         .padding(.trailing, 12)
                         .padding(.top, 64)
-                        .padding(.bottom, 58)
+                        .padding(.bottom, 54)
                 }
             }
 
@@ -3143,7 +3053,7 @@ public struct NoteEditorView: View {
         .buttonStyle(.plain)
     }
 
-    /// Floating Shape Capsule Menu
+    /// Notability floating Shape Capsule Menu (`ScreenRecording_12-04-2026 23-32-08_1.mp4`)
     private func shapeSelectedActionPill(shapeID: UUID) -> some View {
         let currentIdx = document.shapes.firstIndex(where: { $0.id == shapeID })
         let shape = currentIdx.map { document.shapes[$0] }
@@ -3168,7 +3078,8 @@ public struct NoteEditorView: View {
                 Button("Triangle") { if let i = document.shapes.firstIndex(where: { $0.id == shapeID }) { updateShapeKind(at: i, kind: .triangle, sides: nil, cornerRadius: 0) } }
                 Button("Diamond") { if let i = document.shapes.firstIndex(where: { $0.id == shapeID }) { updateShapeKind(at: i, kind: .diamond, sides: nil, cornerRadius: 0) } }
                 Button("Star") { if let i = document.shapes.firstIndex(where: { $0.id == shapeID }) { updateShapeKind(at: i, kind: .star, sides: nil, cornerRadius: 0) } }
-                Section("Polygon Sides") {
+                Divider()
+                Menu("Polygon Sides") {
                     ForEach([5, 6, 7, 8], id: \.self) { sides in
                         Button("\(sides) Sides") { if let i = document.shapes.firstIndex(where: { $0.id == shapeID }) { updateShapeKind(at: i, kind: .hexagon, sides: sides, cornerRadius: 0) } }
                     }
@@ -3616,7 +3527,7 @@ public struct NoteEditorView: View {
         onSaveDocument(document)
     }
 
-    /// Floating Text Box Capsule Menu — strictly UUID-safe (zero index-out-of-range crashes!)
+    /// Notability floating Text Box Capsule Menu — strictly UUID-safe (zero index-out-of-range crashes!)
     private func textBoxSelectedActionPill(boxID: UUID) -> some View {
         let currentBox = document.textBoxes.first(where: { $0.id == boxID })
         let hasWideFlow = (currentBox?.rect.width ?? 0) > 340
@@ -4206,7 +4117,7 @@ public struct NoteEditorView: View {
         !lassoSelectedPDFPageIDs.isEmpty
     }
 
-    /// Floating Lasso Capsule Menu with `+` / `−` selection modes
+    /// Notability floating Lasso Capsule Menu (`ScreenRecording_12-04-2026 23-45-43_1.mp4`) + Photoshop `+` / `−` selection modes
     private var lassoActionPill: some View {
         HStack(spacing: 8) {
             // 1. Add (+) / Subtract (−) selection modes (works INSIDE or OUTSIDE current selection!)
@@ -6328,13 +6239,7 @@ public struct NoteEditorView: View {
                 selectedStickerID = nil
                 selectedMediaEmbedID = nil
                 clearLassoSelection()
-                showShapeActionFillPopover = false
-                showShapeActionStrokePopover = false
-                shapeDragStartRect = nil
-                shapeRotateStartAngle = nil
-                arrowDragStart = nil
                 selectedShapeID = shape.id
-                AppLogManager.shared.logSync(.info, category: "SHAPE", "Hold-to-Snap created \(shape.kind.rawValue) on page \(shape.pageIndex + 1)")
             }
             appendPageIfTouchedLastPage(pageIndex: rawStroke.pageIndex)
             document.modifiedAt = Date()
@@ -6398,13 +6303,7 @@ public struct NoteEditorView: View {
         selectedStickerID = nil
         selectedMediaEmbedID = nil
         clearLassoSelection()
-        showShapeActionFillPopover = false
-        showShapeActionStrokePopover = false
-        shapeDragStartRect = nil
-        shapeRotateStartAngle = nil
-        arrowDragStart = nil
         selectedShapeID = shape.id
-        AppLogManager.shared.logSync(.info, category: "SHAPE", "Hold-to-Snap committed line on page \(pageIndex + 1)")
         appendPageIfTouchedLastPage(pageIndex: pageIndex)
         document.modifiedAt = Date()
         onSaveDocument(document)
@@ -7711,7 +7610,6 @@ private struct InkCanvasViewRepresentable: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> InkCanvasView {
-        AppLogManager.shared.logSync(.info, category: "CANVAS", "Creating InkCanvasView")
         let canvas = InkCanvasView(frame: .zero)
         canvas.interactionDelegate = context.coordinator
         canvas.spatialIndex = spatialIndex

@@ -93,7 +93,7 @@ public final class VeritasLibraryStore: @unchecked Sendable {
             return loaded
         }
 
-        // Bootstrap starter workspace for first launch
+        // Bootstrap first-launch library matching Notability 16.15 starter workspace
         let welcomeSubject = LibrarySubject(name: "Welcome", colorHex: "#D33157", sortOrder: 0)
         var welcomeBoard = VeritasDocument(
             title: "Welcome Whiteboard",
@@ -174,7 +174,7 @@ public final class VeritasLibraryStore: @unchecked Sendable {
         }
     }
 
-    /// Encodes and persists large notes off the main thread so 3,500+ stroke editing never freezes the UI.
+    /// Encodes and persists large notes off the main thread so 3,500+ stroke `.ntb` editing never freezes the UI.
     public func scheduleSaveDocument(_ document: VeritasDocument, debounce: TimeInterval = 0.30) {
         let docID = document.id
         let url = noteURL(for: docID)
@@ -227,7 +227,7 @@ public final class VeritasLibraryStore: @unchecked Sendable {
         return [
             InkStroke(
                 tool: .fountain,
-                color: .veritasBlue,
+                color: .notabilityBlue,
                 baseWidth: 3.1875,
                 segments: segs
             )
