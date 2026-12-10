@@ -17,12 +17,34 @@ public final class VeritasFingerModifierTracker: ObservableObject {
     private weak var attachedWindow: UIWindow?
     private var modifierRecognizer: WindowModifierRecognizer?
     private var lastReportedShift = false
+    private var lastShiftHeldAt: Date = .distantPast
 
     public var isShiftHeld: Bool {
         pruneEndedTouches()
         let directCount = activeDirectTouches.allObjects.count
         let pencilCount = activePencilTouches.allObjects.count
-        return (pencilCount > 0 && directCount >= 1) || directCount >= 2
+        let active = (pencilCount > 0 && directCount >= 1) || directCount >= 2
+        if active {
+            lastShiftHeldAt = Date()
+        }
+        return active
+    }
+
+    /// Evaluates Shift lock at stroke/drag lift-off so releasing the Pencil (with or without
+    /// simultaneously lifting the holding finger) never snaps the shape back to unconstrained geometry.
+    public func isShiftHeldForCommit(endingTouch: UITouch? = nil, graceSeconds: TimeInterval = 0.14) -> Bool {
+        if isShiftHeld { return true }
+        pruneEndedTouches()
+        let activeDirect = activeDirectTouches.allObjects
+        if let ending = endingTouch {
+            if ending.type == .pencil && !activeDirect.isEmpty {
+                return true
+            }
+            if ending.type == .direct && activeDirect.contains(where: { $0 !== ending }) {
+                return true
+            }
+        }
+        return Date().timeIntervalSince(lastShiftHeldAt) <= graceSeconds
     }
 
     private init() {}
@@ -76,6 +98,7 @@ public final class VeritasFingerModifierTracker: ObservableObject {
     }
 
     fileprivate func handleTouchesEnded(_ touches: Set<UITouch>, event: UIEvent?) {
+        _ = isShiftHeld
         for t in touches {
             activePencilTouches.remove(t)
             activeDirectTouches.remove(t)
@@ -582,7 +605,6 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
     }
 
     public override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        VeritasFingerModifierTracker.shared.handleTouchesEnded(touches, event: event)
         holdSnapWorkItem?.cancel()
         holdSnapWorkItem = nil
         holdFillWorkItem?.cancel()
@@ -591,12 +613,16 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
         if let pencil = activePencilTouch, touches.contains(pencil) {
             endDrawingTouch(pencil, event: event)
             activePencilTouch = nil
+            VeritasFingerModifierTracker.shared.handleTouchesEnded(touches, event: event)
             return
         }
         if let direct = activeFingerDrawTouch, touches.contains(direct) {
             endDrawingTouch(direct, event: event)
             activeFingerDrawTouch = nil
+            VeritasFingerModifierTracker.shared.handleTouchesEnded(touches, event: event)
+            return
         }
+        VeritasFingerModifierTracker.shared.handleTouchesEnded(touches, event: event)
     }
 
     public override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -901,7 +927,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
         if let holdLine = activeHoldLine {
             let rawEnd = samples.last?.position ?? holdLine.end
             var finalEnd = holdLine.sheetBounds.map { clampPoint(rawEnd, to: $0) } ?? rawEnd
-            if VeritasFingerModifierTracker.shared.isShiftHeld {
+            if VeritasFingerModifierTracker.shared.isShiftHeldForCommit(endingTouch: touch) {
                 finalEnd = VeritasShapeConstraintHelper.snapEndpoint45(
                     from: holdLine.start,
                     to: finalEnd,
@@ -994,7 +1020,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
             shapePreviewLayer.path = nil
             if let start = shapeStartPoint, let rawEnd = samples.last?.position ?? shapeCurrentPoint {
                 let clampedEnd = sheetBounds.map { clampPoint(rawEnd, to: $0) } ?? rawEnd
-                let end = VeritasFingerModifierTracker.shared.isShiftHeld
+                let end = VeritasFingerModifierTracker.shared.isShiftHeldForCommit(endingTouch: touch)
                     ? VeritasShapeConstraintHelper.constrainedBoxEnd(
                         kind: activeShapeKind,
                         start: start,

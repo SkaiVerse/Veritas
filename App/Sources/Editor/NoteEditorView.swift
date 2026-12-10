@@ -1811,7 +1811,7 @@ public struct NoteEditorView: View {
                         } else {
                             nh = max(96, base.height + dy)
                         }
-                        if VeritasFingerModifierTracker.shared.isShiftHeld {
+                        if VeritasFingerModifierTracker.shared.isShiftHeldForCommit(graceSeconds: 0.14) {
                             let aspect = base.height / max(base.width, 1.0)
                             let drivenW = max(140.0, max(nw, nh / max(aspect, 0.1)))
                             let drivenH = max(96.0, drivenW * aspect)
@@ -2513,7 +2513,7 @@ public struct NoteEditorView: View {
                             if spec.4 { newW = max(20, base.width + dx) }
                             if spec.5 { newH = max(20, base.height + dy) }
 
-                            if VeritasFingerModifierTracker.shared.isShiftHeld {
+                            if VeritasFingerModifierTracker.shared.isShiftHeldForCommit(graceSeconds: 0.14) {
                                 let specResult = Self.constrainedShapeAspectAndVertices(for: currentShape, base: base)
                                 let aspect = specResult.aspect
                                 let movesX = spec.2 || spec.4
@@ -2592,7 +2592,7 @@ public struct NoteEditorView: View {
                             // Snap strictly to 45 deg when Shift finger held, or lightly near 45 deg otherwise
                             let step = Double.pi / 4.0
                             let snapped = (rawAngle / step).rounded() * step
-                            if VeritasFingerModifierTracker.shared.isShiftHeld || abs(rawAngle - snapped) < 0.055 {
+                            if VeritasFingerModifierTracker.shared.isShiftHeldForCommit(graceSeconds: 0.14) || abs(rawAngle - snapped) < 0.055 {
                                 rawAngle = snapped
                             }
                             let baseRect = (liveShapeTransform?.id == shapeID) ? liveShapeTransform!.rect : currentShape.rect
@@ -2728,7 +2728,7 @@ public struct NoteEditorView: View {
                         let delta = Vec2(Double(val.translation.width / viewport.zoom), Double(val.translation.height / viewport.zoom))
                         var nextS = isStart ? (base.start + delta) : base.start
                         var nextE = isStart ? base.end : (base.end + delta)
-                        if VeritasFingerModifierTracker.shared.isShiftHeld {
+                        if VeritasFingerModifierTracker.shared.isShiftHeldForCommit(graceSeconds: 0.14) {
                             if isStart {
                                 nextS = VeritasShapeConstraintHelper.snapEndpoint45(from: nextE, to: nextS)
                             } else {

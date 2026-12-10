@@ -612,11 +612,11 @@ public struct PaperCanvasUnderlayView: View {
                 seed = seed &* 6364136223846793005 &+ 1442695040888963407
                 return Double((seed >> 33) & 0xFFFF) / 65535.0
             }
-            for _ in 0..<320 {
+            for _ in 0..<380 {
                 let px = rnd() * Double(tileSide)
                 let py = rnd() * Double(tileSide)
-                let a = 0.55 + 0.45 * rnd()
-                let rad = 0.42 + 0.62 * rnd()
+                let a = 0.26 + 0.58 * rnd()
+                let rad = 0.28 + 0.46 * rnd()
                 cg.setFillColor(UIColor(red: CGFloat(baseColor.r), green: CGFloat(baseColor.g), blue: CGFloat(baseColor.b), alpha: CGFloat(a)).cgColor)
                 cg.fillEllipse(in: CGRect(x: px - rad, y: py - rad, width: rad * 2, height: rad * 2))
             }

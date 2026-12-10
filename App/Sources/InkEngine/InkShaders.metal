@@ -111,31 +111,34 @@ fragment float4 inkFragmentShader(
     float alpha = uniforms.color.a * coverage;
 
     if (uniforms.toolKind > 1.5f && uniforms.toolKind < 2.5f) {
-        // High-contrast granular dry-graphite tooth + scattered dusty outer spray
+        // Fine realistic graphite grain: crisp concentrated tip upright -> soft feathery charcoal shading tilted
         float2 wp = in.worldPos;
         float2 wpR1 = float2(wp.x * 0.866025f - wp.y * 0.5f, wp.x * 0.5f + wp.y * 0.866025f);
         float2 wpR2 = float2(wp.x * 0.642788f + wp.y * 0.766044f, -wp.x * 0.766044f + wp.y * 0.642788f);
-        float gMacro = valueNoise(wp * 0.45f);
-        float gTooth = valueNoise(wpR1 * 0.95f + float2(5.1f, 9.7f));
-        float gMicro = valueNoise(wpR2 * 1.85f + float2(14.3f, 22.9f));
-        float speckA = hash21(floor(wp * 1.55f + float2(3.1f, 7.3f)));
-        float speckB = hash21(floor(wpR1 * 2.35f + float2(19.7f, 11.4f)));
+        float gMacro = valueNoise(wp * 0.95f);
+        float gTooth = valueNoise(wpR1 * 2.15f + float2(5.1f, 9.7f));
+        float gMicro = valueNoise(wpR2 * 4.10f + float2(14.3f, 22.9f));
+        float speckA = hash21(floor(wp * 2.60f + float2(3.1f, 7.3f)));
+        float speckB = hash21(floor(wpR1 * 3.80f + float2(19.7f, 11.4f)));
         float speckle = speckA * 0.55f + speckB * 0.45f;
-        float rawGrain = gTooth * 0.34f + gMicro * 0.28f + speckle * 0.24f + gMacro * 0.14f;
-        float paperGrain = clamp((rawGrain - 0.18f) / 0.60f, 0.0f, 1.0f);
+        float rawGrain = gTooth * 0.36f + gMicro * 0.32f + speckle * 0.22f + gMacro * 0.10f;
+        float paperGrain = clamp((rawGrain - 0.20f) / 0.56f, 0.0f, 1.0f);
 
         float tiltFactor = clamp((0.92f - in.altitude) / 0.68f, 0.0f, 1.0f);
-        float forceDensity = clamp(in.force * 0.68f + 0.32f, 0.18f, 1.0f);
+        float forceDensity = clamp(in.force * 0.68f + 0.32f, 0.22f, 1.0f);
 
-        float edgeWarp = clamp(edgeDist + (gMacro - 0.5f) * 0.30f, 0.0f, 1.0f);
-        float radialFade = pow(edgeWarp, mix(1.35f, 0.90f, tiltFactor));
-        float coreThreshold = mix(0.24f, 0.48f, tiltFactor) - (forceDensity - 0.5f) * 0.18f;
-        float threshold = mix(coreThreshold, 0.88f, radialFade);
-        float toothMask = smoothstep(threshold - 0.09f, threshold + 0.09f, paperGrain);
-        float rimDust = step(mix(0.68f, 0.58f, tiltFactor), speckB) * (1.0f - edgeDist) * 0.85f;
-        float grainAlpha = max(toothMask, rimDust * radialFade);
-        float crispGain = mix(0.96f, 0.72f, tiltFactor) * mix(0.62f, 1.0f, forceDensity);
-        alpha *= grainAlpha * crispGain;
+        // Upright: crisp textured core fading smoothly to dusty edges
+        float uprightEdge = smoothstep(0.42f, 0.98f, edgeDist);
+        float uprightCore = mix(0.52f, 1.0f, paperGrain);
+        float uprightRim = smoothstep(mix(0.22f, 0.72f, uprightEdge) - 0.10f, mix(0.22f, 0.72f, uprightEdge) + 0.10f, paperGrain);
+        float uprightAlpha = mix(uprightCore, uprightRim * 0.92f, uprightEdge) * 0.88f * mix(0.66f, 1.0f, forceDensity);
+
+        // Tilted: broad velvety charcoal shading across fine paper tooth with soft feathered borders
+        float shadedEdge = pow(max(0.0f, 1.0f - edgeDist), 0.72f);
+        float shadedTooth = smoothstep(0.16f, 0.86f, paperGrain * 0.82f + speckA * 0.18f);
+        float shadedAlpha = shadedEdge * mix(0.24f, 0.95f, shadedTooth) * 0.56f * mix(0.52f, 1.0f, forceDensity);
+
+        alpha *= mix(uprightAlpha, shadedAlpha, tiltFactor);
     }
 
     return float4(uniforms.color.rgb * alpha, alpha);
