@@ -235,6 +235,7 @@ public struct PencilSqueezeArchMenu: View {
                     selectedRGBA: activeColorBinding,
                     defaultAlpha: activeTool == .highlighter ? 0.42 : 1.0,
                     palette: palette,
+                    maxHeight: panelH,
                     displaySwatchColor: { displaySwatchColor($0) },
                     onPickedCustomColor: { onColorPickCustom($0) },
                     onClose: {
@@ -819,6 +820,7 @@ private struct VeritasArchColorsPanelView: View {
     @Binding var selectedRGBA: ColorRGBA
     let defaultAlpha: Double
     let palette: VeritasThemePalette
+    let maxHeight: CGFloat
     let displaySwatchColor: (ColorRGBA) -> ColorRGBA
     let onPickedCustomColor: (Color) -> Void
     let onClose: () -> Void
@@ -837,9 +839,12 @@ private struct VeritasArchColorsPanelView: View {
     ]
 
     var body: some View {
-        ViewThatFits(in: .vertical) {
-            panelContent
-            ScrollView(.vertical, showsIndicators: false) {
+        Group {
+            if maxHeight < 420 {
+                ScrollView(.vertical, showsIndicators: false) {
+                    panelContent
+                }
+            } else {
                 panelContent
             }
         }

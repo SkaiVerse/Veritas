@@ -2505,6 +2505,20 @@ public struct NoteEditorView: View {
         }
     }
 
+    private var hasContextualFloatingActionPill: Bool {
+        if let imgSelID = selectedImageID, document.images.contains(where: { $0.id == imgSelID }) { return true }
+        if let stSelID = selectedStickerID, document.stickers.contains(where: { $0.id == stSelID }) { return true }
+        if let embSelID = selectedMediaEmbedID, document.mediaEmbeds.contains(where: { $0.id == embSelID }) { return true }
+        if let pdfSelID = selectedWhiteboardPDFPageID,
+           document.layoutMode == .whiteboard,
+           document.pages.contains(where: { $0.id == pdfSelID && $0.pdfAssetFilename != nil }) { return true }
+        if let selID = selectedShapeID, document.shapes.contains(where: { $0.id == selID }), editingShapeLabelID == nil { return true }
+        if let boxSelID = selectedTextBoxID, document.textBoxes.contains(where: { $0.id == boxSelID }), editingTextBoxID == nil { return true }
+        if hasLassoSelection { return true }
+        if shouldShowNewNoteQuickBar { return true }
+        return false
+    }
+
     @ViewBuilder
     private var contextualFloatingActionPill: some View {
         if let imgSelID = selectedImageID, document.images.contains(where: { $0.id == imgSelID }) {
@@ -2581,7 +2595,7 @@ public struct NoteEditorView: View {
                                 .overlay(Circle().stroke(palette.pillBorder, lineWidth: 1))
                         }
                     }
-                    .fixedSize()
+                    .layoutPriority(1)
 
                     Spacer(minLength: 4)
 
@@ -2701,7 +2715,7 @@ public struct NoteEditorView: View {
                     .background(palette.pillBackground, in: Capsule())
                     .overlay(Capsule().stroke(palette.pillBorder, lineWidth: 1))
                     .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
-                    .fixedSize()
+                    .layoutPriority(1)
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 12)
@@ -2726,17 +2740,22 @@ public struct NoteEditorView: View {
                 Spacer()
 
                 // Contextual action bars (Image / Shape / Text Box / Lasso / Empty Note Quick Setup) — bounded cleanly against side docks and narrow Split View widths
-                let contextualPillMaxWidth = max(200, containerSize.width - (isVerticalDock ? (pillLeadingClearance + pillTrailingClearance) : 24))
-                ViewThatFits(in: .horizontal) {
-                    contextualFloatingActionPill
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        contextualFloatingActionPill
-                            .padding(.horizontal, 4)
+                if hasContextualFloatingActionPill {
+                    let contextualPillMaxWidth = max(200, containerSize.width - (isVerticalDock ? (pillLeadingClearance + pillTrailingClearance) : 24))
+                    Group {
+                        if contextualPillMaxWidth < 680 {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                contextualFloatingActionPill
+                                    .padding(.horizontal, 4)
+                            }
+                            .frame(maxWidth: contextualPillMaxWidth)
+                        } else {
+                            contextualFloatingActionPill
+                        }
                     }
-                    .frame(maxWidth: contextualPillMaxWidth)
+                    .padding(.leading, isVerticalDock ? pillLeadingClearance : 12)
+                    .padding(.trailing, isVerticalDock ? pillTrailingClearance : 12)
                 }
-                .padding(.leading, isVerticalDock ? pillLeadingClearance : 12)
-                .padding(.trailing, isVerticalDock ? pillTrailingClearance : 12)
 
                 // Single-row flush bottom baseline (`floatingToolbar` sits right at the bottom edge with zero dead space; `zoomPillControl` shifts cleanly when overlapped)
                 ZStack(alignment: .bottom) {
@@ -7655,6 +7674,7 @@ private struct InkCanvasViewRepresentable: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> InkCanvasView {
+        AppLogManager.shared.logSync(.info, category: "CANVAS", "Creating InkCanvasView")
         let canvas = InkCanvasView(frame: .zero)
         canvas.interactionDelegate = context.coordinator
         canvas.spatialIndex = spatialIndex

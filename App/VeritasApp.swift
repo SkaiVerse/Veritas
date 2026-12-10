@@ -75,6 +75,11 @@ public struct VeritasApp: App {
                             get: { isEditingNote ? editorDocument : nil },
                             set: { newDoc in
                                 if let newDoc {
+                                    AppLogManager.shared.logSync(
+                                        .info,
+                                        category: "NAV",
+                                        "Opening note '\(newDoc.title)' (mode=\(newDoc.layoutMode.rawValue), pages=\(newDoc.pages.count), strokes=\(newDoc.strokes.count))"
+                                    )
                                     editorDocument = newDoc
                                     isEditingNote = true
                                 } else {

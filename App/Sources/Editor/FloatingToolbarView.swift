@@ -1266,19 +1266,19 @@ public struct FloatingToolbarView: View {
         selectedValue: Binding<Double>,
         onClose: @escaping () -> Void
     ) -> some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 6) {
-                twelveSizeDotButtons(sizes: sizes, selectedValue: selectedValue, onClose: onClose)
+        Group {
+            if containerSize.width < 560 {
+                LazyVGrid(columns: Array(repeating: GridItem(.fixed(34), spacing: 6), count: 6), spacing: 6) {
+                    twelveSizeDotButtons(sizes: sizes, selectedValue: selectedValue, onClose: onClose)
+                }
+            } else {
+                HStack(spacing: 6) {
+                    twelveSizeDotButtons(sizes: sizes, selectedValue: selectedValue, onClose: onClose)
+                }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-
-            LazyVGrid(columns: Array(repeating: GridItem(.fixed(34), spacing: 6), count: 6), spacing: 6) {
-                twelveSizeDotButtons(sizes: sizes, selectedValue: selectedValue, onClose: onClose)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
     }
 
     @ViewBuilder
