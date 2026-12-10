@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import DocumentModel
 import InkEngineMath
+import SearchCore
 
 @main
 public struct VeritasApp: App {
