@@ -129,15 +129,21 @@ public final class AppLogManager: @unchecked Sendable {
                 _ = Darwin.sigaltstack(&ss, nil)
             }
 
+            typealias CSigactionFn = @convention(c) (Int32, UnsafePointer<sigaction>?, UnsafeMutablePointer<sigaction>?) -> Int32
+            let sigactionSym = Darwin.dlsym(UnsafeMutableRawPointer(bitPattern: -2), "sigaction")
+            let sigactionFn: CSigactionFn? = sigactionSym.map { unsafeBitCast($0, to: CSigactionFn.self) }
+
+            let actPtr = UnsafeMutablePointer<sigaction>.allocate(capacity: 1)
+            defer { actPtr.deallocate() }
+            memset(actPtr, 0, MemoryLayout<sigaction>.stride)
+            actPtr.pointee.__sigaction_u.__sa_handler = veritasSignalHandler
+            actPtr.pointee.sa_flags = SA_ONSTACK | SA_RESETHAND
+
             for sig in [SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP] {
-                let actPtr = UnsafeMutablePointer<sigaction>.allocate(capacity: 1)
-                defer { actPtr.deallocate() }
-                memset(actPtr, 0, MemoryLayout<sigaction>.stride)
-                actPtr.pointee.__sigaction_u.__sa_handler = veritasSignalHandler
-                actPtr.pointee.sa_flags = SA_ONSTACK | SA_RESETHAND
-                if Darwin.sigaction(sig, actPtr, nil) != 0 {
-                    Darwin.signal(sig, veritasSignalHandler)
+                if let sigactionFn, sigactionFn(sig, actPtr, nil) == 0 {
+                    continue
                 }
+                Darwin.signal(sig, veritasSignalHandler)
             }
         }
 
