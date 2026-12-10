@@ -12,8 +12,6 @@ public struct ToolbarToolStyleState {
     public var highlighterColor: ColorRGBA = .highlighterYellow
     public var highlighterWidth: Double = 15.9375
     public var dashPattern: InkDashPattern = .solid
-    public var penPressureSensitive: Bool = false
-    public var pencilPressureSensitive: Bool = true
     public var calligraphyAngleDegrees: Double = 45.0
 
     // Shapes
@@ -1137,34 +1135,15 @@ public struct FloatingToolbarView: View {
     // MARK: - Popovers Matching Tools.mp4 & Tape Video
 
     private var styleAndStabilizationPopover: some View {
-        let isPencilTool = (activeTool == .pencil)
-        let supportsPressure = (activeTool != .highlighter && activeTool != .shapes)
-        let currentPressure = isPencilTool ? styleState.pencilPressureSensitive : styleState.penPressureSensitive
-
-        return VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 12) {
             Text("Style")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
 
-            if supportsPressure {
-                HStack(spacing: 8) {
-                    styleLineModeChip(isPressure: false, pattern: .solid, active: styleState.dashPattern == .solid && !currentPressure) {
-                        styleState.dashPattern = .solid
-                        if isPencilTool { styleState.pencilPressureSensitive = false } else { styleState.penPressureSensitive = false }
-                    }
-                    styleLineModeChip(isPressure: true, pattern: .solid, active: styleState.dashPattern == .solid && currentPressure) {
-                        styleState.dashPattern = .solid
-                        if isPencilTool { styleState.pencilPressureSensitive = true } else { styleState.penPressureSensitive = true }
-                    }
-                    dashStyleChip(.dashed, title: "Dashed")
-                    dashStyleChip(.dotted, title: "Dotted")
-                }
-            } else {
-                HStack(spacing: 8) {
-                    dashStyleChip(.solid, title: "Solid")
-                    dashStyleChip(.dashed, title: "Dashed")
-                    dashStyleChip(.dotted, title: "Dotted")
-                }
+            HStack(spacing: 8) {
+                dashStyleChip(.solid, title: "Solid")
+                dashStyleChip(.dashed, title: "Dashed")
+                dashStyleChip(.dotted, title: "Dotted")
             }
 
             Divider()
@@ -1187,36 +1166,7 @@ public struct FloatingToolbarView: View {
             }
         }
         .padding(14)
-        .frame(width: 280)
-    }
-
-    private func styleLineModeChip(isPressure: Bool, pattern: InkDashPattern, active: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 4) {
-                Canvas { ctx, sz in
-                    let cy = sz.height * 0.5
-                    if isPressure {
-                        var p = Path()
-                        p.move(to: CGPoint(x: 4, y: cy))
-                        p.addCurve(to: CGPoint(x: sz.width - 4, y: cy), control1: CGPoint(x: sz.width * 0.33, y: 4), control2: CGPoint(x: sz.width * 0.66, y: sz.height - 4))
-                        ctx.stroke(p, with: .foreground, style: StrokeStyle(lineWidth: 2.6, lineCap: .round))
-                    } else {
-                        var p = Path()
-                        p.move(to: CGPoint(x: 4, y: sz.height - 5))
-                        p.addLine(to: CGPoint(x: sz.width - 4, y: 5))
-                        ctx.stroke(p, with: .foreground, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
-                    }
-                }
-                .frame(width: 34, height: 18)
-                Text(isPressure ? "Pressure" : "Solid")
-                    .font(.caption2.weight(.medium))
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(active ? Color.blue.opacity(0.20) : Color.secondary.opacity(0.12)))
-            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(active ? Color.blue : Color.clear, lineWidth: 1.5))
-        }
-        .buttonStyle(.plain)
+        .frame(width: 265)
     }
 
     private func dashStyleChip(_ pattern: InkDashPattern, title: String) -> some View {

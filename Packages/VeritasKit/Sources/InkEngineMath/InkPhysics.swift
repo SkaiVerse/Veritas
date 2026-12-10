@@ -4,19 +4,6 @@ import DocumentModel
 // MARK: - Notability-Calibrated Stroke Width Physics
 
 public enum InkWidthPhysics {
-    /// Smoothly maps Apple Pencil `UITouch.force` (neutral ~1.0) to a dynamic width multiplier (~0.42x...1.78x).
-    public static func pressureWidthMultiplier(force: Double, exponent: Double = 1.0) -> Double {
-        let cf = min(max(force, 0.05), 3.2)
-        let exp = min(max(exponent, 0.45), 2.2)
-        if cf <= 1.0 {
-            let u = min(max((cf - 0.12) / 0.88, 0.0), 1.0)
-            return 0.42 + 0.58 * pow(u, 0.82 * exp)
-        } else {
-            let u = min(max((cf - 1.0) / 1.80, 0.0), 1.0)
-            return 1.0 + 0.78 * pow(u, 0.82 * exp)
-        }
-    }
-
     /// Computes stroke width in canvas points for a sample using exact Notability curves + calibration overrides.
     public static func computeWidth(
         tool: InkToolKind,
@@ -27,16 +14,10 @@ public enum InkWidthPhysics {
         azimuth: Double,
         tangentAngle: Double,
         nibAngle: Double,
-        preset: InkCalibrationPreset,
-        usePressure: Bool? = nil
+        preset: InkCalibrationPreset
     ) -> Double {
-        let effectiveForce = (usePressure == false) ? 1.0 : force
         switch tool {
         case .pen:
-            if usePressure == true {
-                let pm = pressureWidthMultiplier(force: effectiveForce, exponent: preset.pressureExponent)
-                return max(0.35, baseWidth * pm)
-            }
             // Ballpoint: uniform line width
             return baseWidth
 
@@ -58,30 +39,22 @@ public enum InkWidthPhysics {
             let vNorm = min(max((velocity * speedGain) / max(preset.velocityReferenceCeiling, 50.0), 0.0), 1.0)
             let velocityMultiplier = maxS + (minR - maxS) * vNorm
 
-            // Neutral pressure (force = 1.0) maps to 1.0x; explicit Pressure toggle enables responsive 0.42x..1.78x curve
-            let pressureMultiplier: Double
-            if usePressure == true {
-                pressureMultiplier = pressureWidthMultiplier(force: effectiveForce, exponent: preset.pressureExponent)
-            } else {
-                let clampedForce = min(max(effectiveForce, 0.05), 3.0)
-                let normalizedForce = min(max(clampedForce, 0.45), 1.65)
-                let forceBlend = pow(normalizedForce, preset.pressureExponent)
-                let configuredInfluence = min(max(preset.forceWidthInfluence, 0.0), 1.0)
-                let forceInfluence = (usePressure == false) ? 0.0 : configuredInfluence
-                pressureMultiplier = 1.0 + (forceBlend - 1.0) * forceInfluence
-            }
+            // Neutral pressure (force = 1.0) maps to 1.0x; optional pressure contribution scales smoothly via forceWidthInfluence
+            let clampedForce = min(max(force, 0.05), 3.0)
+            let normalizedForce = min(max(clampedForce, 0.45), 1.65)
+            let forceBlend = pow(normalizedForce, preset.pressureExponent)
+            let forceInfluence = min(max(preset.forceWidthInfluence, 0.0), 1.0)
+            let pressureMultiplier = 1.0 + (forceBlend - 1.0) * forceInfluence
 
-            return max(0.35, baseWidth * velocityMultiplier * pressureMultiplier)
+            return max(0.55, baseWidth * velocityMultiplier * pressureMultiplier)
 
         case .pencil:
             // Sharp fine tip upright (53-90 deg) -> wide textured graphite shading when tilted (< 53 deg), isolated from HUD calibration
             let clampedAlt = min(max(altitude, 0.18), Double.pi * 0.5)
             let tiltNorm = min(max((0.92 - clampedAlt) / 0.68, 0.0), 1.0)
             let tiltCurve = pow(tiltNorm, 1.15)
-            let clampedForce = min(max(effectiveForce, 0.08), 2.0)
-            let forceFactor = (usePressure == false)
-                ? 0.96
-                : (0.68 + 0.38 * pow(min(clampedForce, 1.5), 0.85))
+            let clampedForce = min(max(force, 0.08), 2.0)
+            let forceFactor = 0.78 + 0.28 * pow(min(clampedForce, 1.5), 0.85)
             let tiltBroadening = 1.0 + tiltCurve * 3.80
             return max(0.55, baseWidth * forceFactor * tiltBroadening)
 
@@ -89,10 +62,7 @@ public enum InkWidthPhysics {
             // Smooth chisel-nib projection completely isolated from Ink Calibration HUD sliders (like Pencil)
             let sinDelta = abs(sin(tangentAngle - nibAngle))
             let squash = max(0.32, 0.34 + 0.66 * sinDelta)
-            let forceTerm = (usePressure == true)
-                ? pressureWidthMultiplier(force: effectiveForce, exponent: 1.0)
-                : 1.0
-            return max(0.35, baseWidth * squash * forceTerm)
+            return max(0.55, baseWidth * squash)
         }
     }
 
@@ -247,10 +217,8 @@ public final class LiveInkStrokeBuilder {
     private var rawStartTimestamp: TimeInterval?
     private var rawEntryArc: Double = 0.0
     private var earlyBackfilled = false
-    public var usePressure: Bool?
     private var smoothedCalligraphyDir: Vec2?
     private var calligraphyWidthEMA: Double?
-    private var pressureMultiplierEMA: Double?
 
     private var safeZoom: Double { max(zoomScale, 0.25) }
     private var resampleStep: Double {
@@ -296,8 +264,7 @@ public final class LiveInkStrokeBuilder {
         audioOffsetSeconds: Double? = nil,
         preset: InkCalibrationPreset = .notabilityDefault,
         zoomScale: Double = 1.0,
-        screenScale: Double = 2.0,
-        usePressure: Bool? = nil
+        screenScale: Double = 2.0
     ) {
         self.strokeID = strokeID
         self.tool = tool
@@ -310,7 +277,6 @@ public final class LiveInkStrokeBuilder {
         self.preset = preset
         self.zoomScale = max(zoomScale, 0.25)
         self.screenScale = max(screenScale, 1.0)
-        self.usePressure = usePressure
         self.pointFilter = (tool == .calligraphy || tool == .pencil)
             ? StrokePointFilter2D(minCutoff: 3.4, beta: 0.015, dCutoff: 2.0)
             : StrokePointFilter2D(
@@ -374,7 +340,6 @@ public final class LiveInkStrokeBuilder {
         guard tool == .fountain else { return }
 
         velocitySmoother.reset()
-        pressureMultiplierEMA = nil
         for i in 0..<committedSamples.count {
             let s = committedSamples[i]
             let segAngle: Double
@@ -387,40 +352,18 @@ public final class LiveInkStrokeBuilder {
             } else {
                 segAngle = nibAngle
             }
-            if usePressure == true {
-                let velOnlyW = InkWidthPhysics.computeWidth(
-                    tool: tool,
-                    baseWidth: baseWidth,
-                    velocity: entryScreenSpeed,
-                    force: 1.0,
-                    altitude: s.altitude,
-                    azimuth: s.azimuth,
-                    tangentAngle: segAngle,
-                    nibAngle: nibAngle,
-                    preset: preset,
-                    usePressure: false
-                )
-                let smoothedVelW = velocitySmoother.smooth(multiplier: velOnlyW, screenSpeed: entryScreenSpeed, allowFreeze: false)
-                let rawPM = InkWidthPhysics.pressureWidthMultiplier(force: s.force, exponent: preset.pressureExponent)
-                let prevPM = pressureMultiplierEMA ?? rawPM
-                let smoothedPM = prevPM + (rawPM - prevPM) * 0.42
-                pressureMultiplierEMA = smoothedPM
-                committedWidths[i] = max(0.35, smoothedVelW * smoothedPM)
-            } else {
-                let rw = InkWidthPhysics.computeWidth(
-                    tool: tool,
-                    baseWidth: baseWidth,
-                    velocity: entryScreenSpeed,
-                    force: s.force,
-                    altitude: s.altitude,
-                    azimuth: s.azimuth,
-                    tangentAngle: segAngle,
-                    nibAngle: nibAngle,
-                    preset: preset,
-                    usePressure: usePressure
-                )
-                committedWidths[i] = velocitySmoother.smooth(multiplier: rw, screenSpeed: entryScreenSpeed, allowFreeze: false)
-            }
+            let rw = InkWidthPhysics.computeWidth(
+                tool: tool,
+                baseWidth: baseWidth,
+                velocity: entryScreenSpeed,
+                force: s.force,
+                altitude: s.altitude,
+                azimuth: s.azimuth,
+                tangentAngle: segAngle,
+                nibAngle: nibAngle,
+                preset: preset
+            )
+            committedWidths[i] = velocitySmoother.smooth(multiplier: rw, screenSpeed: entryScreenSpeed, allowFreeze: false)
         }
         if let staged = pendingTip {
             pendingTip = (staged.sample, committedWidths.last ?? staged.width)
@@ -459,44 +402,20 @@ public final class LiveInkStrokeBuilder {
             guard let prevFiltered = lastFilteredSample else {
                 // Seed initial width from mid-writing speed (not 0) until the first real segment arrives
                 let seedSpeed = preset.velocityReferenceCeiling * 0.45
-                let w: Double
-                if tool == .fountain && usePressure == true {
-                    let velOnly = InkWidthPhysics.computeWidth(
-                        tool: tool,
-                        baseWidth: baseWidth,
-                        velocity: seedSpeed,
-                        force: 1.0,
-                        altitude: filtered.altitude,
-                        azimuth: filtered.azimuth,
-                        tangentAngle: nibAngle + .pi * 0.5,
-                        nibAngle: nibAngle,
-                        preset: preset,
-                        usePressure: false
-                    )
-                    let smoothedVel = velocitySmoother.smooth(multiplier: velOnly, screenSpeed: seedSpeed, allowFreeze: false)
-                    let pm = InkWidthPhysics.pressureWidthMultiplier(force: filtered.force, exponent: preset.pressureExponent)
-                    pressureMultiplierEMA = pm
-                    w = max(0.35, smoothedVel * pm)
-                } else {
-                    let initialW = InkWidthPhysics.computeWidth(
-                        tool: tool,
-                        baseWidth: baseWidth,
-                        velocity: seedSpeed,
-                        force: filtered.force,
-                        altitude: filtered.altitude,
-                        azimuth: filtered.azimuth,
-                        tangentAngle: nibAngle + .pi * 0.5,
-                        nibAngle: nibAngle,
-                        preset: preset,
-                        usePressure: usePressure
-                    )
-                    if tool == .pen && usePressure == true {
-                        pressureMultiplierEMA = InkWidthPhysics.pressureWidthMultiplier(force: filtered.force, exponent: preset.pressureExponent)
-                    }
-                    w = tool == .fountain
-                        ? velocitySmoother.smooth(multiplier: initialW, screenSpeed: seedSpeed, allowFreeze: false)
-                        : initialW
-                }
+                let initialW = InkWidthPhysics.computeWidth(
+                    tool: tool,
+                    baseWidth: baseWidth,
+                    velocity: seedSpeed,
+                    force: filtered.force,
+                    altitude: filtered.altitude,
+                    azimuth: filtered.azimuth,
+                    tangentAngle: nibAngle + .pi * 0.5,
+                    nibAngle: nibAngle,
+                    preset: preset
+                )
+                let w = tool == .fountain
+                    ? velocitySmoother.smooth(multiplier: initialW, screenSpeed: seedSpeed, allowFreeze: false)
+                    : initialW
                 calligraphyWidthEMA = (tool == .calligraphy) ? w : nil
                 lastFilteredSample = (filtered, w)
                 lastRawSampleForSpeed = raw
@@ -542,43 +461,21 @@ public final class LiveInkStrokeBuilder {
             } else {
                 angle = delta.lengthSquared > 1e-8 ? atan2(delta.y, delta.x) : nibAngle
             }
-            // Freeze velocity thinning cleanly when pen slows, while keeping explicit Pencil pressure responsive at any speed
+            // Freeze width cleanly as pen slows toward a stop right before lift-off
             let w: Double
             if tool == .fountain {
-                if usePressure == true {
-                    let velOnly = InkWidthPhysics.computeWidth(
-                        tool: tool,
-                        baseWidth: baseWidth,
-                        velocity: screenSpeed,
-                        force: 1.0,
-                        altitude: filtered.altitude,
-                        azimuth: filtered.azimuth,
-                        tangentAngle: angle,
-                        nibAngle: nibAngle,
-                        preset: preset,
-                        usePressure: false
-                    )
-                    let smoothedVel = velocitySmoother.smooth(multiplier: velOnly, screenSpeed: screenSpeed, allowFreeze: earlyBackfilled)
-                    let rawPM = InkWidthPhysics.pressureWidthMultiplier(force: filtered.force, exponent: preset.pressureExponent)
-                    let prevPM = pressureMultiplierEMA ?? rawPM
-                    let smoothedPM = prevPM + (rawPM - prevPM) * 0.42
-                    pressureMultiplierEMA = smoothedPM
-                    w = max(0.35, smoothedVel * smoothedPM)
-                } else {
-                    let rawWidth = InkWidthPhysics.computeWidth(
-                        tool: tool,
-                        baseWidth: baseWidth,
-                        velocity: screenSpeed,
-                        force: filtered.force,
-                        altitude: filtered.altitude,
-                        azimuth: filtered.azimuth,
-                        tangentAngle: angle,
-                        nibAngle: nibAngle,
-                        preset: preset,
-                        usePressure: usePressure
-                    )
-                    w = velocitySmoother.smooth(multiplier: rawWidth, screenSpeed: screenSpeed, allowFreeze: earlyBackfilled)
-                }
+                let rawWidth = InkWidthPhysics.computeWidth(
+                    tool: tool,
+                    baseWidth: baseWidth,
+                    velocity: screenSpeed,
+                    force: filtered.force,
+                    altitude: filtered.altitude,
+                    azimuth: filtered.azimuth,
+                    tangentAngle: angle,
+                    nibAngle: nibAngle,
+                    preset: preset
+                )
+                w = velocitySmoother.smooth(multiplier: rawWidth, screenSpeed: screenSpeed, allowFreeze: earlyBackfilled)
             } else if tool == .calligraphy {
                 let rawWidth = InkWidthPhysics.computeWidth(
                     tool: tool,
@@ -589,19 +486,12 @@ public final class LiveInkStrokeBuilder {
                     azimuth: filtered.azimuth,
                     tangentAngle: angle,
                     nibAngle: nibAngle,
-                    preset: preset,
-                    usePressure: usePressure
+                    preset: preset
                 )
                 let prevCW = calligraphyWidthEMA ?? rawWidth
-                let smoothCW = prevCW + (rawWidth - prevCW) * (usePressure == true ? 0.36 : 0.28)
+                let smoothCW = prevCW + (rawWidth - prevCW) * 0.28
                 calligraphyWidthEMA = smoothCW
                 w = smoothCW
-            } else if tool == .pen && usePressure == true {
-                let rawPM = InkWidthPhysics.pressureWidthMultiplier(force: filtered.force, exponent: preset.pressureExponent)
-                let prevPM = pressureMultiplierEMA ?? rawPM
-                let smoothedPM = prevPM + (rawPM - prevPM) * 0.42
-                pressureMultiplierEMA = smoothedPM
-                w = max(0.35, baseWidth * smoothedPM)
             } else {
                 w = InkWidthPhysics.computeWidth(
                     tool: tool,
@@ -612,8 +502,7 @@ public final class LiveInkStrokeBuilder {
                     azimuth: filtered.azimuth,
                     tangentAngle: angle,
                     nibAngle: nibAngle,
-                    preset: preset,
-                    usePressure: usePressure
+                    preset: preset
                 )
             }
 
@@ -689,7 +578,7 @@ public final class LiveInkStrokeBuilder {
         guard totalArc <= shortLimit else { return nil }
 
         let consistentW: Double
-        if (tool == .pen && usePressure != true) || tool == .highlighter {
+        if tool == .pen || tool == .highlighter {
             consistentW = baseWidth
         } else if !widths.isEmpty {
             let sorted = widths.sorted()

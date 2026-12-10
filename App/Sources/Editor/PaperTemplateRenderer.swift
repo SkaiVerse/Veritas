@@ -15,11 +15,13 @@ public struct PaperCanvasUnderlayView: View {
     public let stickersDirectory: URL?
     public let liveShapeOverride: (id: UUID, rect: RectD, rotation: Double)?
     public let liveArrowOverride: (id: UUID, start: Vec2, end: Vec2, control: Vec2?)?
+    public let liveStickerOverride: (id: UUID, rect: RectD)?
     public let lassoShiftedShapeIDs: Set<UUID>
     public let lassoShiftedStickerIDs: Set<UUID>
     public let lassoShiftedTapeIDs: Set<UUID>
     public let lassoDragTranslation: Vec2
     public let committedShapeOverrides: [UUID: ShapeObject]
+    public let committedStickerOverrides: [UUID: RectD]
     public let filterElementsAboveInk: Bool?
     public let includePattern: Bool
     public let includeElements: Bool
@@ -36,11 +38,13 @@ public struct PaperCanvasUnderlayView: View {
         stickersDirectory: URL? = nil,
         liveShapeOverride: (id: UUID, rect: RectD, rotation: Double)? = nil,
         liveArrowOverride: (id: UUID, start: Vec2, end: Vec2, control: Vec2?)? = nil,
+        liveStickerOverride: (id: UUID, rect: RectD)? = nil,
         lassoShiftedShapeIDs: Set<UUID> = [],
         lassoShiftedStickerIDs: Set<UUID> = [],
         lassoShiftedTapeIDs: Set<UUID> = [],
         lassoDragTranslation: Vec2 = .zero,
         committedShapeOverrides: [UUID: ShapeObject] = [:],
+        committedStickerOverrides: [UUID: RectD] = [:],
         filterElementsAboveInk: Bool? = false,
         includePattern: Bool = true,
         includeElements: Bool = true,
@@ -56,11 +60,13 @@ public struct PaperCanvasUnderlayView: View {
         self.stickersDirectory = stickersDirectory
         self.liveShapeOverride = liveShapeOverride
         self.liveArrowOverride = liveArrowOverride
+        self.liveStickerOverride = liveStickerOverride
         self.lassoShiftedShapeIDs = lassoShiftedShapeIDs
         self.lassoShiftedStickerIDs = lassoShiftedStickerIDs
         self.lassoShiftedTapeIDs = lassoShiftedTapeIDs
         self.lassoDragTranslation = lassoDragTranslation
         self.committedShapeOverrides = committedShapeOverrides
+        self.committedStickerOverrides = committedStickerOverrides
         self.filterElementsAboveInk = filterElementsAboveInk
         self.includePattern = includePattern
         self.includeElements = includeElements
@@ -528,15 +534,20 @@ public struct PaperCanvasUnderlayView: View {
     }
 
     private func drawSingleSticker(_ sticker: StickerObject, in ctx: inout GraphicsContext) {
-        let isMoved = lassoShiftedStickerIDs.contains(sticker.id) && !sticker.isLocked
-        let dx = isMoved ? lassoDragTranslation.x : 0
-        let dy = isMoved ? lassoDragTranslation.y : 0
-        let tl = viewport.canvasToView(Vec2(sticker.rect.x + dx, sticker.rect.y + dy))
+        let committedRect = committedStickerOverrides[sticker.id]
+        var effRect = committedRect ?? sticker.rect
+        if let live = liveStickerOverride, live.id == sticker.id {
+            effRect = live.rect
+        } else if committedRect == nil, lassoShiftedStickerIDs.contains(sticker.id), !sticker.isLocked {
+            effRect.x += lassoDragTranslation.x
+            effRect.y += lassoDragTranslation.y
+        }
+        let tl = viewport.canvasToView(Vec2(effRect.x, effRect.y))
         let rect = CGRect(
             x: tl.x,
             y: tl.y,
-            width: CGFloat(sticker.rect.width) * viewport.zoom,
-            height: CGFloat(sticker.rect.height) * viewport.zoom
+            width: CGFloat(effRect.width) * viewport.zoom,
+            height: CGFloat(effRect.height) * viewport.zoom
         )
 
         let uiImage: UIImage?

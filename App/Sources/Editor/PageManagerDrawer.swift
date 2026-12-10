@@ -248,6 +248,7 @@ public struct PageManagerDrawer: View {
                                     onJumpToCanvasRect?(emb.rect)
                                 },
                                 onDelete: {
+                                    NotificationCenter.default.post(name: .veritasStopMediaEmbed, object: Set([emb.id]))
                                     document.mediaEmbeds.removeAll { $0.id == emb.id }
                                     document.modifiedAt = Date()
                                     onSaveDocument?()

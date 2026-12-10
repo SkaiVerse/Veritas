@@ -88,7 +88,11 @@ public struct NoteEditorView: View {
     @State private var selectedMediaEmbedID: UUID?
     @State private var selectedWhiteboardPDFPageID: UUID?
     @State private var liveWhiteboardPDFRect: (id: UUID, rect: RectD)?
+    @State private var committedWhiteboardPDFOverrides: [UUID: RectD] = [:]
     @State private var pdfDragStartRect: RectD?
+    @State private var liveStickerTransform: (id: UUID, rect: RectD)?
+    @State private var committedStickerOverrides: [UUID: RectD] = [:]
+    @State private var committedTextBoxOverrides: [UUID: RectD] = [:]
     @State private var directDraggedStickerID: UUID?
     @State private var directStickerDragDelta: Vec2 = .zero
     @State private var imageDragStartRect: RectD?
@@ -305,7 +309,6 @@ public struct NoteEditorView: View {
                     activeBaseWidth: activeStrokeWidth,
                     activeDashPattern: styleState.dashPattern,
                     activeNibAngle: styleState.calligraphyAngleDegrees * .pi / 180.0,
-                    activeUsePressure: activeUsePressureForTool,
                     activeShapeKind: styleState.activeShapeKind,
                     activeShapeHasStroke: styleState.shapeHasStroke,
                     activeShapeFillColor: styleState.shapeFillColor,
@@ -644,6 +647,7 @@ public struct NoteEditorView: View {
                     viewport: viewport,
                     assetDirectory: assetDirectory,
                     liveWhiteboardPDFTransform: liveWhiteboardPDFRect,
+                    committedWhiteboardPDFOverrides: committedWhiteboardPDFOverrides,
                     lassoShiftedPDFPageIDs: Set(lassoSelectedPDFPageIDs),
                     lassoDragTranslation: lassoDragTranslationCanvas
                 )
@@ -799,6 +803,45 @@ public struct NoteEditorView: View {
                     }
                 }
             }
+            .onChange(of: document.stickers) { _, latestStickers in
+                guard !committedStickerOverrides.isEmpty else { return }
+                let byID = Dictionary(uniqueKeysWithValues: latestStickers.map { ($0.id, $0) })
+                for (id, ov) in committedStickerOverrides {
+                    if let cur = byID[id] {
+                        if abs(cur.rect.x - ov.x) < 1e-4 && abs(cur.rect.y - ov.y) < 1e-4 && abs(cur.rect.width - ov.width) < 1e-4 {
+                            committedStickerOverrides.removeValue(forKey: id)
+                        }
+                    } else {
+                        committedStickerOverrides.removeValue(forKey: id)
+                    }
+                }
+            }
+            .onChange(of: document.textBoxes) { _, latestBoxes in
+                guard !committedTextBoxOverrides.isEmpty else { return }
+                let byID = Dictionary(uniqueKeysWithValues: latestBoxes.map { ($0.id, $0) })
+                for (id, ov) in committedTextBoxOverrides {
+                    if let cur = byID[id] {
+                        if abs(cur.rect.x - ov.x) < 1e-4 && abs(cur.rect.y - ov.y) < 1e-4 {
+                            committedTextBoxOverrides.removeValue(forKey: id)
+                        }
+                    } else {
+                        committedTextBoxOverrides.removeValue(forKey: id)
+                    }
+                }
+            }
+            .onChange(of: document.pages) { _, latestPages in
+                guard !committedWhiteboardPDFOverrides.isEmpty else { return }
+                let byID = Dictionary(uniqueKeysWithValues: latestPages.map { ($0.id, $0) })
+                for (id, ov) in committedWhiteboardPDFOverrides {
+                    if let cur = byID[id] {
+                        if abs((cur.originX ?? 0.0) - ov.x) < 1e-4 && abs((cur.originY ?? 0.0) - ov.y) < 1e-4 && abs(cur.width - ov.width) < 1e-4 {
+                            committedWhiteboardPDFOverrides.removeValue(forKey: id)
+                        }
+                    } else {
+                        committedWhiteboardPDFOverrides.removeValue(forKey: id)
+                    }
+                }
+            }
             .onChange(of: geo.size) { _, newSize in
                 containerSize = newSize
                 if newSize.width > 120 && newSize.height > 120 {
@@ -815,17 +858,6 @@ public struct NoteEditorView: View {
 
     // MARK: - Split Canvas Subviews for Fast Swift Type-Checking
 
-    private var activeUsePressureForTool: Bool? {
-        switch activeTool {
-        case .pen, .fountain, .calligraphy:
-            return styleState.penPressureSensitive
-        case .pencil:
-            return styleState.pencilPressureSensitive
-        default:
-            return nil
-        }
-    }
-
     private func inkCanvasLayerView(containerWidth: CGFloat) -> some View {
         InkCanvasViewRepresentable(
             document: $document,
@@ -837,7 +869,6 @@ public struct NoteEditorView: View {
             activeBaseWidth: activeStrokeWidth,
             activeDashPattern: styleState.dashPattern,
             activeNibAngle: styleState.calligraphyAngleDegrees * .pi / 180.0,
-            activeUsePressure: activeUsePressureForTool,
             activeShapeKind: styleState.activeShapeKind,
             activeShapeHasStroke: styleState.shapeHasStroke,
             activeShapeFillColor: styleState.shapeFillColor,
@@ -882,11 +913,11 @@ public struct NoteEditorView: View {
             },
             onCommitStroke: { stroke in
                 var committedStroke = stroke
-                let probe = stroke.segments.first?.p0 ?? Vec2(stroke.bounds.midX, stroke.bounds.midY)
-                if let owner = owningPaperSticker(for: probe, pageIndex: stroke.pageIndex)
-                    ?? owningPaperSticker(for: Vec2(stroke.bounds.midX, stroke.bounds.midY), pageIndex: stroke.pageIndex) {
-                    committedStroke.parentStickerID = owner.id
-                }
+                StickerMiniCanvasAttachmentHelper.attachStrokeIfEligible(
+                    &committedStroke,
+                    in: document.stickers,
+                    layoutMode: document.layoutMode
+                )
                 pendingPasteCanvasPoint = nil
                 selectedShapeID = nil
                 liveArrowTransform = nil
@@ -930,8 +961,7 @@ public struct NoteEditorView: View {
                 pushUndoSnapshot()
                 hideNewNoteQuickBar = true
                 let pIdx = pageIndex(at: Vec2(rect.x, rect.y))
-                let ownerSticker = owningPaperSticker(for: Vec2(rect.midX, rect.midY), pageIndex: pIdx)
-                let shape = ShapeObject(
+                var shape = ShapeObject(
                     kind: kind,
                     rect: rect,
                     strokeColor: canonicalColorForStorage(styleState.penColor),
@@ -943,8 +973,12 @@ public struct NoteEditorView: View {
                     lineStart: lineStart,
                     lineEnd: lineEnd,
                     toolKind: .pen,
-                    zOrder: ownerSticker.map { max(-10.0, $0.zOrder + 0.25) } ?? -10.0,
-                    parentStickerID: ownerSticker?.id
+                    zOrder: -10.0
+                )
+                StickerMiniCanvasAttachmentHelper.attachShapeIfEligible(
+                    &shape,
+                    in: document.stickers,
+                    layoutMode: document.layoutMode
                 )
                 document.shapes.append(shape)
                 appendPageIfTouchedLastPage(pageIndex: pIdx)
@@ -1175,10 +1209,12 @@ public struct NoteEditorView: View {
                     highlightedHitRect: nil,
                     assetDirectory: assetDirectory,
                     stickersDirectory: store.stickersDirectory,
+                    liveStickerOverride: liveStickerTransform,
                     lassoShiftedShapeIDs: lassoShiftedShapes,
                     lassoShiftedStickerIDs: shiftedStickers,
                     lassoShiftedTapeIDs: shiftedTapes,
                     lassoDragTranslation: activeElementDelta,
+                    committedStickerOverrides: committedStickerOverrides,
                     filterElementsAboveInk: nil,
                     includePattern: false,
                     includeElements: true,
@@ -1197,11 +1233,13 @@ public struct NoteEditorView: View {
                 stickersDirectory: store.stickersDirectory,
                 liveShapeOverride: liveShapeTransform,
                 liveArrowOverride: liveArrowTransform,
+                liveStickerOverride: liveStickerTransform,
                 lassoShiftedShapeIDs: lassoShiftedShapes,
                 lassoShiftedStickerIDs: shiftedStickers,
                 lassoShiftedTapeIDs: shiftedTapes,
                 lassoDragTranslation: activeElementDelta,
                 committedShapeOverrides: lassoCommittedShapeOverrides,
+                committedStickerOverrides: committedStickerOverrides,
                 filterElementsAboveInk: false,
                 includePattern: false,
                 includeElements: true,
@@ -1279,10 +1317,12 @@ public struct NoteEditorView: View {
                     highlightedHitRect: nil,
                     assetDirectory: assetDirectory,
                     stickersDirectory: store.stickersDirectory,
+                    liveStickerOverride: liveStickerTransform,
                     lassoShiftedShapeIDs: lassoShiftedShapes,
                     lassoShiftedStickerIDs: shiftedStickers,
                     lassoShiftedTapeIDs: shiftedTapes,
                     lassoDragTranslation: activeElementDelta,
+                    committedStickerOverrides: committedStickerOverrides,
                     filterElementsAboveInk: true,
                     includePattern: false,
                     includeElements: true,
@@ -1304,13 +1344,15 @@ public struct NoteEditorView: View {
 
     @ViewBuilder
     private var stickerOverlaysLayer: some View {
-        ForEach($document.stickers) { $st in
-            let isLassoMoving = Set(lassoSelectedStickerIDs).contains(st.id)
+        ForEach(document.stickers, id: \.id) { st in
+            let committed = committedStickerOverrides[st.id]
+            let baseRect = (liveStickerTransform?.id == st.id) ? liveStickerTransform!.rect : (committed ?? st.rect)
+            let isLassoMoving = committed == nil && Set(lassoSelectedStickerIDs).contains(st.id) && !st.isLocked
             let dxCanvas = isLassoMoving ? lassoDragTranslationCanvas.x : 0
             let dyCanvas = isLassoMoving ? lassoDragTranslationCanvas.y : 0
-            let tl = viewport.canvasToView(Vec2(st.rect.x + dxCanvas, st.rect.y + dyCanvas))
-            let w = max(28, CGFloat(st.rect.width) * viewport.zoom)
-            let h = max(28, CGFloat(st.rect.height) * viewport.zoom)
+            let tl = viewport.canvasToView(Vec2(baseRect.x + dxCanvas, baseRect.y + dyCanvas))
+            let w = max(28, CGFloat(baseRect.width) * viewport.zoom)
+            let h = max(28, CGFloat(baseRect.height) * viewport.zoom)
             let isSel = (selectedStickerID == st.id)
 
             if isSel {
@@ -1333,8 +1375,10 @@ public struct NoteEditorView: View {
                                             Double(val.translation.width / viewport.zoom),
                                             Double(val.translation.height / viewport.zoom)
                                         )
-                                        st.rect.x = base.x + delta.x
-                                        st.rect.y = base.y + delta.y
+                                        liveStickerTransform = (
+                                            id: st.id,
+                                            rect: RectD(x: base.x + delta.x, y: base.y + delta.y, width: base.width, height: base.height)
+                                        )
                                         if isPaperCanvasSticker(st) {
                                             directDraggedStickerID = st.id
                                             directStickerDragDelta = delta
@@ -1342,14 +1386,27 @@ public struct NoteEditorView: View {
                                     }
                                 }
                                 .onEnded { _ in
-                                    if let draggedID = directDraggedStickerID {
-                                        commitDirectStickerChildDrag(stickerID: draggedID, delta: directStickerDragDelta)
+                                    var tx = Transaction()
+                                    tx.disablesAnimations = true
+                                    withTransaction(tx) {
+                                        if let fin = liveStickerTransform, fin.id == st.id,
+                                           let idx = document.stickers.firstIndex(where: { $0.id == st.id }) {
+                                            committedStickerOverrides[st.id] = fin.rect
+                                            document.stickers[idx].rect = fin.rect
+                                        }
+                                        if let draggedID = directDraggedStickerID {
+                                            commitDirectStickerChildDrag(stickerID: draggedID, delta: directStickerDragDelta)
+                                        }
+                                        directDraggedStickerID = nil
+                                        directStickerDragDelta = .zero
+                                        imageDragStartRect = nil
+                                        liveStickerTransform = nil
+                                        document.modifiedAt = Date()
                                     }
-                                    directDraggedStickerID = nil
-                                    directStickerDragDelta = .zero
-                                    imageDragStartRect = nil
-                                    document.modifiedAt = Date()
                                     onSaveDocument(document)
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                                        committedStickerOverrides.removeValue(forKey: st.id)
+                                    }
                                 }
                         )
                         .onTapGesture {
@@ -1363,7 +1420,7 @@ public struct NoteEditorView: View {
                         Rectangle()
                             .stroke(palette.accentBlue, style: StrokeStyle(lineWidth: 2, dash: [5, 3]))
                             .allowsHitTesting(false)
-                        stickerResizeHandles(sticker: $st, width: w, height: h)
+                        stickerResizeHandles(sticker: st, width: w, height: h)
                     }
                 }
                 .frame(width: w, height: h)
@@ -1373,7 +1430,7 @@ public struct NoteEditorView: View {
     }
 
     @ViewBuilder
-    private func stickerResizeHandles(sticker: Binding<StickerObject>, width: CGFloat, height: CGFloat) -> some View {
+    private func stickerResizeHandles(sticker: StickerObject, width: CGFloat, height: CGFloat) -> some View {
         let corners: [(CGFloat, CGFloat)] = [(0, 0), (1, 0), (0, 1), (1, 1)]
         ForEach(0..<corners.count, id: \.self) { i in
             let corner = corners[i]
@@ -1392,7 +1449,7 @@ public struct NoteEditorView: View {
                     .onChanged { val in
                         if imageDragStartRect == nil {
                             pushUndoSnapshot()
-                            imageDragStartRect = sticker.wrappedValue.rect
+                            imageDragStartRect = sticker.rect
                         }
                         guard let base = imageDragStartRect else { return }
                         let dx = Double(val.translation.width / viewport.zoom)
@@ -1402,12 +1459,25 @@ public struct NoteEditorView: View {
                         let newH = max(28.0, newW * aspect)
                         let newX = corner.0 == 0 ? (base.maxX - newW) : base.x
                         let newY = corner.1 == 0 ? (base.maxY - newH) : base.y
-                        sticker.wrappedValue.rect = RectD(x: newX, y: newY, width: newW, height: newH)
+                        liveStickerTransform = (id: sticker.id, rect: RectD(x: newX, y: newY, width: newW, height: newH))
                     }
                     .onEnded { _ in
-                        imageDragStartRect = nil
-                        document.modifiedAt = Date()
+                        var tx = Transaction()
+                        tx.disablesAnimations = true
+                        withTransaction(tx) {
+                            if let fin = liveStickerTransform, fin.id == sticker.id,
+                               let idx = document.stickers.firstIndex(where: { $0.id == sticker.id }) {
+                                committedStickerOverrides[sticker.id] = fin.rect
+                                document.stickers[idx].rect = fin.rect
+                            }
+                            imageDragStartRect = nil
+                            liveStickerTransform = nil
+                            document.modifiedAt = Date()
+                        }
                         onSaveDocument(document)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                            committedStickerOverrides.removeValue(forKey: sticker.id)
+                        }
                     }
             )
             .position(x: corner.0 * width, y: corner.1 * height)
@@ -1486,7 +1556,7 @@ public struct NoteEditorView: View {
                     // Inline Web Reader OR Inline Video Player with auto-hiding media controls
                     if embed.kind == .webArticle {
                         if let urlStr = embed.urlString, let url = URL(string: urlStr), h >= 120 {
-                            VeritasInlineWebView(url: url)
+                            VeritasInlineWebView(url: url, embedID: embed.id)
                                 .allowsHitTesting(isSel)
                         } else {
                             HStack {
@@ -1502,11 +1572,12 @@ public struct NoteEditorView: View {
                         }
                     } else if embed.kind == .videoFile, let assetName = embed.assetFilename {
                         let vURL = assetDirectory.appendingPathComponent(assetName)
-                        VeritasInlineVideoView(videoURL: vURL, onRequestFullscreen: { openMediaEmbed(embed) })
+                        VeritasInlineVideoView(videoURL: vURL, embedID: embed.id, onRequestFullscreen: { openMediaEmbed(embed) })
                             .allowsHitTesting(isSel)
                     } else if let urlStr = embed.urlString, let url = URL(string: urlStr) {
                         VeritasInlineWebView(
                             url: url,
+                            embedID: embed.id,
                             enableInlineVideoControls: true,
                             onRequestFullscreen: { openMediaEmbed(embed) }
                         )
@@ -1760,13 +1831,15 @@ public struct NoteEditorView: View {
         let attachedDragBoxes = directDraggedStickerID.map { attachedTextBoxIDs(for: [$0]) } ?? []
         // B. Word-Style Continuous Type Blocks + UUID-safe bindings (zero index-out-of-range crashes!)
         ForEach(document.textBoxes.filter { zFilterBelowInk ? ($0.zOrder < inkZ) : ($0.zOrder >= inkZ) }, id: \.id) { box in
-            let isDirectStickerChildMoving = attachedDragBoxes.contains(box.id)
-            let isLassoMoving = lassoShiftedBoxes.contains(box.id) && !box.isLocked
+            let committedBoxRect = committedTextBoxOverrides[box.id]
+            let baseBoxRect = committedBoxRect ?? box.rect
+            let isDirectStickerChildMoving = committedBoxRect == nil && attachedDragBoxes.contains(box.id)
+            let isLassoMoving = committedBoxRect == nil && lassoShiftedBoxes.contains(box.id) && !box.isLocked
             let dxCanvas = isDirectStickerChildMoving ? directStickerDragDelta.x : (isLassoMoving ? lassoDragTranslationCanvas.x : 0)
             let dyCanvas = isDirectStickerChildMoving ? directStickerDragDelta.y : (isLassoMoving ? lassoDragTranslationCanvas.y : 0)
-            let tl = viewport.canvasToView(Vec2(box.rect.x + dxCanvas, box.rect.y + dyCanvas))
-            let w = max(48, CGFloat(box.rect.width) * viewport.zoom)
-            let h = max(32, CGFloat(box.rect.height) * viewport.zoom)
+            let tl = viewport.canvasToView(Vec2(baseBoxRect.x + dxCanvas, baseBoxRect.y + dyCanvas))
+            let w = max(48, CGFloat(baseBoxRect.width) * viewport.zoom)
+            let h = max(32, CGFloat(baseBoxRect.height) * viewport.zoom)
             let isEditing = (editingTextBoxID == box.id)
             let isSelectedBox = (selectedTextBoxID == box.id)
             let displayCol = displayTextColor(for: box)
@@ -1887,6 +1960,14 @@ public struct NoteEditorView: View {
                     }
                     .onEnded { _ in
                         if imageDragStartRect != nil {
+                            if let idx = document.textBoxes.firstIndex(where: { $0.id == box.id }) {
+                                StickerMiniCanvasAttachmentHelper.attachTextBoxIfEligible(
+                                    &document.textBoxes[idx],
+                                    in: document.stickers,
+                                    inkZOrder: document.inkZOrder,
+                                    layoutMode: document.layoutMode
+                                )
+                            }
                             imageDragStartRect = nil
                             document.modifiedAt = Date()
                             onSaveDocument(document)
@@ -3074,6 +3155,16 @@ public struct NoteEditorView: View {
                     }
                     Divider()
                 }
+                if shape?.parentStickerID != nil {
+                    Button("Detach from Sticker") {
+                        guard let i = document.shapes.firstIndex(where: { $0.id == shapeID }) else { return }
+                        pushUndoSnapshot()
+                        document.shapes[i].parentStickerID = nil
+                        document.modifiedAt = Date()
+                        onSaveDocument(document)
+                        showToast("Detached shape from sticker")
+                    }
+                }
                 Button((shape?.isLocked ?? false) ? "Unlock Shape" : "Lock Shape") {
                     guard let i = document.shapes.firstIndex(where: { $0.id == shapeID }) else { return }
                     pushUndoSnapshot()
@@ -3521,6 +3612,16 @@ public struct NoteEditorView: View {
                     onSaveDocument(document)
                 }
                 Divider()
+                if currentBox?.parentStickerID != nil {
+                    Button("Detach from Sticker") {
+                        guard let i = document.textBoxes.firstIndex(where: { $0.id == boxID }) else { return }
+                        pushUndoSnapshot()
+                        document.textBoxes[i].parentStickerID = nil
+                        document.modifiedAt = Date()
+                        onSaveDocument(document)
+                        showToast("Detached text from sticker")
+                    }
+                }
                 Button((currentBox?.isLocked ?? false) ? "Unlock Text Box" : "Lock Text Box") {
                     guard let i = document.textBoxes.firstIndex(where: { $0.id == boxID }) else { return }
                     pushUndoSnapshot()
@@ -4615,6 +4716,13 @@ public struct NoteEditorView: View {
         guard let previous = undoStack.popLast() else { return }
         redoStack.append(makeCurrentUndoSnapshot())
         lassoCommittedShapeOverrides.removeAll()
+        committedStickerOverrides.removeAll()
+        committedTextBoxOverrides.removeAll()
+        committedWhiteboardPDFOverrides.removeAll()
+        liveStickerTransform = nil
+        liveWhiteboardPDFRect = nil
+        directDraggedStickerID = nil
+        directStickerDragDelta = .zero
         applyUndoSnapshot(previous)
         showToast("Undo")
     }
@@ -4623,6 +4731,13 @@ public struct NoteEditorView: View {
         guard let next = redoStack.popLast() else { return }
         undoStack.append(makeCurrentUndoSnapshot())
         lassoCommittedShapeOverrides.removeAll()
+        committedStickerOverrides.removeAll()
+        committedTextBoxOverrides.removeAll()
+        committedWhiteboardPDFOverrides.removeAll()
+        liveStickerTransform = nil
+        liveWhiteboardPDFRect = nil
+        directDraggedStickerID = nil
+        directStickerDragDelta = .zero
         applyUndoSnapshot(next)
         showToast("Redo")
     }
@@ -5073,6 +5188,11 @@ public struct NoteEditorView: View {
                 }
                 document.shapes[idx].rect = fin.rect
                 document.shapes[idx].rotation = fin.rotation
+                StickerMiniCanvasAttachmentHelper.attachShapeIfEligible(
+                    &document.shapes[idx],
+                    in: document.stickers,
+                    layoutMode: document.layoutMode
+                )
                 document.modifiedAt = Date()
             }
             onSaveDocument(document)
@@ -5104,6 +5224,11 @@ public struct NoteEditorView: View {
                 document.shapes[idx].lineEnd = fin.end
                 document.shapes[idx].controlPoint = fin.control
                 document.shapes[idx].rect = arrowBoundingRect(start: fin.start, end: fin.end, control: fin.control)
+                StickerMiniCanvasAttachmentHelper.attachShapeIfEligible(
+                    &document.shapes[idx],
+                    in: document.stickers,
+                    layoutMode: document.layoutMode
+                )
                 document.modifiedAt = Date()
             }
             onSaveDocument(document)
@@ -5257,6 +5382,7 @@ public struct NoteEditorView: View {
         tx.disablesAnimations = true
         withTransaction(tx) {
             var updatedDoc = document
+            let movedStickerIDs = Set(lassoSelectedStickerIDs)
             let sSet = Set(lassoSelectedStrokeIDs)
             for i in updatedDoc.strokes.indices where sSet.contains(updatedDoc.strokes[i].id) {
                 for j in updatedDoc.strokes[i].segments.indices {
@@ -5266,6 +5392,12 @@ public struct NoteEditorView: View {
                     updatedDoc.strokes[i].segments[j].p1 = updatedDoc.strokes[i].segments[j].p1 + d
                 }
                 updatedDoc.strokes[i].recomputeBounds()
+                StickerMiniCanvasAttachmentHelper.attachStrokeIfEligible(
+                    &updatedDoc.strokes[i],
+                    in: updatedDoc.stickers,
+                    layoutMode: updatedDoc.layoutMode,
+                    excluding: movedStickerIDs
+                )
             }
 
             var committedOverrides: [UUID: ShapeObject] = [:]
@@ -5283,13 +5415,28 @@ public struct NoteEditorView: View {
                 for eIdx in updatedDoc.shapes[i].erasedPaths.indices {
                     updatedDoc.shapes[i].erasedPaths[eIdx].points = updatedDoc.shapes[i].erasedPaths[eIdx].points.map { $0 + d }
                 }
+                StickerMiniCanvasAttachmentHelper.attachShapeIfEligible(
+                    &updatedDoc.shapes[i],
+                    in: updatedDoc.stickers,
+                    layoutMode: updatedDoc.layoutMode,
+                    excluding: movedStickerIDs
+                )
                 committedOverrides[updatedDoc.shapes[i].id] = updatedDoc.shapes[i]
             }
 
+            var committedBoxes: [UUID: RectD] = [:]
             let tbSet = Set(lassoSelectedTextBoxIDs)
             for i in updatedDoc.textBoxes.indices where tbSet.contains(updatedDoc.textBoxes[i].id) && !updatedDoc.textBoxes[i].isLocked {
                 updatedDoc.textBoxes[i].rect.x += d.x
                 updatedDoc.textBoxes[i].rect.y += d.y
+                StickerMiniCanvasAttachmentHelper.attachTextBoxIfEligible(
+                    &updatedDoc.textBoxes[i],
+                    in: updatedDoc.stickers,
+                    inkZOrder: updatedDoc.inkZOrder,
+                    layoutMode: updatedDoc.layoutMode,
+                    excluding: movedStickerIDs
+                )
+                committedBoxes[updatedDoc.textBoxes[i].id] = updatedDoc.textBoxes[i].rect
             }
 
             let imSet = Set(lassoSelectedImageIDs)
@@ -5298,10 +5445,12 @@ public struct NoteEditorView: View {
                 updatedDoc.images[i].rect.y += d.y
             }
 
+            var committedStickers: [UUID: RectD] = [:]
             let stSet = Set(lassoSelectedStickerIDs)
             for i in updatedDoc.stickers.indices where stSet.contains(updatedDoc.stickers[i].id) && !updatedDoc.stickers[i].isLocked {
                 updatedDoc.stickers[i].rect.x += d.x
                 updatedDoc.stickers[i].rect.y += d.y
+                committedStickers[updatedDoc.stickers[i].id] = updatedDoc.stickers[i].rect
             }
 
             let mSet = Set(lassoSelectedMediaIDs)
@@ -5317,15 +5466,20 @@ public struct NoteEditorView: View {
                 updatedDoc.tapes[i].points = updatedDoc.tapes[i].points.map { $0 + d }
             }
 
+            var committedPDFs: [UUID: RectD] = [:]
             if updatedDoc.layoutMode == .whiteboard, !lassoSelectedPDFPageIDs.isEmpty {
                 let pdfSet = Set(lassoSelectedPDFPageIDs)
                 for i in updatedDoc.pages.indices where pdfSet.contains(updatedDoc.pages[i].id) {
                     updatedDoc.pages[i].originX = (updatedDoc.pages[i].originX ?? 0.0) + d.x
                     updatedDoc.pages[i].originY = (updatedDoc.pages[i].originY ?? 0.0) + d.y
+                    committedPDFs[updatedDoc.pages[i].id] = whiteboardPDFRect(for: updatedDoc.pages[i])
                 }
             }
 
             lassoCommittedShapeOverrides = committedOverrides
+            committedStickerOverrides = committedStickers
+            committedTextBoxOverrides = committedBoxes
+            committedWhiteboardPDFOverrides = committedPDFs
             updatedDoc.modifiedAt = Date()
             document = updatedDoc
             lassoSelectionRect.x += d.x
@@ -5343,6 +5497,30 @@ public struct NoteEditorView: View {
                 for (id, ov) in lassoCommittedShapeOverrides {
                     if let cur = shapeByID[id], abs(cur.rect.x - ov.rect.x) < 1e-4 && abs(cur.rect.y - ov.rect.y) < 1e-4 {
                         lassoCommittedShapeOverrides.removeValue(forKey: id)
+                    }
+                }
+            }
+            if !committedStickerOverrides.isEmpty {
+                let byID = Dictionary(uniqueKeysWithValues: document.stickers.map { ($0.id, $0) })
+                for (id, ov) in committedStickerOverrides {
+                    if let cur = byID[id], abs(cur.rect.x - ov.x) < 1e-4 && abs(cur.rect.y - ov.y) < 1e-4 {
+                        committedStickerOverrides.removeValue(forKey: id)
+                    }
+                }
+            }
+            if !committedTextBoxOverrides.isEmpty {
+                let byID = Dictionary(uniqueKeysWithValues: document.textBoxes.map { ($0.id, $0) })
+                for (id, ov) in committedTextBoxOverrides {
+                    if let cur = byID[id], abs(cur.rect.x - ov.x) < 1e-4 && abs(cur.rect.y - ov.y) < 1e-4 {
+                        committedTextBoxOverrides.removeValue(forKey: id)
+                    }
+                }
+            }
+            if !committedWhiteboardPDFOverrides.isEmpty {
+                let byID = Dictionary(uniqueKeysWithValues: document.pages.map { ($0.id, $0) })
+                for (id, ov) in committedWhiteboardPDFOverrides {
+                    if let cur = byID[id], abs((cur.originX ?? 0.0) - ov.x) < 1e-4 && abs((cur.originY ?? 0.0) - ov.y) < 1e-4 {
+                        committedWhiteboardPDFOverrides.removeValue(forKey: id)
                     }
                 }
             }
@@ -5537,6 +5715,13 @@ public struct NoteEditorView: View {
             pastedBox.rect.y = max(16.0, targetPt.y - pastedBox.rect.height * 0.5)
             pastedBox.pageIndex = pageIndex(at: targetPt)
             pastedBox.isLocked = false
+            pastedBox.parentStickerID = nil
+            StickerMiniCanvasAttachmentHelper.attachTextBoxIfEligible(
+                &pastedBox,
+                in: document.stickers,
+                inkZOrder: document.inkZOrder,
+                layoutMode: document.layoutMode
+            )
             document.textBoxes.append(pastedBox)
             selectedTextBoxID = pastedBox.id
             document.modifiedAt = Date()
@@ -5575,6 +5760,12 @@ public struct NoteEditorView: View {
                 s.segments[j].p1 = s.segments[j].p1 + off
             }
             s.recomputeBounds()
+            StickerMiniCanvasAttachmentHelper.attachStrokeIfEligible(
+                &s,
+                in: document.stickers,
+                layoutMode: document.layoutMode,
+                excluding: Set(newStickerIDs)
+            )
             document.strokes.append(s)
             newStrokeIDs.append(s.id)
         }
@@ -5591,6 +5782,12 @@ public struct NoteEditorView: View {
             for idx in sh.erasedPaths.indices {
                 sh.erasedPaths[idx].points = sh.erasedPaths[idx].points.map { $0 + off }
             }
+            StickerMiniCanvasAttachmentHelper.attachShapeIfEligible(
+                &sh,
+                in: document.stickers,
+                layoutMode: document.layoutMode,
+                excluding: Set(newStickerIDs)
+            )
             document.shapes.append(sh)
             newShapeIDs.append(sh.id)
         }
@@ -5598,6 +5795,13 @@ public struct NoteEditorView: View {
             tb.id = UUID()
             tb.parentStickerID = tb.parentStickerID.flatMap { stickerIDMap[$0] }
             tb.rect.x += off.x; tb.rect.y += off.y
+            StickerMiniCanvasAttachmentHelper.attachTextBoxIfEligible(
+                &tb,
+                in: document.stickers,
+                inkZOrder: document.inkZOrder,
+                layoutMode: document.layoutMode,
+                excluding: Set(newStickerIDs)
+            )
             document.textBoxes.append(tb)
             newBoxIDs.append(tb.id)
         }
@@ -5866,6 +6070,9 @@ public struct NoteEditorView: View {
         document.textBoxes.removeAll { tbSet.contains($0.id) }
         document.images.removeAll { imSet.contains($0.id) }
         document.stickers.removeAll { stSet.contains($0.id) }
+        if !mSet.isEmpty {
+            NotificationCenter.default.post(name: .veritasStopMediaEmbed, object: mSet)
+        }
         document.mediaEmbeds.removeAll { mSet.contains($0.id) }
         document.tapes.removeAll { tpSet.contains($0.id) }
         if document.layoutMode == .whiteboard && !pdfSet.isEmpty {
@@ -5985,11 +6192,11 @@ public struct NoteEditorView: View {
                 )
             }
             if var shape {
-                let probe = Vec2(shape.rect.midX, shape.rect.midY)
-                if let owner = owningPaperSticker(for: probe, pageIndex: rawStroke.pageIndex) {
-                    shape.parentStickerID = owner.id
-                    shape.zOrder = max(shape.zOrder, owner.zOrder + 0.25)
-                }
+                StickerMiniCanvasAttachmentHelper.attachShapeIfEligible(
+                    &shape,
+                    in: document.stickers,
+                    layoutMode: document.layoutMode
+                )
                 document.shapes.append(shape)
                 selectedTextBoxID = nil
                 selectedImageID = nil
@@ -6003,10 +6210,16 @@ public struct NoteEditorView: View {
             onSaveDocument(document)
             showToast("Snapped Shape")
         } else {
+            var keptStroke = rawStroke
+            StickerMiniCanvasAttachmentHelper.attachStrokeIfEligible(
+                &keptStroke,
+                in: document.stickers,
+                layoutMode: document.layoutMode
+            )
             pushUndoSnapshot()
-            document.strokes.append(rawStroke)
-            appendPageIfTouchedLastPage(pageIndex: rawStroke.pageIndex)
-            spatialIndex.insert(rawStroke)
+            document.strokes.append(keptStroke)
+            appendPageIfTouchedLastPage(pageIndex: keptStroke.pageIndex)
+            spatialIndex.insert(keptStroke)
             onSaveDocument(document)
         }
     }
@@ -6158,7 +6371,7 @@ public struct NoteEditorView: View {
                     let ids = Set(self.lassoSelectedStrokeIDs)
                     self.document.strokes.removeAll { ids.contains($0.id) }
                     for id in ids { self.spatialIndex.remove(id: id) }
-                    let newBox = NoteTextBox(
+                    var newBox = NoteTextBox(
                         rect: RectD(
                             x: box.x,
                             y: box.y,
@@ -6171,8 +6384,20 @@ public struct NoteEditorView: View {
                         isRTL: false,
                         narrowMargins: self.document.narrowMargins,
                         pageIndex: targetPage,
-                        audioOffsetSeconds: selected.compactMap(\.audioOffsetSeconds).first
+                        audioOffsetSeconds: selected.compactMap(\.audioOffsetSeconds).first,
+                        parentStickerID: selected.compactMap(\.parentStickerID).first
                     )
+                    if let pid = newBox.parentStickerID,
+                       let st = self.document.stickers.first(where: { $0.id == pid }) {
+                        newBox.zOrder = max(newBox.zOrder, max(self.document.inkZOrder + 0.5, st.zOrder + 0.5))
+                    } else {
+                        StickerMiniCanvasAttachmentHelper.attachTextBoxIfEligible(
+                            &newBox,
+                            in: self.document.stickers,
+                            inkZOrder: self.document.inkZOrder,
+                            layoutMode: self.document.layoutMode
+                        )
+                    }
                     self.document.textBoxes.append(newBox)
                     self.clearLassoSelection()
                     self.scheduleOCRAndSave(pageIndex: targetPage)
@@ -6491,11 +6716,12 @@ public struct NoteEditorView: View {
         if document.layoutMode == .whiteboard {
             ForEach(document.pages.filter { $0.pdfAssetFilename != nil }, id: \.id) { page in
                 let isSel = (selectedWhiteboardPDFPageID == page.id)
-                let isLassoMoving = Set(lassoSelectedPDFPageIDs).contains(page.id)
+                let committed = committedWhiteboardPDFOverrides[page.id]
+                let isLassoMoving = committed == nil && Set(lassoSelectedPDFPageIDs).contains(page.id)
                 if isSel || isLassoMoving {
                     let baseRect = (liveWhiteboardPDFRect?.id == page.id)
                         ? liveWhiteboardPDFRect!.rect
-                        : whiteboardPDFRect(for: page)
+                        : (committed ?? whiteboardPDFRect(for: page))
                     let dxCanvas = isLassoMoving ? lassoDragTranslationCanvas.x : 0
                     let dyCanvas = isLassoMoving ? lassoDragTranslationCanvas.y : 0
                     let tl = viewport.canvasToView(Vec2(baseRect.x + dxCanvas, baseRect.y + dyCanvas))
@@ -6525,15 +6751,23 @@ public struct NoteEditorView: View {
                                             )
                                         }
                                         .onEnded { _ in
-                                            if let fin = liveWhiteboardPDFRect, fin.id == page.id,
-                                               let idx = document.pages.firstIndex(where: { $0.id == page.id }) {
-                                                document.pages[idx].originX = fin.rect.x
-                                                document.pages[idx].originY = fin.rect.y
-                                                document.modifiedAt = Date()
-                                                onSaveDocument(document)
+                                            var tx = Transaction()
+                                            tx.disablesAnimations = true
+                                            withTransaction(tx) {
+                                                if let fin = liveWhiteboardPDFRect, fin.id == page.id,
+                                                   let idx = document.pages.firstIndex(where: { $0.id == page.id }) {
+                                                    committedWhiteboardPDFOverrides[page.id] = fin.rect
+                                                    document.pages[idx].originX = fin.rect.x
+                                                    document.pages[idx].originY = fin.rect.y
+                                                    document.modifiedAt = Date()
+                                                }
+                                                pdfDragStartRect = nil
+                                                liveWhiteboardPDFRect = nil
                                             }
-                                            pdfDragStartRect = nil
-                                            liveWhiteboardPDFRect = nil
+                                            onSaveDocument(document)
+                                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                                                committedWhiteboardPDFOverrides.removeValue(forKey: page.id)
+                                            }
                                         }
                                 )
                                 .onTapGesture {
@@ -6590,17 +6824,25 @@ public struct NoteEditorView: View {
                         liveWhiteboardPDFRect = (id: page.id, rect: RectD(x: newX, y: newY, width: newW, height: newH))
                     }
                     .onEnded { _ in
-                        if let fin = liveWhiteboardPDFRect, fin.id == page.id,
-                           let idx = document.pages.firstIndex(where: { $0.id == page.id }) {
-                            document.pages[idx].originX = fin.rect.x
-                            document.pages[idx].originY = fin.rect.y
-                            document.pages[idx].width = fin.rect.width
-                            document.pages[idx].height = fin.rect.height
-                            document.modifiedAt = Date()
-                            onSaveDocument(document)
+                        var tx = Transaction()
+                        tx.disablesAnimations = true
+                        withTransaction(tx) {
+                            if let fin = liveWhiteboardPDFRect, fin.id == page.id,
+                               let idx = document.pages.firstIndex(where: { $0.id == page.id }) {
+                                committedWhiteboardPDFOverrides[page.id] = fin.rect
+                                document.pages[idx].originX = fin.rect.x
+                                document.pages[idx].originY = fin.rect.y
+                                document.pages[idx].width = fin.rect.width
+                                document.pages[idx].height = fin.rect.height
+                                document.modifiedAt = Date()
+                            }
+                            pdfDragStartRect = nil
+                            liveWhiteboardPDFRect = nil
                         }
-                        pdfDragStartRect = nil
-                        liveWhiteboardPDFRect = nil
+                        onSaveDocument(document)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                            committedWhiteboardPDFOverrides.removeValue(forKey: page.id)
+                        }
                     }
             )
             .position(x: corner.0 * width, y: corner.1 * height)
@@ -6659,15 +6901,16 @@ public struct NoteEditorView: View {
     }
 
     private func isPaperCanvasSticker(_ sticker: StickerObject) -> Bool {
-        VeritasBuiltInSticker(rawValue: sticker.stickerKind)?.family == .paper
+        StickerMiniCanvasAttachmentHelper.isPaperCanvasSticker(sticker)
     }
 
     private func owningPaperSticker(for point: Vec2, pageIndex: Int) -> StickerObject? {
-        document.stickers.reversed().first { st in
-            guard isPaperCanvasSticker(st) else { return false }
-            if document.layoutMode != .whiteboard && st.pageIndex != pageIndex { return false }
-            return st.rect.contains(point)
-        }
+        StickerMiniCanvasAttachmentHelper.owningPaperSticker(
+            for: point,
+            pageIndex: pageIndex,
+            in: document.stickers,
+            layoutMode: document.layoutMode
+        )
     }
 
     private func attachedStrokeIDs(for stickerIDs: Set<UUID>) -> Set<UUID> {
@@ -6768,6 +7011,7 @@ public struct NoteEditorView: View {
             }
             document.strokes[i].recomputeBounds()
         }
+        var shapeOv: [UUID: ShapeObject] = lassoCommittedShapeOverrides
         for i in document.shapes.indices where document.shapes[i].parentStickerID == stickerID && !document.shapes[i].isLocked {
             document.shapes[i].rect.x += d.x
             document.shapes[i].rect.y += d.y
@@ -6781,13 +7025,23 @@ public struct NoteEditorView: View {
             for eIdx in document.shapes[i].erasedPaths.indices {
                 document.shapes[i].erasedPaths[eIdx].points = document.shapes[i].erasedPaths[eIdx].points.map { $0 + d }
             }
+            shapeOv[document.shapes[i].id] = document.shapes[i]
         }
+        lassoCommittedShapeOverrides = shapeOv
+
+        var boxOv: [UUID: RectD] = committedTextBoxOverrides
         for i in document.textBoxes.indices where document.textBoxes[i].parentStickerID == stickerID && !document.textBoxes[i].isLocked {
             document.textBoxes[i].rect.x += d.x
             document.textBoxes[i].rect.y += d.y
+            boxOv[document.textBoxes[i].id] = document.textBoxes[i].rect
         }
+        committedTextBoxOverrides = boxOv
         if strokesChanged {
             spatialIndex.rebuild(from: document.strokes)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            for id in shapeOv.keys { lassoCommittedShapeOverrides.removeValue(forKey: id) }
+            for id in boxOv.keys { committedTextBoxOverrides.removeValue(forKey: id) }
         }
     }
 
@@ -6901,6 +7155,7 @@ public struct NoteEditorView: View {
             }
             Button("Delete", role: .destructive) {
                 pushUndoSnapshot()
+                NotificationCenter.default.post(name: .veritasStopMediaEmbed, object: Set([embedID]))
                 document.mediaEmbeds.removeAll { $0.id == embedID }
                 selectedMediaEmbedID = nil
                 document.modifiedAt = Date()
@@ -7262,7 +7517,6 @@ private struct InkCanvasViewRepresentable: UIViewRepresentable {
     let activeBaseWidth: Double
     let activeDashPattern: InkDashPattern
     let activeNibAngle: Double
-    var activeUsePressure: Bool? = nil
     let activeShapeKind: GeometricShapeKind
     let activeShapeHasStroke: Bool
     let activeShapeFillColor: ColorRGBA?
@@ -7343,7 +7597,6 @@ private struct InkCanvasViewRepresentable: UIViewRepresentable {
         canvas.activeBaseWidth = activeBaseWidth
         canvas.activeDashPattern = activeDashPattern
         canvas.activeNibAngle = activeNibAngle
-        canvas.activeUsePressure = activeUsePressure
         canvas.activeShapeKind = activeShapeKind
         canvas.activeShapeHasStroke = activeShapeHasStroke
         canvas.activeShapeFillColor = activeShapeFillColor
@@ -7547,25 +7800,74 @@ private struct PDFBackgroundCanvasLayer: UIViewRepresentable {
     let viewport: CanvasViewportTransform
     let assetDirectory: URL
     var liveWhiteboardPDFTransform: (id: UUID, rect: RectD)? = nil
+    var committedWhiteboardPDFOverrides: [UUID: RectD] = [:]
     var lassoShiftedPDFPageIDs: Set<UUID> = []
     var lassoDragTranslation: Vec2 = .zero
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
 
     func makeUIView(context: Context) -> PDFCanvasHostView {
         let v = PDFCanvasHostView()
         v.isUserInteractionEnabled = false
         v.backgroundColor = .clear
+        v.isOpaque = false
         v.contentMode = .redraw
         return v
     }
 
     func updateUIView(_ uiView: PDFCanvasHostView, context: Context) {
+        let pageSig = document.pages.map {
+            "\($0.id.uuidString)|\($0.pdfAssetFilename ?? "")|\($0.pdfPageIndex ?? -1)|\($0.originX ?? 0)|\($0.originY ?? 0)|\($0.width)|\($0.height)"
+        }
+        let c = context.coordinator
+        let dirty =
+            c.lastDocID != document.id ||
+            c.lastLayoutMode != document.layoutMode ||
+            c.lastPagesSignature != pageSig ||
+            c.lastViewport != viewport ||
+            c.lastAssetDir != assetDirectory ||
+            c.lastLiveID != liveWhiteboardPDFTransform?.id ||
+            c.lastLiveRect != liveWhiteboardPDFTransform?.rect ||
+            c.lastCommittedOverrides != committedWhiteboardPDFOverrides ||
+            c.lastLassoIDs != lassoShiftedPDFPageIDs ||
+            c.lastLassoTranslation != lassoDragTranslation
+
         uiView.document = document
         uiView.viewport = viewport
         uiView.assetDirectory = assetDirectory
         uiView.liveWhiteboardPDFTransform = liveWhiteboardPDFTransform
+        uiView.committedWhiteboardPDFOverrides = committedWhiteboardPDFOverrides
         uiView.lassoShiftedPDFPageIDs = lassoShiftedPDFPageIDs
         uiView.lassoDragTranslation = lassoDragTranslation
-        uiView.setNeedsDisplay()
+
+        if dirty {
+            c.lastDocID = document.id
+            c.lastLayoutMode = document.layoutMode
+            c.lastPagesSignature = pageSig
+            c.lastViewport = viewport
+            c.lastAssetDir = assetDirectory
+            c.lastLiveID = liveWhiteboardPDFTransform?.id
+            c.lastLiveRect = liveWhiteboardPDFTransform?.rect
+            c.lastCommittedOverrides = committedWhiteboardPDFOverrides
+            c.lastLassoIDs = lassoShiftedPDFPageIDs
+            c.lastLassoTranslation = lassoDragTranslation
+            uiView.setNeedsDisplay()
+        }
+    }
+
+    final class Coordinator {
+        var lastDocID: UUID?
+        var lastLayoutMode: DocumentLayoutMode?
+        var lastPagesSignature: [String] = []
+        var lastViewport = CanvasViewportTransform()
+        var lastAssetDir: URL?
+        var lastLiveID: UUID?
+        var lastLiveRect: RectD?
+        var lastCommittedOverrides: [UUID: RectD] = [:]
+        var lastLassoIDs: Set<UUID> = []
+        var lastLassoTranslation: Vec2 = .zero
     }
 
     final class PDFCanvasHostView: UIView {
@@ -7573,9 +7875,22 @@ private struct PDFBackgroundCanvasLayer: UIViewRepresentable {
         var viewport = CanvasViewportTransform()
         var assetDirectory: URL?
         var liveWhiteboardPDFTransform: (id: UUID, rect: RectD)?
+        var committedWhiteboardPDFOverrides: [UUID: RectD] = [:]
         var lassoShiftedPDFPageIDs: Set<UUID> = []
         var lassoDragTranslation: Vec2 = .zero
         private var cachedPDFDocs: [String: PDFDocument] = [:]
+
+        private static let renderedPageCache: NSCache<NSString, UIImage> = {
+            let c = NSCache<NSString, UIImage>()
+            c.countLimit = 48
+            return c
+        }()
+
+        private static let latestPageCache: NSCache<NSString, UIImage> = {
+            let c = NSCache<NSString, UIImage>()
+            c.countLimit = 48
+            return c
+        }()
 
         override func draw(_ rect: CGRect) {
             guard let document, let assetDirectory, let cg = UIGraphicsGetCurrentContext() else { return }
@@ -7586,10 +7901,15 @@ private struct PDFBackgroundCanvasLayer: UIViewRepresentable {
                 let pageW: Double
                 let pageH: Double
                 if document.layoutMode == .whiteboard {
+                    let committed = committedWhiteboardPDFOverrides[page.id]
                     if let ov = liveWhiteboardPDFTransform, ov.id == page.id {
                         pageOrigin = Vec2(ov.rect.x, ov.rect.y)
                         pageW = ov.rect.width
                         pageH = ov.rect.height
+                    } else if let committed {
+                        pageOrigin = Vec2(committed.x, committed.y)
+                        pageW = committed.width
+                        pageH = committed.height
                     } else if lassoShiftedPDFPageIDs.contains(page.id) {
                         pageOrigin = Vec2((page.originX ?? 0.0) + lassoDragTranslation.x, (page.originY ?? 0.0) + lassoDragTranslation.y)
                         pageW = page.width
@@ -7630,18 +7950,49 @@ private struct PDFBackgroundCanvasLayer: UIViewRepresentable {
                         let isRotated = (pdfPage.rotation % 180 != 0)
                         let uprightW = max(1, isRotated ? crop.height : crop.width)
                         let uprightH = max(1, isRotated ? crop.width : crop.height)
-                        cg.saveGState()
-                        // Always paint white paper backing beneath PDF content so scanned/transparent PDFs remain crisp
-                        cg.setFillColor(UIColor.white.cgColor)
-                        cg.fill(pageRect)
-                        cg.clip(to: pageRect)
-                        cg.translateBy(x: pageRect.minX, y: pageRect.maxY)
-                        cg.scaleBy(
-                            x: pageRect.width / uprightW,
-                            y: -(pageRect.height / uprightH)
-                        )
-                        pdfPage.draw(with: .cropBox, to: cg)
-                        cg.restoreGState()
+
+                        let scale = max(contentScaleFactor, window?.screen.scale ?? 2.0)
+                        let maxPxDim = max(max(64.0, pageRect.width * scale), max(64.0, pageRect.height * scale))
+                        let bucketPx = min(1800, max(512, Int(ceil(maxPxDim / 256.0)) * 256))
+                        let exactKey = "\(assetDirectory.lastPathComponent)|\(filename)|\(pdfIdx)|\(bucketPx)" as NSString
+                        let latestKey = "\(assetDirectory.lastPathComponent)|\(filename)|\(pdfIdx)|latest" as NSString
+
+                        let isActivelyTransforming = (liveWhiteboardPDFTransform?.id == page.id) ||
+                            (lassoShiftedPDFPageIDs.contains(page.id) && (abs(lassoDragTranslation.x) > 0.1 || abs(lassoDragTranslation.y) > 0.1))
+
+                        let bitmap: UIImage?
+                        if let exact = Self.renderedPageCache.object(forKey: exactKey) {
+                            bitmap = exact
+                        } else if isActivelyTransforming, let fastReuse = Self.latestPageCache.object(forKey: latestKey) {
+                            bitmap = fastReuse
+                        } else {
+                            let aspect = uprightH / uprightW
+                            let renderW = uprightW >= uprightH ? CGFloat(bucketPx) : max(64, CGFloat(bucketPx) / aspect)
+                            let renderH = uprightW >= uprightH ? max(64, CGFloat(bucketPx) * aspect) : CGFloat(bucketPx)
+                            let renderSize = CGSize(width: renderW, height: renderH)
+                            let format = UIGraphicsImageRendererFormat()
+                            format.scale = 1.0
+                            format.opaque = true
+                            let renderer = UIGraphicsImageRenderer(size: renderSize, format: format)
+                            let rendered = renderer.image { ctx in
+                                let rcg = ctx.cgContext
+                                rcg.setFillColor(UIColor.white.cgColor)
+                                rcg.fill(CGRect(origin: .zero, size: renderSize))
+                                rcg.translateBy(x: 0, y: renderH)
+                                rcg.scaleBy(x: renderW / uprightW, y: -(renderH / uprightH))
+                                pdfPage.draw(with: .cropBox, to: rcg)
+                            }
+                            Self.renderedPageCache.setObject(rendered, forKey: exactKey)
+                            Self.latestPageCache.setObject(rendered, forKey: latestKey)
+                            bitmap = rendered
+                        }
+
+                        if let bitmap {
+                            cg.saveGState()
+                            cg.clip(to: pageRect)
+                            bitmap.draw(in: pageRect)
+                            cg.restoreGState()
+                        }
                     }
                 }
                 cumulativeY += page.height + 16.0
@@ -7953,6 +8304,108 @@ private enum CanvasShapeEraserHelper {
     }
 }
 
+private enum StickerMiniCanvasAttachmentHelper {
+    static func isPaperCanvasSticker(_ sticker: StickerObject) -> Bool {
+        VeritasBuiltInSticker(rawValue: sticker.stickerKind)?.family == .paper
+    }
+
+    static func hasActiveSticker(_ pid: UUID?, in stickers: [StickerObject]) -> Bool {
+        guard let pid else { return false }
+        return stickers.contains { $0.id == pid }
+    }
+
+    static func owningPaperSticker(
+        for point: Vec2,
+        pageIndex: Int,
+        in stickers: [StickerObject],
+        layoutMode: DocumentLayoutMode,
+        excluding: Set<UUID> = []
+    ) -> StickerObject? {
+        stickers.reversed().first { st in
+            guard !excluding.contains(st.id), isPaperCanvasSticker(st) else { return false }
+            if layoutMode != .whiteboard && st.pageIndex != pageIndex { return false }
+            return st.rect.contains(point)
+        }
+    }
+
+    static func owningPaperSticker(
+        forRect rect: RectD,
+        pageIndex: Int,
+        in stickers: [StickerObject],
+        layoutMode: DocumentLayoutMode,
+        excluding: Set<UUID> = []
+    ) -> StickerObject? {
+        let mid = Vec2(rect.midX, rect.midY)
+        let area = max(rect.width * rect.height, 1.0)
+        return stickers.reversed().first { st in
+            guard !excluding.contains(st.id), isPaperCanvasSticker(st) else { return false }
+            if layoutMode != .whiteboard && st.pageIndex != pageIndex { return false }
+            if st.rect.contains(mid) { return true }
+            let ix = max(0.0, min(st.rect.maxX, rect.maxX) - max(st.rect.x, rect.x))
+            let iy = max(0.0, min(st.rect.maxY, rect.maxY) - max(st.rect.y, rect.y))
+            return (ix * iy) >= area * 0.35
+        }
+    }
+
+    static func attachStrokeIfEligible(
+        _ stroke: inout InkStroke,
+        in stickers: [StickerObject],
+        layoutMode: DocumentLayoutMode,
+        excluding: Set<UUID> = []
+    ) {
+        if hasActiveSticker(stroke.parentStickerID, in: stickers) { return }
+        let startPt = stroke.segments.first?.p0 ?? Vec2(stroke.bounds.midX, stroke.bounds.midY)
+        if let owner = owningPaperSticker(for: startPt, pageIndex: stroke.pageIndex, in: stickers, layoutMode: layoutMode, excluding: excluding)
+            ?? owningPaperSticker(forRect: stroke.bounds, pageIndex: stroke.pageIndex, in: stickers, layoutMode: layoutMode, excluding: excluding) {
+            stroke.parentStickerID = owner.id
+        } else if stroke.parentStickerID != nil {
+            stroke.parentStickerID = nil
+        }
+    }
+
+    static func attachShapeIfEligible(
+        _ shape: inout ShapeObject,
+        in stickers: [StickerObject],
+        layoutMode: DocumentLayoutMode,
+        excluding: Set<UUID> = []
+    ) {
+        if hasActiveSticker(shape.parentStickerID, in: stickers) { return }
+        let owner: StickerObject?
+        if shape.kind == .connector || shape.kind == .arrow,
+           let ls = shape.lineStart,
+           let le = shape.lineEnd {
+            let mid = (ls + le) * 0.5
+            owner = owningPaperSticker(for: mid, pageIndex: shape.pageIndex, in: stickers, layoutMode: layoutMode, excluding: excluding)
+                ?? owningPaperSticker(for: ls, pageIndex: shape.pageIndex, in: stickers, layoutMode: layoutMode, excluding: excluding)
+                ?? owningPaperSticker(for: le, pageIndex: shape.pageIndex, in: stickers, layoutMode: layoutMode, excluding: excluding)
+        } else {
+            owner = owningPaperSticker(forRect: shape.rect, pageIndex: shape.pageIndex, in: stickers, layoutMode: layoutMode, excluding: excluding)
+        }
+        if let owner {
+            shape.parentStickerID = owner.id
+            shape.zOrder = max(shape.zOrder, owner.zOrder + 0.25)
+        } else if shape.parentStickerID != nil {
+            shape.parentStickerID = nil
+        }
+    }
+
+    static func attachTextBoxIfEligible(
+        _ box: inout NoteTextBox,
+        in stickers: [StickerObject],
+        inkZOrder: Double,
+        layoutMode: DocumentLayoutMode,
+        excluding: Set<UUID> = []
+    ) {
+        if hasActiveSticker(box.parentStickerID, in: stickers) { return }
+        if let owner = owningPaperSticker(forRect: box.rect, pageIndex: box.pageIndex, in: stickers, layoutMode: layoutMode, excluding: excluding) {
+            box.parentStickerID = owner.id
+            box.zOrder = max(box.zOrder, max(inkZOrder + 0.5, owner.zOrder + 0.5))
+        } else if box.parentStickerID != nil {
+            box.parentStickerID = nil
+        }
+    }
+}
+
 // MARK: - Secondary Side-by-Side Split Note Pane
 
 private struct SecondarySplitPaneView: View {
@@ -7976,7 +8429,6 @@ private struct SecondarySplitPaneView: View {
     let activeBaseWidth: Double
     let activeDashPattern: InkDashPattern
     let activeNibAngle: Double
-    let activeUsePressure: Bool?
     let activeShapeKind: GeometricShapeKind
     let activeShapeHasStroke: Bool
     let activeShapeFillColor: ColorRGBA?
@@ -8164,7 +8616,6 @@ private struct SecondarySplitPaneView: View {
                 activeBaseWidth: activeBaseWidth,
                 activeDashPattern: activeDashPattern,
                 activeNibAngle: activeNibAngle,
-                activeUsePressure: activeUsePressure,
                 activeShapeKind: activeShapeKind,
                 activeShapeHasStroke: activeShapeHasStroke,
                 activeShapeFillColor: activeShapeFillColor,
@@ -8202,10 +8653,16 @@ private struct SecondarySplitPaneView: View {
                     onFocusPane()
                     pushSplitUndo()
                     var updated = document
-                    updated.strokes.append(stroke)
+                    var committed = stroke
+                    StickerMiniCanvasAttachmentHelper.attachStrokeIfEligible(
+                        &committed,
+                        in: updated.stickers,
+                        layoutMode: updated.layoutMode
+                    )
+                    updated.strokes.append(committed)
                     updated.modifiedAt = Date()
                     document = updated
-                    spatialIndex.insert(stroke)
+                    spatialIndex.insert(committed)
                     onSaveDebounced(updated)
                 },
                 onHoldShapeSnap: { rawStroke in
@@ -8213,9 +8670,10 @@ private struct SecondarySplitPaneView: View {
                     pushSplitUndo()
                     var updated = document
                     if let recognized = HoldToSnapRecognizer.recognize(stroke: rawStroke) {
+                        var newShape: ShapeObject?
                         switch recognized {
                         case .line(let s, let e):
-                            updated.shapes.append(ShapeObject(
+                            newShape = ShapeObject(
                                 kind: .connector,
                                 rect: RectD.bounding(points: [s, e]),
                                 strokeColor: rawStroke.color,
@@ -8226,9 +8684,9 @@ private struct SecondarySplitPaneView: View {
                                 lineStart: s,
                                 lineEnd: e,
                                 toolKind: rawStroke.tool
-                            ))
+                            )
                         case .arrow(let s, let e, let cp):
-                            updated.shapes.append(ShapeObject(
+                            newShape = ShapeObject(
                                 kind: .arrow,
                                 rect: RectD.bounding(points: [s, e, cp ?? s]),
                                 strokeColor: rawStroke.color,
@@ -8240,9 +8698,9 @@ private struct SecondarySplitPaneView: View {
                                 lineEnd: e,
                                 controlPoint: cp,
                                 toolKind: rawStroke.tool
-                            ))
+                            )
                         case .circle(let c, let r):
-                            updated.shapes.append(ShapeObject(
+                            newShape = ShapeObject(
                                 kind: .circle,
                                 rect: RectD(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2),
                                 strokeColor: rawStroke.color,
@@ -8251,9 +8709,9 @@ private struct SecondarySplitPaneView: View {
                                 dashPattern: rawStroke.dashPattern,
                                 pageIndex: rawStroke.pageIndex,
                                 toolKind: rawStroke.tool
-                            ))
+                            )
                         case .ellipse(let rect, let rot):
-                            updated.shapes.append(ShapeObject(
+                            newShape = ShapeObject(
                                 kind: .circle,
                                 rect: rect,
                                 rotation: rot,
@@ -8263,9 +8721,9 @@ private struct SecondarySplitPaneView: View {
                                 dashPattern: rawStroke.dashPattern,
                                 pageIndex: rawStroke.pageIndex,
                                 toolKind: rawStroke.tool
-                            ))
+                            )
                         case .rectangle(let rect):
-                            updated.shapes.append(ShapeObject(
+                            newShape = ShapeObject(
                                 kind: .rectangle,
                                 rect: rect,
                                 strokeColor: rawStroke.color,
@@ -8274,11 +8732,11 @@ private struct SecondarySplitPaneView: View {
                                 dashPattern: rawStroke.dashPattern,
                                 pageIndex: rawStroke.pageIndex,
                                 toolKind: rawStroke.tool
-                            ))
+                            )
                         case .triangle(let verts):
                             let tb = RectD.bounding(points: verts)
                             let norm = (tb.width > 1 && tb.height > 1) ? verts.map { Vec2(($0.x - tb.x) / tb.width, ($0.y - tb.y) / tb.height) } : nil
-                            updated.shapes.append(ShapeObject(
+                            newShape = ShapeObject(
                                 kind: .triangle,
                                 rect: tb,
                                 strokeColor: rawStroke.color,
@@ -8288,11 +8746,25 @@ private struct SecondarySplitPaneView: View {
                                 pageIndex: rawStroke.pageIndex,
                                 customVertices: norm,
                                 toolKind: rawStroke.tool
-                            ))
+                            )
+                        }
+                        if var shapeToAdd = newShape {
+                            StickerMiniCanvasAttachmentHelper.attachShapeIfEligible(
+                                &shapeToAdd,
+                                in: updated.stickers,
+                                layoutMode: updated.layoutMode
+                            )
+                            updated.shapes.append(shapeToAdd)
                         }
                     } else {
-                        updated.strokes.append(rawStroke)
-                        spatialIndex.insert(rawStroke)
+                        var kept = rawStroke
+                        StickerMiniCanvasAttachmentHelper.attachStrokeIfEligible(
+                            &kept,
+                            in: updated.stickers,
+                            layoutMode: updated.layoutMode
+                        )
+                        updated.strokes.append(kept)
+                        spatialIndex.insert(kept)
                     }
                     updated.modifiedAt = Date()
                     document = updated
@@ -8302,7 +8774,7 @@ private struct SecondarySplitPaneView: View {
                     onFocusPane()
                     pushSplitUndo()
                     var updated = document
-                    let shape = ShapeObject(
+                    var shape = ShapeObject(
                         kind: .connector,
                         rect: RectD.bounding(points: [start, end]),
                         strokeColor: color,
@@ -8313,6 +8785,11 @@ private struct SecondarySplitPaneView: View {
                         lineStart: start,
                         lineEnd: end,
                         toolKind: activeTool == .pencil ? .pencil : (activeTool == .highlighter ? .highlighter : .pen)
+                    )
+                    StickerMiniCanvasAttachmentHelper.attachShapeIfEligible(
+                        &shape,
+                        in: updated.stickers,
+                        layoutMode: updated.layoutMode
                     )
                     updated.shapes.append(shape)
                     updated.modifiedAt = Date()
@@ -8328,7 +8805,7 @@ private struct SecondarySplitPaneView: View {
                     onFocusPane()
                     pushSplitUndo()
                     var updated = document
-                    updated.shapes.append(ShapeObject(
+                    var shape = ShapeObject(
                         kind: kind,
                         rect: rect,
                         strokeColor: activeColor,
@@ -8338,7 +8815,13 @@ private struct SecondarySplitPaneView: View {
                         lineStart: ls,
                         lineEnd: le,
                         toolKind: .pen
-                    ))
+                    )
+                    StickerMiniCanvasAttachmentHelper.attachShapeIfEligible(
+                        &shape,
+                        in: updated.stickers,
+                        layoutMode: updated.layoutMode
+                    )
+                    updated.shapes.append(shape)
                     updated.modifiedAt = Date()
                     document = updated
                     onSaveDebounced(updated)
@@ -8415,11 +8898,35 @@ private struct SecondarySplitPaneView: View {
                     onFocusPane()
                     tappedSelection = nil
                     editingTextBoxID = nil
-                    lassoSelectedStrokeIDs = strokeIDs
-                    lassoSelectedShapeIDs = document.shapes.filter { !$0.isLocked && spatialIndex.rectIntersectsPolygon($0.rect, polygon: polygon) }.map(\.id)
-                    lassoSelectedTextBoxIDs = document.textBoxes.filter { !$0.isLocked && spatialIndex.rectIntersectsPolygon($0.rect, polygon: polygon) }.map(\.id)
+                    let newShapes = document.shapes.filter { !$0.isLocked && spatialIndex.rectIntersectsPolygon($0.rect, polygon: polygon) }.map(\.id)
+                    let newBoxes = document.textBoxes.filter { !$0.isLocked && spatialIndex.rectIntersectsPolygon($0.rect, polygon: polygon) }.map(\.id)
+                    let newStickers = document.stickers.filter { !$0.isLocked && spatialIndex.rectIntersectsPolygon($0.rect, polygon: polygon) }.map(\.id)
+                    let paperStickerIDs = Set(newStickers.filter { sid in
+                        document.stickers.first(where: { $0.id == sid }).map { StickerMiniCanvasAttachmentHelper.isPaperCanvasSticker($0) } ?? false
+                    })
+                    let mergedStrokes = paperStickerIDs.isEmpty
+                        ? strokeIDs
+                        : Array(Set(strokeIDs).union(document.strokes.compactMap { st in
+                            guard let pid = st.parentStickerID, paperStickerIDs.contains(pid) else { return nil }
+                            return st.id
+                        }))
+                    let mergedShapes = paperStickerIDs.isEmpty
+                        ? newShapes
+                        : Array(Set(newShapes).union(document.shapes.compactMap { sh in
+                            guard let pid = sh.parentStickerID, paperStickerIDs.contains(pid) else { return nil }
+                            return sh.id
+                        }))
+                    let mergedBoxes = paperStickerIDs.isEmpty
+                        ? newBoxes
+                        : Array(Set(newBoxes).union(document.textBoxes.compactMap { tb in
+                            guard let pid = tb.parentStickerID, paperStickerIDs.contains(pid) else { return nil }
+                            return tb.id
+                        }))
+                    lassoSelectedStrokeIDs = mergedStrokes
+                    lassoSelectedShapeIDs = mergedShapes
+                    lassoSelectedTextBoxIDs = mergedBoxes
                     lassoSelectedImageIDs = document.images.filter { spatialIndex.rectIntersectsPolygon($0.rect, polygon: polygon) }.map(\.id)
-                    lassoSelectedStickerIDs = document.stickers.filter { !$0.isLocked && spatialIndex.rectIntersectsPolygon($0.rect, polygon: polygon) }.map(\.id)
+                    lassoSelectedStickerIDs = newStickers
                     lassoSelectedMediaIDs = document.mediaEmbeds.filter { !$0.isLocked && spatialIndex.rectIntersectsPolygon($0.rect, polygon: polygon) }.map(\.id)
                     lassoSelectedTapeIDs = document.tapes.filter { CanvasShapeEraserHelper.tapeIntersectsPolygon($0, polygon: polygon, spatialIndex: spatialIndex) }.map(\.id)
                     lassoSelectionPolygon = lassoBoxMode ? [] : polygon
@@ -8737,17 +9244,42 @@ private struct SecondarySplitPaneView: View {
         }
         let pIdx = splitPageIndex(at: pt)
         let pageW = document.pages.indices.contains(pIdx) ? document.pages[pIdx].width : 612.0
-        let flowW = document.layoutMode == .whiteboard ? 420.0 : max(120.0, pageW - pt.x - 36.0)
-        let darkPaper = document.paperColor.isDarkPaper
+        let ownerSticker = StickerMiniCanvasAttachmentHelper.owningPaperSticker(
+            for: pt,
+            pageIndex: pIdx,
+            in: document.stickers,
+            layoutMode: document.layoutMode
+        )
+        let startX: Double
+        let flowW: Double
+        let startY: Double
+        let resolvedColor: ColorRGBA
+        let resolvedZ: Double
+        if let ownerSticker {
+            startX = max(ownerSticker.rect.x + 12.0, min(pt.x, ownerSticker.rect.maxX - 80.0))
+            flowW = max(72.0, ownerSticker.rect.maxX - startX - 10.0)
+            startY = max(ownerSticker.rect.y + 8.0, min(pt.y - 12.0, ownerSticker.rect.maxY - 30.0))
+            resolvedColor = .black
+            resolvedZ = max(10.0, ownerSticker.zOrder + 0.5)
+        } else {
+            startX = pt.x
+            flowW = document.layoutMode == .whiteboard ? 420.0 : max(120.0, pageW - pt.x - 36.0)
+            startY = max(20.0, pt.y - 12.0)
+            let darkPaper = document.paperColor.isDarkPaper
+            resolvedColor = (darkPaper && !contentMatchesTheme) ? .white : .black
+            resolvedZ = 10.0
+        }
         let newBox = NoteTextBox(
-            rect: RectD(x: pt.x, y: max(20.0, pt.y - 12.0), width: flowW, height: 40.0),
+            rect: RectD(x: startX, y: startY, width: flowW, height: 40.0),
             text: "",
             fontFamily: document.defaultFontFamily,
             fontSize: document.defaultFontSize,
-            color: (darkPaper && !contentMatchesTheme) ? .white : .black,
+            color: resolvedColor,
             narrowMargins: document.narrowMargins,
             isDocumentFlow: true,
-            pageIndex: pIdx
+            pageIndex: pIdx,
+            zOrder: resolvedZ,
+            parentStickerID: ownerSticker?.id
         )
         pushSplitUndo()
         var updated = document
@@ -8767,7 +9299,9 @@ private struct SecondarySplitPaneView: View {
         case .textBox(let id): updated.textBoxes.removeAll { $0.id == id }
         case .image(let id): updated.images.removeAll { $0.id == id }
         case .sticker(let id): updated.stickers.removeAll { $0.id == id }
-        case .media(let id): updated.mediaEmbeds.removeAll { $0.id == id }
+        case .media(let id):
+            NotificationCenter.default.post(name: .veritasStopMediaEmbed, object: Set([id]))
+            updated.mediaEmbeds.removeAll { $0.id == id }
         }
         tappedSelection = nil
         editingTextBoxID = nil
@@ -8808,6 +9342,7 @@ private struct SecondarySplitPaneView: View {
         }
         pushSplitUndo()
         var updated = document
+        let movedStickerIDs = Set(lassoSelectedStickerIDs)
         let sSet = Set(lassoSelectedStrokeIDs)
         for i in updated.strokes.indices where sSet.contains(updated.strokes[i].id) {
             for j in updated.strokes[i].segments.indices {
@@ -8817,6 +9352,12 @@ private struct SecondarySplitPaneView: View {
                 updated.strokes[i].segments[j].p1 = updated.strokes[i].segments[j].p1 + d
             }
             updated.strokes[i].recomputeBounds()
+            StickerMiniCanvasAttachmentHelper.attachStrokeIfEligible(
+                &updated.strokes[i],
+                in: updated.stickers,
+                layoutMode: updated.layoutMode,
+                excluding: movedStickerIDs
+            )
         }
         let shSet = Set(lassoSelectedShapeIDs)
         for i in updated.shapes.indices where shSet.contains(updated.shapes[i].id) && !updated.shapes[i].isLocked {
@@ -8828,10 +9369,23 @@ private struct SecondarySplitPaneView: View {
             for eIdx in updated.shapes[i].erasedPaths.indices {
                 updated.shapes[i].erasedPaths[eIdx].points = updated.shapes[i].erasedPaths[eIdx].points.map { $0 + d }
             }
+            StickerMiniCanvasAttachmentHelper.attachShapeIfEligible(
+                &updated.shapes[i],
+                in: updated.stickers,
+                layoutMode: updated.layoutMode,
+                excluding: movedStickerIDs
+            )
         }
         let tbSet = Set(lassoSelectedTextBoxIDs)
         for i in updated.textBoxes.indices where tbSet.contains(updated.textBoxes[i].id) && !updated.textBoxes[i].isLocked {
             updated.textBoxes[i].rect.x += d.x; updated.textBoxes[i].rect.y += d.y
+            StickerMiniCanvasAttachmentHelper.attachTextBoxIfEligible(
+                &updated.textBoxes[i],
+                in: updated.stickers,
+                inkZOrder: updated.inkZOrder,
+                layoutMode: updated.layoutMode,
+                excluding: movedStickerIDs
+            )
         }
         let imSet = Set(lassoSelectedImageIDs)
         for i in updated.images.indices where imSet.contains(updated.images[i].id) {
@@ -8914,6 +9468,9 @@ private struct SecondarySplitPaneView: View {
         updated.textBoxes.removeAll { tbSet.contains($0.id) }
         updated.images.removeAll { imSet.contains($0.id) }
         updated.stickers.removeAll { stSet.contains($0.id) }
+        if !mSet.isEmpty {
+            NotificationCenter.default.post(name: .veritasStopMediaEmbed, object: mSet)
+        }
         updated.mediaEmbeds.removeAll { mSet.contains($0.id) }
         updated.tapes.removeAll { tpSet.contains($0.id) }
         clearLassoSelection()
