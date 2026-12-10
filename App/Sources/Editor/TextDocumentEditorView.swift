@@ -2565,7 +2565,7 @@ private struct TextDocRichTextView: UIViewRepresentable {
             return base
         }
 
-        private func syncUndoRedoState(from tv: UITextView) {
+        func syncUndoRedoState(from tv: UITextView) {
             let u = tv.undoManager?.canUndo ?? false
             let r = tv.undoManager?.canRedo ?? false
             DispatchQueue.main.async {
