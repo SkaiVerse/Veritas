@@ -331,7 +331,7 @@ final class NTBParserTests: XCTestCase {
     // MARK: - Synthetic Multi-Page, CreateShape (pt=18), ModifyPositions (pt=24), & Text CRDT (pt=7/8/9) Tests
 
     private final class ForwardFBBuilder {
-        private var buf = Data([0, 0, 0, 0]) // root offset placeholder
+        var buf = Data([0, 0, 0, 0]) // root offset placeholder
 
         func align(_ n: Int) {
             while buf.count % n != 0 { buf.append(0) }
@@ -537,7 +537,7 @@ final class NTBParserTests: XCTestCase {
         XCTAssertEqual(out.document.strokes[0].pageIndex, 0)
         XCTAssertEqual(out.document.strokes[1].pageIndex, 1)
         XCTAssertEqual(out.document.strokes[2].pageIndex, 2)
-        XCTAssertEqual(out.document.strokes[2].tool, .pencil)
+        XCTAssertEqual(out.document.strokes[2].tool, InkToolKind.pencil)
 
         // Strictly non-overlapping shifted Y coordinates across Pages 0, 1, and 2
         XCTAssertEqual(out.document.strokes[0].segments[0].p0.y, 120.0, accuracy: 0.5)
@@ -616,7 +616,7 @@ final class NTBParserTests: XCTestCase {
         let pageShift = PaperSizePreset.letter.pointSize.height + 16.0
 
         let arrow = out.document.shapes[0]
-        XCTAssertEqual(arrow.kind, .arrow)
+        XCTAssertEqual(arrow.kind, GeometricShapeKind.arrow)
         XCTAssertEqual(arrow.pageIndex, 0)
         XCTAssertNotNil(arrow.controlPoint)
         XCTAssertEqual(arrow.lineStart?.x ?? 0, 175.0, accuracy: 0.5)
@@ -624,14 +624,14 @@ final class NTBParserTests: XCTestCase {
         XCTAssertEqual(arrow.strokeColor.g, Double(0x73) / 255.0, accuracy: 0.01)
 
         let tri = out.document.shapes[1]
-        XCTAssertEqual(tri.kind, .triangle)
-        XCTAssertEqual(tri.toolKind, .pencil)
+        XCTAssertEqual(tri.kind, GeometricShapeKind.triangle)
+        XCTAssertEqual(tri.toolKind, InkToolKind.pencil)
         XCTAssertEqual(tri.pageIndex, 1)
         XCTAssertEqual(tri.rect.y, pageShift + 100.0, accuracy: 0.5)
         XCTAssertEqual(tri.customVertices?.count, 3)
 
         let oval = out.document.shapes[2]
-        XCTAssertEqual(oval.kind, .circle)
+        XCTAssertEqual(oval.kind, GeometricShapeKind.circle)
         XCTAssertEqual(oval.pageIndex, 1)
         XCTAssertEqual(oval.rect.x, 350.0, accuracy: 0.5)
         XCTAssertEqual(oval.rect.y, pageShift + 40.0, accuracy: 0.5)
