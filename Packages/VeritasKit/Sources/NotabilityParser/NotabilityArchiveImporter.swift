@@ -488,7 +488,10 @@ public final class NotabilityArchiveImporter {
                    let assetRef = mediaTbl.indirectTable(slot: 0),
                    let f0 = assetRef.fieldOffset(slot: 0),
                    let rawHash = fb.bytes(at: f0, count: 64) {
-                    hashHex = rawHash.map { ($0 < 16 ? "0" : "") + String($0, radix: 16) }.joined()
+                    hashHex = rawHash.map { (byte: UInt8) -> String in
+                        let hex = String(byte, radix: 16)
+                        return byte < 16 ? "0" + hex : hex
+                    }.joined()
                 }
                 let imgRec = DecodedImageRecord(
                     opID: opEntityID,
@@ -823,25 +826,55 @@ public final class NotabilityArchiveImporter {
                     return y < Double(mappedIdx) * pageH
                 }
             }
-            let hasLocalMultiPageContent =
-                containsPageLocalItem(strokes.map { $0.bounds.midY }, strokePageEntityIDs) ||
-                containsPageLocalItem(shapes.map { $0.rect.midY }, shapePageEntityIDs) ||
-                containsPageLocalItem(tapes.map { $0.start.y }, tapePageEntityIDs) ||
-                containsPageLocalItem(images.map { $0.rect.midY }, imagePageEntityIDs)
+            var strokeMidYs: [Double] = []
+            strokeMidYs.reserveCapacity(strokes.count)
+            for st in strokes { strokeMidYs.append(st.bounds.midY) }
+
+            var shapeMidYs: [Double] = []
+            shapeMidYs.reserveCapacity(shapes.count)
+            for sh in shapes { shapeMidYs.append(sh.rect.midY) }
+
+            var tapeStartYs: [Double] = []
+            tapeStartYs.reserveCapacity(tapes.count)
+            for tp in tapes { tapeStartYs.append(tp.start.y) }
+
+            var imageMidYs: [Double] = []
+            imageMidYs.reserveCapacity(images.count)
+            for im in images { imageMidYs.append(im.rect.midY) }
+
+            let hasLocalStrokes = containsPageLocalItem(strokeMidYs, strokePageEntityIDs)
+            let hasLocalShapes = containsPageLocalItem(shapeMidYs, shapePageEntityIDs)
+            let hasLocalTapes = containsPageLocalItem(tapeStartYs, tapePageEntityIDs)
+            let hasLocalImages = containsPageLocalItem(imageMidYs, imagePageEntityIDs)
+            let hasLocalMultiPageContent = hasLocalStrokes || hasLocalShapes || hasLocalTapes || hasLocalImages
             usesPageLocalCoords = hasLocalMultiPageContent
 
-            let maxMappedIdx = (strokePageEntityIDs + shapePageEntityIDs + tapePageEntityIDs + imagePageEntityIDs)
-                .compactMap { $0.flatMap { pageIDToIndex[$0] } }
-                .max() ?? 0
-            let maxGlobalY = [
-                strokes.map { $0.bounds.maxY }.max() ?? 0,
-                shapes.map { $0.rect.maxY }.max() ?? 0,
-                tapes.map { max($0.start.y, $0.end.y) }.max() ?? 0,
-                images.map { $0.rect.maxY }.max() ?? 0
-            ].max() ?? 0
-            let neededPages = hasLocalMultiPageContent
-                ? max(1, max(pages.count, maxMappedIdx + 1))
-                : max(1, max(pages.count, Int(ceil(max(pageH, maxGlobalY) / (pageH + 16.0)))))
+            func maxMappedPageIndex(in entityIDs: [UInt64?]) -> Int {
+                var highest = 0
+                for pid in entityIDs {
+                    if let p = pid, let idx = pageIDToIndex[p], idx > highest {
+                        highest = idx
+                    }
+                }
+                return highest
+            }
+            let maxMappedIdx = max(
+                max(maxMappedPageIndex(in: strokePageEntityIDs), maxMappedPageIndex(in: shapePageEntityIDs)),
+                max(maxMappedPageIndex(in: tapePageEntityIDs), maxMappedPageIndex(in: imagePageEntityIDs))
+            )
+
+            var maxGlobalY: Double = 0
+            for st in strokes { maxGlobalY = max(maxGlobalY, st.bounds.maxY) }
+            for sh in shapes { maxGlobalY = max(maxGlobalY, sh.rect.maxY) }
+            for tp in tapes {
+                let tapeMaxY = max(tp.start.y, tp.end.y)
+                maxGlobalY = max(maxGlobalY, tapeMaxY)
+            }
+            for im in images { maxGlobalY = max(maxGlobalY, im.rect.maxY) }
+
+            let globalPageCount = Int(ceil(max(pageH, maxGlobalY) / (pageH + 16.0)))
+            let contentPageCount = hasLocalMultiPageContent ? (maxMappedIdx + 1) : globalPageCount
+            let neededPages = max(1, max(pages.count, contentPageCount))
             if pages.count < neededPages {
                 let sz = paperSize.pointSize
                 for idx in pages.count..<neededPages {
@@ -942,14 +975,20 @@ public final class NotabilityArchiveImporter {
         } else {
             usesPageLocalCoords = false
             let sz = PaperSizePreset.whiteboard.pointSize
-            let maxX = max(
-                strokes.map { $0.bounds.maxX }.max() ?? 0,
-                max(shapes.map { $0.rect.maxX }.max() ?? 0, images.map { $0.rect.maxX }.max() ?? sz.width)
-            )
-            let maxY = max(
-                strokes.map { $0.bounds.maxY }.max() ?? 0,
-                max(shapes.map { $0.rect.maxY }.max() ?? 0, images.map { $0.rect.maxY }.max() ?? sz.height)
-            )
+            var maxX: Double = sz.width
+            var maxY: Double = sz.height
+            for st in strokes {
+                maxX = max(maxX, st.bounds.maxX)
+                maxY = max(maxY, st.bounds.maxY)
+            }
+            for sh in shapes {
+                maxX = max(maxX, sh.rect.maxX)
+                maxY = max(maxY, sh.rect.maxY)
+            }
+            for im in images {
+                maxX = max(maxX, im.rect.maxX)
+                maxY = max(maxY, im.rect.maxY)
+            }
             let wbW = max(sz.width, ceil(maxX + 256))
             let wbH = max(sz.height, ceil(maxY + 256))
             pages = [VeritasPage(index: 0, width: wbW, height: wbH)]
@@ -966,9 +1005,13 @@ public final class NotabilityArchiveImporter {
                 let lineStep = defaultFontSize * 1.5
                 let topY = 28.0 + Double(leadingNewlines) * lineStep
                 let boxW = layoutMode == .whiteboard ? 560.0 : max(180.0, pageW - 72.0)
-                let estLines = trimmedText.split(separator: "\n", omittingEmptySubsequences: false).reduce(0) { acc, line in
-                    let wrapped = max(1, Int(ceil(Double(line.count) * defaultFontSize * 0.56 / max(120.0, boxW - 16.0))))
-                    return acc + wrapped
+                let effectiveLineWidth = max(120.0, boxW - 16.0)
+                let textLines = trimmedText.split(separator: "\n", omittingEmptySubsequences: false)
+                var estLines = 0
+                for line in textLines {
+                    let linePixelWidth = Double(line.count) * defaultFontSize * 0.56
+                    let wrapped = max(1, Int(ceil(linePixelWidth / effectiveLineWidth)))
+                    estLines += wrapped
                 }
                 let boxH = max(44.0, Double(estLines) * (defaultFontSize * 1.45) + 16.0)
                 let boxPageIdx: Int
