@@ -915,6 +915,7 @@ public enum VeritasCoverStyle: String, Codable, CaseIterable, Sendable {
     case firstPage
     case cloth
     case print
+    case customImage
 }
 
 public enum VeritasClothColor: String, Codable, CaseIterable, Sendable {
@@ -959,19 +960,22 @@ public struct VeritasCoverSpec: Codable, Hashable, Sendable {
     public var primaryInk: VeritasRisoInk
     public var secondaryInk: VeritasRisoInk
     public var seed: UInt32
+    public var customImageFilename: String?
 
     public init(
         style: VeritasCoverStyle = .cloth,
         cloth: VeritasClothColor = .cobalt,
         primaryInk: VeritasRisoInk = .blue,
         secondaryInk: VeritasRisoInk = .yellow,
-        seed: UInt32 = 1
+        seed: UInt32 = 1,
+        customImageFilename: String? = nil
     ) {
         self.style = style
         self.cloth = cloth
         self.primaryInk = primaryInk
         self.secondaryInk = secondaryInk
         self.seed = seed
+        self.customImageFilename = customImageFilename
     }
 }
 

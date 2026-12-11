@@ -178,6 +178,7 @@ public struct NoteEditorView: View {
     @State private var hasPushedLassoTapeWidthUndo = false
     @State private var lassoCommittedShapeOverrides: [UUID: ShapeObject] = [:]
     @State private var focusedSplitPaneIsSecondary = false
+    @State private var splitActionTargetsSecondary = false
     @State private var canSplitUndo = false
     @State private var canSplitRedo = false
     @State private var splitUndoNonce = 0
@@ -333,12 +334,26 @@ public struct NoteEditorView: View {
     }
 
     public var body: some View {
-        let base = splitPaneContainerView
-            .ignoresSafeArea(.all, edges: .bottom)
-            .background(palette.libraryBackground.ignoresSafeArea())
-            .preferredColorScheme(palette.isDark ? .dark : .light)
-            .statusBarHidden(!settings.showStatusBarInEditor)
+        let base = GeometryReader { rootGeo in
+            ZStack {
+                splitPaneContainerView
+                    .frame(width: rootGeo.size.width, height: rootGeo.size.height)
+                if isDualCanvasSplit {
+                    unifiedSplitChromeOverlay(rootSize: rootGeo.size)
+                        .frame(width: rootGeo.size.width, height: rootGeo.size.height)
+                }
+            }
+        }
+        .ignoresSafeArea(.all, edges: .bottom)
+        .background(palette.libraryBackground.ignoresSafeArea())
+        .preferredColorScheme(palette.isDark ? .dark : .light)
+        .statusBarHidden(!settings.showStatusBarInEditor)
         return attachSecondarySheets(to: attachMediaSheets(to: attachLifecycleHooks(to: base)))
+    }
+
+    private var isDualCanvasSplit: Bool {
+        guard let sec = secondaryDocument else { return false }
+        return document.layoutMode != .textDocument && sec.layoutMode != .textDocument
     }
 
     @ViewBuilder
@@ -362,19 +377,32 @@ public struct NoteEditorView: View {
                             },
                             onSaveDocument: { updated in onSaveDocument(updated) },
                             onOpenSettings: { onOpenSettings() },
-                            onOpenTemplates: { showPaperTemplateSheet = true },
-                            onOpenAudioSheet: { showAudioSheet = true },
-                            onInsertPhotoLibrary: { showPhotoPicker = true },
-                            onInsertImageFile: { showImageFilePicker = true },
+                            onOpenTemplates: {
+                                splitActionTargetsSecondary = false
+                                showPaperTemplateSheet = true
+                            },
+                            onOpenAudioSheet: {
+                                splitActionTargetsSecondary = false
+                                showAudioSheet = true
+                            },
+                            onInsertPhotoLibrary: {
+                                splitActionTargetsSecondary = false
+                                showPhotoPicker = true
+                            },
+                            onInsertImageFile: {
+                                splitActionTargetsSecondary = false
+                                showImageFilePicker = true
+                            },
                             onScanDocument: {
                                 #if canImport(VisionKit) && !targetEnvironment(macCatalyst)
                                 if VNDocumentCameraViewController.isSupported {
+                                    splitActionTargetsSecondary = false
                                     showDocumentScanner = true
                                 }
                                 #endif
                             },
-                            onExportPDF: { exportVectorPDFToShareSheet() },
-                            onExportVeritas: { exportVeritasNoteToShareSheet() }
+                            onExportPDF: { exportVectorPDFToShareSheet(fromSecondary: false) },
+                            onExportVeritas: { exportVeritasNoteToShareSheet(fromSecondary: false) }
                         )
                         .overlay {
                             if showNoteSwitcher {
@@ -425,6 +453,7 @@ public struct NoteEditorView: View {
                         calibrationPreset: calibrationPreset,
                         settings: settings,
                         isPrimaryTextDoc: document.layoutMode == .textDocument,
+                        isDualCanvasSplit: isDualCanvasSplit,
                         activeToolBinding: $activeTool,
                         isRulerVisibleBinding: $showRulerPersistent,
                         isCompassVisibleBinding: $showCompassOverlay,
@@ -445,6 +474,45 @@ public struct NoteEditorView: View {
                         },
                         onOpenSettings: {
                             onOpenSettings()
+                        },
+                        onOpenTemplates: {
+                            splitActionTargetsSecondary = true
+                            showPaperTemplateSheet = true
+                        },
+                        onOpenAudioSheet: {
+                            splitActionTargetsSecondary = true
+                            showAudioSheet = true
+                        },
+                        onInsertPhotoLibrary: {
+                            splitActionTargetsSecondary = true
+                            showPhotoPicker = true
+                        },
+                        onInsertImageFile: {
+                            splitActionTargetsSecondary = true
+                            showImageFilePicker = true
+                        },
+                        onScanDocument: {
+                            #if canImport(VisionKit) && !targetEnvironment(macCatalyst)
+                            if VNDocumentCameraViewController.isSupported {
+                                splitActionTargetsSecondary = true
+                                showDocumentScanner = true
+                            }
+                            #endif
+                        },
+                        onExportPDF: {
+                            exportVectorPDFToShareSheet(fromSecondary: true)
+                        },
+                        onExportVeritas: {
+                            exportVeritasNoteToShareSheet(fromSecondary: true)
+                        },
+                        onPencilDoubleTap: {
+                            focusedSplitPaneIsSecondary = true
+                            togglePencilEraser()
+                        },
+                        onPencilSqueezePalette: { localPt, paneSize in
+                            focusedSplitPaneIsSecondary = true
+                            let pt = localPt ?? CGPoint(x: paneSize.width * 0.5, y: paneSize.height * 0.45)
+                            togglePencilSqueezeArchMenu(at: CGPoint(x: pt.x + paneSize.width + 2, y: pt.y))
                         },
                         onSwapWithPrimary: {
                             guard let currentSec = secondaryDocument else { return }
@@ -605,48 +673,76 @@ public struct NoteEditorView: View {
     }
 
     private func attachSecondarySheets<V: View>(to content: V) -> some View {
-        content
+        let useSecondary = splitActionTargetsSecondary && secondaryDocument != nil
+        let targetDocBinding = useSecondary ? (secondaryDocumentBinding ?? $document) : $document
+        let targetAssetDir = useSecondary ? store.assetDirectory(for: targetDocBinding.wrappedValue.id) : assetDirectory
+
+        return content
             .sheet(isPresented: $showPaperTemplateSheet) {
-                PaperTemplateConfigSheet(document: $document, palette: palette)
+                PaperTemplateConfigSheet(document: targetDocBinding, palette: palette)
                     .onDisappear {
-                        document.modifiedAt = Date()
-                        onSaveDocument(document)
+                        if useSecondary {
+                            if var sec = secondaryDocument {
+                                sec.modifiedAt = Date()
+                                secondaryDocument = sec
+                                store.scheduleSaveDocument(sec, debounce: 0.15)
+                            }
+                            splitActionTargetsSecondary = false
+                        } else {
+                            document.modifiedAt = Date()
+                            onSaveDocument(document)
+                        }
                     }
             }
             .sheet(isPresented: $showAudioSheet) {
                 AudioRecordingsSheet(
-                    document: $document,
-                    assetDirectory: assetDirectory,
+                    document: targetDocBinding,
+                    assetDirectory: targetAssetDir,
                     audioManager: audioManager,
                     palette: palette,
                     onSave: {
-                        document.modifiedAt = Date()
-                        onSaveDocument(document)
+                        if useSecondary {
+                            if var sec = secondaryDocument {
+                                sec.modifiedAt = Date()
+                                secondaryDocument = sec
+                                store.scheduleSaveDocument(sec, debounce: 0.15)
+                            }
+                        } else {
+                            document.modifiedAt = Date()
+                            onSaveDocument(document)
+                        }
                     }
                 )
+                .onDisappear { splitActionTargetsSecondary = false }
             }
             .sheet(isPresented: $showPDFImportPicker) {
                 PDFImportDocumentPicker { importPDFIntoCurrentNote(url: $0) }
             }
             .sheet(isPresented: $showPhotoPicker) {
                 PhotoLibraryPickerView { images in
-                    for img in images { insertImageIntoCurrentNote(img) }
+                    let toSec = splitActionTargetsSecondary && secondaryDocument != nil
+                    for img in images { insertImageIntoCurrentNote(img, intoSecondary: toSec) }
+                    splitActionTargetsSecondary = false
                 }
             }
             .sheet(isPresented: $showImageFilePicker) {
                 ImageFileDocumentPicker { url in
                     let accessed = url.startAccessingSecurityScopedResource()
                     defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                    let toSec = splitActionTargetsSecondary && secondaryDocument != nil
                     if let data = try? Data(contentsOf: url), let img = UIImage(data: data) {
-                        insertImageIntoCurrentNote(img)
+                        insertImageIntoCurrentNote(img, intoSecondary: toSec)
                     }
+                    splitActionTargetsSecondary = false
                     PDFAndExportManager.cleanupInboxDuplicateIfNeeded(url: url)
                 }
             }
             #if canImport(VisionKit) && !targetEnvironment(macCatalyst)
             .fullScreenCover(isPresented: $showDocumentScanner) {
                 DocumentCameraScannerView { scannedImages in
-                    for img in scannedImages { insertImageIntoCurrentNote(img) }
+                    let toSec = splitActionTargetsSecondary && secondaryDocument != nil
+                    for img in scannedImages { insertImageIntoCurrentNote(img, intoSecondary: toSec) }
+                    splitActionTargetsSecondary = false
                 }
             }
             #endif
@@ -998,54 +1094,19 @@ public struct NoteEditorView: View {
                 }
                 .zIndex(42)
 
-                // 7b. Apple Pencil Pro Squeeze Arch Menu anchored near hover pose
-                if showSqueezeArchMenu {
-                    LazyTypeErasedNode {
-                        PencilSqueezeArchMenu(
-                            activeTool: $activeTool,
-                            styleState: $styleState,
-                            eraserMode: $eraserMode,
-                            eraserRadius: $eraserRadius,
-                            palette: palette,
-                            isDarkPaper: document.paperColor.isDarkPaper,
-                            contentMatchesTheme: settings.contentMatchesTheme,
-                            anchorPoint: squeezeArchAnchorPoint,
-                            containerSize: geo.size,
-                            canUndo: !undoStack.isEmpty,
-                            onUndo: { performUndo() },
-                            onColorPickCustom: { swiftUIColor in
-                                let uiColor = UIColor(swiftUIColor)
-                                var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
-                                uiColor.getRed(&r, green: &g, blue: &b, alpha: &a)
-                                let picked = ColorRGBA(r: Double(r), g: Double(g), b: Double(b), a: Double(a))
-                                switch activeTool {
-                                case .pencil: styleState.pencilColor = picked
-                                case .highlighter: styleState.highlighterColor = ColorRGBA(r: Double(r), g: Double(g), b: Double(b), a: 0.42)
-                                default: styleState.penColor = picked
-                                }
-                            },
-                            onSqueezeToggle: {
-                                togglePencilSqueezeArchMenu(at: nil)
-                            },
-                            onDismiss: {
-                                withAnimation(.spring(response: 0.20, dampingFraction: 0.86)) {
-                                    showSqueezeArchMenu = false
-                                }
-                            }
-                        )
-                    }
-                    .zIndex(46)
-                    .transition(.scale(scale: 0.90).combined(with: .opacity))
+                // 7b. Apple Pencil Pro Squeeze Arch Menu anchored near hover pose (single / mixed mode)
+                if !isDualCanvasSplit && showSqueezeArchMenu {
+                    squeezeArchMenuOverlay(containerSize: geo.size)
                 }
 
                 // 8. Live Ink Calibration HUD overlay for Split View tuning
-                if showCalibrationHUD {
+                if !isDualCanvasSplit && showCalibrationHUD {
                     InkCalibrationHUD(preset: $calibrationPreset, isPresented: $showCalibrationHUD)
                         .zIndex(50)
                 }
 
                 // 9. One-Finger Shift Constrain indicator pill + Transient Toast Notification
-                if modifierTracker.isShiftHeldPublished && (activeTool == .shapes || selectedShapeID != nil) {
+                if !isDualCanvasSplit && modifierTracker.isShiftHeldPublished && (activeTool == .shapes || selectedShapeID != nil) {
                     VStack {
                         HStack(spacing: 5) {
                             Image(systemName: "arrow.up.left.and.arrow.down.right")
@@ -1065,7 +1126,7 @@ public struct NoteEditorView: View {
                     .zIndex(51)
                 }
 
-                if let toastMessage {
+                if !isDualCanvasSplit, let toastMessage {
                     VStack {
                         Spacer()
                         Text(toastMessage)
@@ -1217,6 +1278,14 @@ public struct NoteEditorView: View {
             activeAudioTimeProvider: { audioManager.activeSyncTimestamp },
             pageIndexForPoint: { pageIndex(at: $0) },
             pageBoundsForPoint: document.layoutMode == .whiteboard ? nil : { pageBounds(at: $0) },
+            isActiveSplitPane: secondaryDocument == nil || !focusedSplitPaneIsSecondary,
+            shouldResignFirstResponderOnTouch: (
+                editingTextBoxID != nil ||
+                editingShapeLabelID != nil ||
+                showInNoteSearch ||
+                editingPinID != nil ||
+                editingTableCell != nil
+            ),
             onViewportChange: { newViewport in
                 pendingPasteCanvasPoint = nil
                 userHasManuallyNavigated = true
@@ -1228,7 +1297,6 @@ public struct NoteEditorView: View {
                         currentPageIndex = visibleIdx
                     }
                 }
-                syncLastViewportToDocument(size: containerSize)
                 viewportSyncTick &+= 1
             },
             onCommitStroke: { stroke in
@@ -1318,6 +1386,7 @@ public struct NoteEditorView: View {
                 onSaveDocument(document)
             },
             onBeginEraseGesture: {
+                focusedSplitPaneIsSecondary = false
                 pendingPasteCanvasPoint = nil
                 selectedShapeID = nil
                 liveArrowTransform = nil
@@ -1349,6 +1418,17 @@ public struct NoteEditorView: View {
                 }
                 didEraseMutateDocument = true
             },
+            onFlushEraseBatch: { removedIDs, addedStrokes in
+                guard !removedIDs.isEmpty || !addedStrokes.isEmpty else { return }
+                if !hasPushedUndoInEraseGesture {
+                    pushUndoSnapshot()
+                    hasPushedUndoInEraseGesture = true
+                }
+                let removedSet = Set(removedIDs)
+                document.strokes.removeAll { removedSet.contains($0.id) }
+                document.strokes.append(contentsOf: addedStrokes)
+                didEraseMutateDocument = true
+            },
             onEraseShapesAndTapes: { a, b, radius, mode in
                 eraseShapesAndTapes(from: a, to: b, radius: radius, mode: mode)
             },
@@ -1368,6 +1448,7 @@ public struct NoteEditorView: View {
                 hasPushedUndoInEraseGesture = false
             },
             onCompleteLasso: { polygon, selectedStrokeIDs in
+                focusedSplitPaneIsSecondary = false
                 pendingPasteCanvasPoint = nil
                 handleLassoCompleted(polygon: polygon, strokeIDs: selectedStrokeIDs)
             },
@@ -1384,9 +1465,11 @@ public struct NoteEditorView: View {
                 clearLassoSelection()
             },
             onTapStrokeAudio: { offsetSeconds in
+                focusedSplitPaneIsSecondary = false
                 playFirstAudioTrack(seekTo: offsetSeconds)
             },
             onCreateTapeStrip: { points in
+                focusedSplitPaneIsSecondary = false
                 pendingPasteCanvasPoint = nil
                 guard let first = points.first, let last = points.last, points.count >= 2 else { return }
                 pushUndoSnapshot()
@@ -1408,6 +1491,7 @@ public struct NoteEditorView: View {
                 onSaveDocument(document)
             },
             onTapTapeStrip: { tapeID in
+                focusedSplitPaneIsSecondary = false
                 if let idx = document.tapes.firstIndex(where: { $0.id == tapeID }) {
                     document.tapes[idx].isRevealed.toggle()
                     document.modifiedAt = Date()
@@ -1415,19 +1499,32 @@ public struct NoteEditorView: View {
                 }
             },
             onTapTextCanvas: { canvasPt in
+                focusedSplitPaneIsSecondary = false
                 pendingPasteCanvasPoint = nil
                 handleTapTextCanvas(at: canvasPt)
             },
             onSingleFingerTapCanvas: { canvasPt in
+                focusedSplitPaneIsSecondary = false
                 handleFingerSingleTapOnCanvas(at: canvasPt)
             },
             onTapFillShape: { canvasPoint in
+                focusedSplitPaneIsSecondary = false
                 fillClosedShapeOrStroke(at: canvasPoint)
             },
-            onTwoFingerUndo: { performUndo() },
-            onThreeFingerRedo: { performRedo() },
-            onPencilDoubleTap: { togglePencilEraser() },
+            onTwoFingerUndo: {
+                focusedSplitPaneIsSecondary = false
+                performUndo()
+            },
+            onThreeFingerRedo: {
+                focusedSplitPaneIsSecondary = false
+                performRedo()
+            },
+            onPencilDoubleTap: {
+                focusedSplitPaneIsSecondary = false
+                togglePencilEraser()
+            },
             onPencilSqueezePalette: { viewPt in
+                focusedSplitPaneIsSecondary = false
                 togglePencilSqueezeArchMenu(at: viewPt)
             },
             onMultiNoteSwitcher: {
@@ -3139,19 +3236,234 @@ public struct NoteEditorView: View {
         }
     }
 
-    private func editorChromeLayer(containerSize: CGSize) -> some View {
-        let isEditingRichText = (editingTextBoxID != nil || editingShapeLabelID != nil)
-        let topDockNeedsSecondRow = (settings.toolbarDock == .top && containerSize.width < 680)
-        let isBottomDockOverlapZoom = (
-            settings.toolbarDock == .bottom &&
-            (containerSize.width < 1040 || (document.layoutMode == .singlePage && containerSize.width < 1120))
-        )
-        let verticalDockClearance: CGFloat = hasActiveToolbarSubTray ? 132 : 76
-        let pillLeadingClearance: CGFloat = settings.toolbarDock == .left ? verticalDockClearance : 16
-        let pillTrailingClearance: CGFloat = settings.toolbarDock == .right ? verticalDockClearance : 16
+    @ViewBuilder
+    private var topNavLeftCluster: some View {
+        HStack(spacing: 6) {
+            Button(action: dismissPrimaryEditor) {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(palette.pillIcon)
+                    .frame(width: 44, height: 44)
+                    .background(palette.pillBackground, in: Circle())
+                    .overlay(Circle().stroke(palette.pillBorder, lineWidth: 1))
+                    .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
 
+            Button {
+                withAnimation(.spring(response: 0.28)) { showNoteSwitcher.toggle() }
+            } label: {
+                Image(systemName: "sidebar.left")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(palette.pillIcon)
+                    .frame(width: 40, height: 40)
+                    .background(palette.pillBackground, in: Circle())
+                    .overlay(Circle().stroke(palette.pillBorder, lineWidth: 1))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+        }
+        .fixedSize()
+    }
+
+    @ViewBuilder
+    private var topNavRightCluster: some View {
+        let targetsSecondary = (isDualCanvasSplit && focusedSplitPaneIsSecondary && secondaryDocument != nil)
+        let activeCanUndo = (focusedSplitPaneIsSecondary && secondaryDocument != nil) ? canSplitUndo : !undoStack.isEmpty
+        let activeCanRedo = (focusedSplitPaneIsSecondary && secondaryDocument != nil) ? canSplitRedo : !redoStack.isEmpty
+
+        HStack(spacing: 4) {
+            Button {
+                if focusedSplitPaneIsSecondary && secondaryDocument != nil {
+                    splitUndoNonce += 1
+                } else {
+                    performUndo()
+                }
+            } label: {
+                Image(systemName: "arrow.uturn.backward")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(!activeCanUndo ? palette.secondaryText.opacity(0.45) : palette.pillIcon)
+                    .frame(width: 36, height: 36)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!activeCanUndo)
+
+            Button {
+                if focusedSplitPaneIsSecondary && secondaryDocument != nil {
+                    splitRedoNonce += 1
+                } else {
+                    performRedo()
+                }
+            } label: {
+                Image(systemName: "arrow.uturn.forward")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(!activeCanRedo ? palette.secondaryText.opacity(0.45) : palette.pillIcon)
+                    .frame(width: 36, height: 36)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!activeCanRedo)
+
+            Divider().frame(height: 18).overlay(palette.pillBorder)
+
+            Menu {
+                Button { exportVectorPDFToShareSheet(fromSecondary: targetsSecondary) } label: {
+                    Label("Export Vector PDF", systemImage: "doc.richtext")
+                }
+                Button { exportVeritasNoteToShareSheet(fromSecondary: targetsSecondary) } label: {
+                    Label("Export Veritas Note (.veritas)", systemImage: "archivebox")
+                }
+            } label: {
+                Image(systemName: "square.and.arrow.up")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(palette.pillIcon)
+                    .frame(width: 36, height: 36)
+                    .contentShape(Rectangle())
+            }
+
+            Menu {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) { showInNoteSearch.toggle() }
+                } label: {
+                    Label("Search in Note", systemImage: "magnifyingglass")
+                }
+                Button {
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                        showCalculator.toggle()
+                    }
+                } label: {
+                    Label(showCalculator ? "Hide Calculator" : "Calculator", systemImage: "plus.forwardslash.minus")
+                }
+                Divider()
+                Button { insertTableAtViewportCenter() } label: {
+                    Label("Insert Table", systemImage: "tablecells")
+                }
+                Button { insertMindMapAtViewportCenter() } label: {
+                    Label("Insert Mind Map", systemImage: "point.3.connected.trianglepath.dotted")
+                }
+                Button {
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                        showPinsPanel.toggle()
+                    }
+                } label: {
+                    Label("Pins (\(document.pins.count))", systemImage: "pin")
+                }
+                Divider()
+                Button {
+                    splitActionTargetsSecondary = targetsSecondary
+                    showPaperTemplateSheet = true
+                } label: {
+                    Label("Templates & Paper", systemImage: "doc.richtext")
+                }
+                Button { showCalibrationHUD.toggle() } label: {
+                    Label("Ink Calibration HUD", systemImage: "slider.horizontal.3")
+                }
+                Button {
+                    withAnimation(.spring(response: 0.28)) { showNoteSwitcher.toggle() }
+                } label: {
+                    Label("Multi-Note Split View", systemImage: "rectangle.split.2x1")
+                }
+                Divider()
+                Menu("View Mode") {
+                    if document.layoutMode == .whiteboard {
+                        Label("Infinite Whiteboard (Locked)", systemImage: "lock.fill")
+                    } else {
+                        Button {
+                            document.layoutMode = .seamless
+                            onSaveDocument(document)
+                        } label: {
+                            Label("Seamless Vertical Scroll", systemImage: document.layoutMode == .seamless ? "checkmark" : "arrow.up.and.down")
+                        }
+                        Button {
+                            document.layoutMode = .singlePage
+                            onSaveDocument(document)
+                        } label: {
+                            Label("Single Page Swipe", systemImage: document.layoutMode == .singlePage ? "checkmark" : "arrow.left.and.right")
+                        }
+                    }
+                }
+                Button {
+                    document.isHighlighterBehindText.toggle()
+                    onSaveDocument(document)
+                } label: {
+                    Label(
+                        document.isHighlighterBehindText ? "Highlighter: Behind Ink" : "Highlighter: Over Ink",
+                        systemImage: "highlighter"
+                    )
+                }
+                Divider()
+                Button { onOpenSettings() } label: {
+                    Label("App Settings", systemImage: "gearshape")
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(palette.pillIcon)
+                    .frame(width: 36, height: 36)
+                    .contentShape(Rectangle())
+            }
+        }
+        .padding(.horizontal, 6)
+        .frame(height: 40)
+        .background(palette.pillBackground, in: Capsule())
+        .overlay(Capsule().stroke(palette.pillBorder, lineWidth: 1))
+        .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+        .fixedSize()
+    }
+
+    @ViewBuilder
+    private func squeezeArchMenuOverlay(containerSize: CGSize) -> some View {
+        let activeDoc = (isDualCanvasSplit && focusedSplitPaneIsSecondary ? secondaryDocument : nil) ?? document
+        let activeCanUndo = (isDualCanvasSplit && focusedSplitPaneIsSecondary && secondaryDocument != nil) ? canSplitUndo : !undoStack.isEmpty
+        LazyTypeErasedNode {
+            PencilSqueezeArchMenu(
+                activeTool: $activeTool,
+                styleState: $styleState,
+                eraserMode: $eraserMode,
+                eraserRadius: $eraserRadius,
+                palette: palette,
+                isDarkPaper: activeDoc.paperColor.isDarkPaper,
+                contentMatchesTheme: settings.contentMatchesTheme,
+                anchorPoint: squeezeArchAnchorPoint,
+                containerSize: containerSize,
+                canUndo: activeCanUndo,
+                onUndo: {
+                    if isDualCanvasSplit && focusedSplitPaneIsSecondary && secondaryDocument != nil {
+                        splitUndoNonce += 1
+                    } else {
+                        performUndo()
+                    }
+                },
+                onColorPickCustom: { swiftUIColor in
+                    let uiColor = UIColor(swiftUIColor)
+                    var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
+                    uiColor.getRed(&r, green: &g, blue: &b, alpha: &a)
+                    let picked = ColorRGBA(r: Double(r), g: Double(g), b: Double(b), a: Double(a))
+                    switch activeTool {
+                    case .pencil: styleState.pencilColor = picked
+                    case .highlighter: styleState.highlighterColor = ColorRGBA(r: Double(r), g: Double(g), b: Double(b), a: 0.42)
+                    default: styleState.penColor = picked
+                    }
+                },
+                onSqueezeToggle: {
+                    togglePencilSqueezeArchMenu(at: nil)
+                },
+                onDismiss: {
+                    withAnimation(.spring(response: 0.20, dampingFraction: 0.86)) {
+                        showSqueezeArchMenu = false
+                    }
+                }
+            )
+        }
+        .zIndex(46)
+        .transition(.scale(scale: 0.90).combined(with: .opacity))
+    }
+
+    private func unifiedSplitChromeOverlay(rootSize: CGSize) -> some View {
+        let topDockNeedsSecondRow = (settings.toolbarDock == .top && rootSize.width < 680)
         return ZStack {
-            // 4 Translucent Edge Drop Zones shown while dragging the dockable toolbar
             if let dropTarget = toolbarDockDropTarget {
                 toolbarDockDropZonesOverlay(highlighted: dropTarget)
                     .allowsHitTesting(false)
@@ -3159,190 +3471,143 @@ public struct NoteEditorView: View {
             }
 
             VStack(spacing: 8) {
-                // Top Row: Back + Switcher | Optional Top Toolbar | Undo/Redo/Share/More
                 HStack(alignment: .top, spacing: 12) {
-                    HStack(spacing: 6) {
-                        Button(action: dismissPrimaryEditor) {
-                            Image(systemName: "chevron.left")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(palette.pillIcon)
-                                .frame(width: 44, height: 44)
-                                .background(palette.pillBackground, in: Circle())
-                                .overlay(Circle().stroke(palette.pillBorder, lineWidth: 1))
-                                .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-
-                        Button {
-                            withAnimation(.spring(response: 0.28)) { showNoteSwitcher.toggle() }
-                        } label: {
-                            Image(systemName: "sidebar.left")
-                                .font(.system(size: 14, weight: .medium))
-                                .foregroundStyle(palette.pillIcon)
-                                .frame(width: 40, height: 40)
-                                .background(palette.pillBackground, in: Circle())
-                                .overlay(Circle().stroke(palette.pillBorder, lineWidth: 1))
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .fixedSize()
-
+                    topNavLeftCluster
                     Spacer(minLength: 4)
-
                     if settings.toolbarDock == .top && !topDockNeedsSecondRow {
-                        floatingToolbar(containerSize: containerSize)
+                        floatingToolbar(containerSize: rootSize)
                     }
-
                     Spacer(minLength: 4)
-
-                    // Undo | Redo | Share | More
-                    HStack(spacing: 4) {
-                        let activeCanUndo = (focusedSplitPaneIsSecondary && secondaryDocument != nil) ? canSplitUndo : !undoStack.isEmpty
-                        let activeCanRedo = (focusedSplitPaneIsSecondary && secondaryDocument != nil) ? canSplitRedo : !redoStack.isEmpty
-
-                        Button {
-                            if focusedSplitPaneIsSecondary && secondaryDocument != nil {
-                                splitUndoNonce += 1
-                            } else {
-                                performUndo()
-                            }
-                        } label: {
-                            Image(systemName: "arrow.uturn.backward")
-                                .font(.system(size: 15, weight: .medium))
-                                .foregroundStyle(!activeCanUndo ? palette.secondaryText.opacity(0.45) : palette.pillIcon)
-                                .frame(width: 36, height: 36)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(!activeCanUndo)
-
-                        Button {
-                            if focusedSplitPaneIsSecondary && secondaryDocument != nil {
-                                splitRedoNonce += 1
-                            } else {
-                                performRedo()
-                            }
-                        } label: {
-                            Image(systemName: "arrow.uturn.forward")
-                                .font(.system(size: 15, weight: .medium))
-                                .foregroundStyle(!activeCanRedo ? palette.secondaryText.opacity(0.45) : palette.pillIcon)
-                                .frame(width: 36, height: 36)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(!activeCanRedo)
-
-                        Divider().frame(height: 18).overlay(palette.pillBorder)
-
-                        Menu {
-                            Button { exportVectorPDFToShareSheet() } label: {
-                                Label("Export Vector PDF", systemImage: "doc.richtext")
-                            }
-                            Button { exportVeritasNoteToShareSheet() } label: {
-                                Label("Export Veritas Note (.veritas)", systemImage: "archivebox")
-                            }
-                        } label: {
-                            Image(systemName: "square.and.arrow.up")
-                                .font(.system(size: 15, weight: .medium))
-                                .foregroundStyle(palette.pillIcon)
-                                .frame(width: 36, height: 36)
-                                .contentShape(Rectangle())
-                        }
-
-                        Menu {
-                            Button {
-                                withAnimation(.easeInOut(duration: 0.2)) { showInNoteSearch.toggle() }
-                            } label: {
-                                Label("Search in Note", systemImage: "magnifyingglass")
-                            }
-                            Button {
-                                withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
-                                    showCalculator.toggle()
-                                }
-                            } label: {
-                                Label(showCalculator ? "Hide Calculator" : "Calculator", systemImage: "plus.forwardslash.minus")
-                            }
-                            Divider()
-                            Button { insertTableAtViewportCenter() } label: {
-                                Label("Insert Table", systemImage: "tablecells")
-                            }
-                            Button { insertMindMapAtViewportCenter() } label: {
-                                Label("Insert Mind Map", systemImage: "point.3.connected.trianglepath.dotted")
-                            }
-                            Button {
-                                withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
-                                    showPinsPanel.toggle()
-                                }
-                            } label: {
-                                Label("Pins (\(document.pins.count))", systemImage: "pin")
-                            }
-                            Divider()
-                            Button { showPaperTemplateSheet = true } label: {
-                                Label("Templates & Paper", systemImage: "doc.richtext")
-                            }
-                            Button { showCalibrationHUD.toggle() } label: {
-                                Label("Ink Calibration HUD", systemImage: "slider.horizontal.3")
-                            }
-                            Button {
-                                withAnimation(.spring(response: 0.28)) { showNoteSwitcher.toggle() }
-                            } label: {
-                                Label("Multi-Note Split View", systemImage: "rectangle.split.2x1")
-                            }
-                            Divider()
-                            Menu("View Mode") {
-                                if document.layoutMode == .whiteboard {
-                                    Label("Infinite Whiteboard (Locked)", systemImage: "lock.fill")
-                                } else {
-                                    Button {
-                                        document.layoutMode = .seamless
-                                        onSaveDocument(document)
-                                    } label: {
-                                        Label("Seamless Vertical Scroll", systemImage: document.layoutMode == .seamless ? "checkmark" : "arrow.up.and.down")
-                                    }
-                                    Button {
-                                        document.layoutMode = .singlePage
-                                        onSaveDocument(document)
-                                    } label: {
-                                        Label("Single Page Swipe", systemImage: document.layoutMode == .singlePage ? "checkmark" : "arrow.left.and.right")
-                                    }
-                                }
-                            }
-                            Button {
-                                document.isHighlighterBehindText.toggle()
-                                onSaveDocument(document)
-                            } label: {
-                                Label(
-                                    document.isHighlighterBehindText ? "Highlighter: Behind Ink" : "Highlighter: Over Ink",
-                                    systemImage: "highlighter"
-                                )
-                            }
-                            Divider()
-                            Button { onOpenSettings() } label: {
-                                Label("App Settings", systemImage: "gearshape")
-                            }
-                        } label: {
-                            Image(systemName: "ellipsis")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(palette.pillIcon)
-                                .frame(width: 36, height: 36)
-                                .contentShape(Rectangle())
-                        }
-                    }
-                    .padding(.horizontal, 6)
-                    .frame(height: 40)
-                    .background(palette.pillBackground, in: Capsule())
-                    .overlay(Capsule().stroke(palette.pillBorder, lineWidth: 1))
-                    .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
-                    .fixedSize()
+                    topNavRightCluster
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 12)
 
                 if topDockNeedsSecondRow {
-                    floatingToolbar(containerSize: containerSize)
+                    floatingToolbar(containerSize: rootSize)
                         .padding(.horizontal, 12)
+                }
+
+                Spacer()
+
+                if settings.toolbarDock == .bottom {
+                    floatingToolbar(containerSize: rootSize)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 8)
+                }
+            }
+
+            if settings.toolbarDock == .left {
+                HStack {
+                    floatingToolbar(containerSize: rootSize)
+                        .padding(.leading, 12)
+                        .padding(.top, 64)
+                        .padding(.bottom, 58)
+                    Spacer()
+                }
+            } else if settings.toolbarDock == .right {
+                HStack {
+                    Spacer()
+                    floatingToolbar(containerSize: rootSize)
+                        .padding(.trailing, 12)
+                        .padding(.top, 64)
+                        .padding(.bottom, 58)
+                }
+            }
+
+            if showNoteSwitcher {
+                noteSwitcherDrawerOverlay
+            }
+
+            if showSqueezeArchMenu {
+                squeezeArchMenuOverlay(containerSize: rootSize)
+            }
+
+            if showCalibrationHUD {
+                InkCalibrationHUD(preset: $calibrationPreset, isPresented: $showCalibrationHUD)
+                    .zIndex(50)
+            }
+
+            if modifierTracker.isShiftHeldPublished && (activeTool == .shapes || selectedShapeID != nil) {
+                VStack {
+                    HStack(spacing: 5) {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: 11, weight: .bold))
+                        Text("1:1 Shift Lock")
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(palette.accentBlue.opacity(0.90), in: Capsule())
+                    .shadow(color: .black.opacity(0.20), radius: 4, y: 2)
+                    .padding(.top, 64)
+                    Spacer()
+                }
+                .allowsHitTesting(false)
+                .zIndex(51)
+            }
+
+            if let toastMessage {
+                VStack {
+                    Spacer()
+                    Text(toastMessage)
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(.ultraThickMaterial, in: Capsule())
+                        .shadow(radius: 6)
+                        .padding(.bottom, 76)
+                }
+                .transition(.opacity)
+                .allowsHitTesting(false)
+            }
+        }
+        .zIndex(60)
+    }
+
+    private func editorChromeLayer(containerSize: CGSize) -> some View {
+        let isEditingRichText = (editingTextBoxID != nil || editingShapeLabelID != nil)
+        let topDockNeedsSecondRow = (settings.toolbarDock == .top && containerSize.width < 680)
+        let isBottomDockOverlapZoom = (
+            settings.toolbarDock == .bottom &&
+            (isDualCanvasSplit || containerSize.width < 1040 || (document.layoutMode == .singlePage && containerSize.width < 1120))
+        )
+        let verticalDockClearance: CGFloat = hasActiveToolbarSubTray ? 132 : 76
+        let pillLeadingClearance: CGFloat = settings.toolbarDock == .left ? verticalDockClearance : 16
+        let pillTrailingClearance: CGFloat = (!isDualCanvasSplit && settings.toolbarDock == .right) ? verticalDockClearance : 16
+
+        return ZStack {
+            // 4 Translucent Edge Drop Zones shown while dragging the dockable toolbar (single / mixed mode)
+            if !isDualCanvasSplit, let dropTarget = toolbarDockDropTarget {
+                toolbarDockDropZonesOverlay(highlighted: dropTarget)
+                    .allowsHitTesting(false)
+                    .zIndex(5)
+            }
+
+            VStack(spacing: 8) {
+                if isDualCanvasSplit {
+                    Color.clear
+                        .frame(height: settings.toolbarDock == .top ? 64 : 52)
+                        .allowsHitTesting(false)
+                } else {
+                    // Top Row: Back + Switcher | Optional Top Toolbar | Undo/Redo/Share/More
+                    HStack(alignment: .top, spacing: 12) {
+                        topNavLeftCluster
+                        Spacer(minLength: 4)
+                        if settings.toolbarDock == .top && !topDockNeedsSecondRow {
+                            floatingToolbar(containerSize: containerSize)
+                        }
+                        Spacer(minLength: 4)
+                        topNavRightCluster
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+
+                    if topDockNeedsSecondRow {
+                        floatingToolbar(containerSize: containerSize)
+                            .padding(.horizontal, 12)
+                    }
                 }
 
                 if showInNoteSearch {
@@ -3417,7 +3682,7 @@ public struct NoteEditorView: View {
                     }
                     .padding(.horizontal, 16)
 
-                    if settings.toolbarDock == .bottom {
+                    if !isDualCanvasSplit && settings.toolbarDock == .bottom {
                         floatingToolbar(containerSize: containerSize)
                     }
                 }
@@ -3431,28 +3696,30 @@ public struct NoteEditorView: View {
                 }
             }
 
-            // Left / Right Docked Toolbars constrained cleanly between top navigation controls and bottom zoom pill
-            if settings.toolbarDock == .left {
-                HStack {
-                    floatingToolbar(containerSize: containerSize)
-                        .padding(.leading, 12)
-                        .padding(.top, 64)
-                        .padding(.bottom, 58)
-                    Spacer()
+            // Left / Right Docked Toolbars constrained cleanly between top navigation controls and bottom zoom pill (single / mixed mode)
+            if !isDualCanvasSplit {
+                if settings.toolbarDock == .left {
+                    HStack {
+                        floatingToolbar(containerSize: containerSize)
+                            .padding(.leading, 12)
+                            .padding(.top, 64)
+                            .padding(.bottom, 58)
+                        Spacer()
+                    }
+                } else if settings.toolbarDock == .right {
+                    HStack {
+                        Spacer()
+                        floatingToolbar(containerSize: containerSize)
+                            .padding(.trailing, 12)
+                            .padding(.top, 64)
+                            .padding(.bottom, 58)
+                    }
                 }
-            } else if settings.toolbarDock == .right {
-                HStack {
-                    Spacer()
-                    floatingToolbar(containerSize: containerSize)
-                        .padding(.trailing, 12)
-                        .padding(.top, 64)
-                        .padding(.bottom, 58)
-                }
-            }
 
-            // Left-edge Multi-Note Switcher Drawer (always reads latest library summaries sorted newest-first!)
-            if showNoteSwitcher {
-                noteSwitcherDrawerOverlay
+                // Left-edge Multi-Note Switcher Drawer (always reads latest library summaries sorted newest-first!)
+                if showNoteSwitcher {
+                    noteSwitcherDrawerOverlay
+                }
             }
 
             // Right-edge Slide-out Page & Media Manager Drawer
@@ -3534,7 +3801,8 @@ public struct NoteEditorView: View {
     }
 
     private func floatingToolbar(containerSize: CGSize) -> some View {
-        FloatingToolbarView(
+        let targetDoc = (isDualCanvasSplit && focusedSplitPaneIsSecondary ? secondaryDocument : nil) ?? document
+        return FloatingToolbarView(
             activeTool: $activeTool,
             isRulerVisible: $showRulerPersistent,
             isCompassVisible: $showCompassOverlay,
@@ -3544,7 +3812,7 @@ public struct NoteEditorView: View {
             calibrationPreset: $calibrationPreset,
             dockEdge: $settings.toolbarDock,
             palette: palette,
-            isDarkPaper: document.paperColor.isDarkPaper,
+            isDarkPaper: targetDoc.paperColor.isDarkPaper,
             contentMatchesTheme: settings.contentMatchesTheme,
             containerSize: containerSize,
             isRecordingAudio: audioManager.isRecording,
@@ -3580,7 +3848,16 @@ public struct NoteEditorView: View {
                 }
             },
             onClearAllTapes: {
-                clearAllTapes()
+                if isDualCanvasSplit && focusedSplitPaneIsSecondary, var sec = secondaryDocument {
+                    guard !sec.tapes.isEmpty else { return }
+                    sec.tapes.removeAll()
+                    sec.modifiedAt = Date()
+                    secondaryDocument = sec
+                    store.scheduleSaveDocument(sec, debounce: 0.15)
+                    showToast("Cleared all tapes")
+                } else {
+                    clearAllTapes()
+                }
             },
             onDragDockStateChanged: { hovered in
                 if toolbarDockDropTarget != hovered {
@@ -7605,8 +7882,36 @@ public struct NoteEditorView: View {
         .padding(.bottom, 6)
     }
 
-    private func insertImageIntoCurrentNote(_ uiImage: UIImage) {
+    private func insertImageIntoCurrentNote(_ uiImage: UIImage, intoSecondary: Bool = false) {
         guard let jpegData = uiImage.jpegData(compressionQuality: 0.90) ?? uiImage.pngData() else { return }
+        if intoSecondary, var secDoc = secondaryDocument {
+            let secAssetDir = store.assetDirectory(for: secDoc.id)
+            do {
+                try FileManager.default.createDirectory(at: secAssetDir, withIntermediateDirectories: true)
+                let filename = "Img_\(UUID().uuidString.prefix(8)).jpg"
+                let dest = secAssetDir.appendingPathComponent(filename)
+                try jpegData.write(to: dest, options: .atomic)
+                let aspect = max(0.2, min(4.0, Double(uiImage.size.height / max(uiImage.size.width, 1))))
+                let targetW = secDoc.layoutMode == .textDocument ? 280.0 : 320.0
+                let targetH = min(360.0, targetW * aspect)
+                let imgX = secDoc.layoutMode == .textDocument ? 0.0 : 40.0
+                let imgY = secDoc.layoutMode == .textDocument ? (60.0 + Double(secDoc.images.count) * 44.0) : 60.0
+                let obj = VeritasImageObject(
+                    assetFilename: filename,
+                    rect: RectD(x: imgX, y: imgY, width: targetW, height: targetH),
+                    pageIndex: 0,
+                    textWrapMode: .wrapSquare
+                )
+                secDoc.images.append(obj)
+                secDoc.modifiedAt = Date()
+                secondaryDocument = secDoc
+                store.scheduleSaveDocument(secDoc, debounce: 0.15)
+                showToast("Inserted Image")
+            } catch {
+                showToast("Failed to insert image")
+            }
+            return
+        }
         do {
             try FileManager.default.createDirectory(at: assetDirectory, withIntermediateDirectories: true)
             let filename = "Img_\(UUID().uuidString.prefix(8)).jpg"
@@ -8800,9 +9105,11 @@ public struct NoteEditorView: View {
         .position(x: clampedX, y: clampedY)
     }
 
-    private func exportVectorPDFToShareSheet() {
-        let data = PDFAndExportManager.exportVectorPDF(document: document, assetDirectory: assetDirectory)
-        let safeTitle = document.title.replacingOccurrences(of: "/", with: "-")
+    private func exportVectorPDFToShareSheet(fromSecondary: Bool = false) {
+        let targetDoc = (fromSecondary ? secondaryDocument : nil) ?? document
+        let targetDir = (fromSecondary && secondaryDocument != nil) ? store.assetDirectory(for: targetDoc.id) : assetDirectory
+        let data = PDFAndExportManager.exportVectorPDF(document: targetDoc, assetDirectory: targetDir)
+        let safeTitle = targetDoc.title.replacingOccurrences(of: "/", with: "-")
         let outURL = FileManager.default.temporaryDirectory.appendingPathComponent("\(safeTitle).pdf")
         do {
             try data.write(to: outURL, options: .atomic)
@@ -8812,10 +9119,12 @@ public struct NoteEditorView: View {
         }
     }
 
-    private func exportVeritasNoteToShareSheet() {
+    private func exportVeritasNoteToShareSheet(fromSecondary: Bool = false) {
+        let targetDoc = (fromSecondary ? secondaryDocument : nil) ?? document
+        let targetDir = (fromSecondary && secondaryDocument != nil) ? store.assetDirectory(for: targetDoc.id) : assetDirectory
         do {
-            let data = try PDFAndExportManager.exportVeritasArchive(document: document, assetDirectory: assetDirectory)
-            let safeTitle = document.title.replacingOccurrences(of: "/", with: "-")
+            let data = try PDFAndExportManager.exportVeritasArchive(document: targetDoc, assetDirectory: targetDir)
+            let safeTitle = targetDoc.title.replacingOccurrences(of: "/", with: "-")
             let outURL = FileManager.default.temporaryDirectory.appendingPathComponent("\(safeTitle).veritas")
             try data.write(to: outURL, options: .atomic)
             sharePDFURL = outURL
@@ -9164,6 +9473,8 @@ private struct InkCanvasViewRepresentable: UIViewRepresentable {
     let activeAudioTimeProvider: () -> Double?
     let pageIndexForPoint: (Vec2) -> Int
     let pageBoundsForPoint: ((Vec2) -> RectD?)?
+    var isActiveSplitPane: Bool = true
+    var shouldResignFirstResponderOnTouch: Bool = false
 
     let onViewportChange: (CanvasViewportTransform) -> Void
     let onCommitStroke: (InkStroke) -> Void
@@ -9174,6 +9485,7 @@ private struct InkCanvasViewRepresentable: UIViewRepresentable {
     let onBeginEraseGesture: () -> Void
     let onEraseWhole: ([UUID]) -> Void
     let onPartialErase: ([UUID], [InkStroke]) -> Void
+    let onFlushEraseBatch: ([UUID], [InkStroke]) -> Void
     let onEraseShapesAndTapes: (Vec2, Vec2, Double, EraserMode) -> Void
     let onEndEraseGesture: () -> Void
     let onCompleteLasso: ([Vec2], [UUID]) -> Void
@@ -9244,6 +9556,9 @@ private struct InkCanvasViewRepresentable: UIViewRepresentable {
         canvas.activeAudioOffsetProvider = activeAudioTimeProvider
         canvas.pageHeightProvider = pageIndexForPoint
         canvas.pageBoundsForPoint = pageBoundsForPoint
+        canvas.isActiveSplitPane = isActiveSplitPane
+        canvas.shouldResignFirstResponderOnTouch = shouldResignFirstResponderOnTouch
+        canvas.hasErasableShapesOrTapes = !document.shapes.isEmpty || !document.tapes.isEmpty
         canvas.setPanOneFingerEnabled(activeTool == .pan || settings.fingerPansOnly)
 
         if let renderer = canvas.renderer {
@@ -9262,6 +9577,7 @@ private struct InkCanvasViewRepresentable: UIViewRepresentable {
             )
             coordinator.lastDocID = document.id
             coordinator.lastDocModifiedAt = document.modifiedAt
+            let strokeCountChanged = (coordinator.lastStrokeCount != document.strokes.count)
             coordinator.lastStrokeCount = document.strokes.count
             coordinator.lastDarkPaper = isPaperDark
             coordinator.lastContentMatchesTheme = settings.contentMatchesTheme
@@ -9279,10 +9595,14 @@ private struct InkCanvasViewRepresentable: UIViewRepresentable {
                 renderer.selectedStrokeTranslation = selectedStrokeTranslation
             }
             renderer.audioPlaybackHighlightTime = audioPlaybackHighlightTime
-            if renderer.viewport != viewportExternal {
-                renderer.viewport = canvas.clampedViewport(viewportExternal)
-            }
-            if needsRedraw || audioPlaybackHighlightTime != nil {
+            if !canvas.isActivelyNavigating {
+                if renderer.viewport != viewportExternal {
+                    renderer.viewport = canvas.clampedViewport(viewportExternal)
+                }
+                if needsRedraw || audioPlaybackHighlightTime != nil {
+                    canvas.mtkView.setNeedsDisplay()
+                }
+            } else if needsRedraw && strokeCountChanged {
                 canvas.mtkView.setNeedsDisplay()
             }
         }
@@ -9347,6 +9667,10 @@ private struct InkCanvasViewRepresentable: UIViewRepresentable {
 
         func canvasDidPartialErase(removed: [UUID], replacements: [InkStroke]) {
             parent.onPartialErase(removed, replacements)
+        }
+
+        func canvasDidFlushStrokeEraseBatch(removedIDs: [UUID], addedStrokes: [InkStroke]) {
+            parent.onFlushEraseBatch(removedIDs, addedStrokes)
         }
 
         func canvasDidEraseShapesAndTapes(from a: Vec2, to b: Vec2, radius: Double, mode: EraserMode) {
@@ -10074,6 +10398,7 @@ private struct SecondarySplitPaneView: View {
     let calibrationPreset: InkCalibrationPreset
     let settings: VeritasSettings
     let isPrimaryTextDoc: Bool
+    let isDualCanvasSplit: Bool
     @Binding var activeToolBinding: ActiveEditorTool
     @Binding var isRulerVisibleBinding: Bool
     @Binding var isCompassVisibleBinding: Bool
@@ -10089,6 +10414,15 @@ private struct SecondarySplitPaneView: View {
     let onFocusPane: () -> Void
     let onSaveDebounced: (VeritasDocument) -> Void
     let onOpenSettings: () -> Void
+    let onOpenTemplates: () -> Void
+    let onOpenAudioSheet: () -> Void
+    let onInsertPhotoLibrary: () -> Void
+    let onInsertImageFile: () -> Void
+    let onScanDocument: (() -> Void)?
+    let onExportPDF: () -> Void
+    let onExportVeritas: () -> Void
+    let onPencilDoubleTap: () -> Void
+    let onPencilSqueezePalette: (CGPoint?, CGSize) -> Void
     let onSwapWithPrimary: () -> Void
     let onClose: () -> Void
     var onTapSyncedAudio: (Double) -> Void = { _ in }
@@ -10102,6 +10436,9 @@ private struct SecondarySplitPaneView: View {
     @State private var hasPushedEraseUndo = false
     @State private var didEraseMutate = false
     @State private var activeShapeMasks: [UUID: Int] = [:]
+    @State private var showSplitSqueezeArchMenu = false
+    @State private var splitSqueezeArchAnchor: CGPoint = .zero
+    @State private var lastSplitPencilSqueezeAt: Date = .distantPast
 
     @State private var lassoSelectedStrokeIDs: [UUID] = []
     @State private var lassoSelectedShapeIDs: [UUID] = []
@@ -10157,14 +10494,14 @@ private struct SecondarySplitPaneView: View {
                     onBack: { onClose() },
                     onToggleSwitcher: {},
                     onSaveDocument: { updated in onSaveDebounced(updated) },
-                    onOpenSettings: {},
-                    onOpenTemplates: {},
-                    onOpenAudioSheet: {},
-                    onInsertPhotoLibrary: {},
-                    onInsertImageFile: {},
-                    onScanDocument: nil,
-                    onExportPDF: {},
-                    onExportVeritas: {},
+                    onOpenSettings: { onOpenSettings() },
+                    onOpenTemplates: { onOpenTemplates() },
+                    onOpenAudioSheet: { onOpenAudioSheet() },
+                    onInsertPhotoLibrary: { onInsertPhotoLibrary() },
+                    onInsertImageFile: { onInsertImageFile() },
+                    onScanDocument: onScanDocument,
+                    onExportPDF: { onExportPDF() },
+                    onExportVeritas: { onExportVeritas() },
                     isSplitSecondary: true,
                     onSwapSplit: onSwapWithPrimary,
                     onCloseSplit: onClose
@@ -10172,10 +10509,11 @@ private struct SecondarySplitPaneView: View {
             } else {
                 GeometryReader { sGeo in
                     ZStack(alignment: .topTrailing) {
-                        splitCanvasLayers
+                        splitCanvasLayers(paneSize: sGeo.size)
                             .frame(width: sGeo.size.width, height: sGeo.size.height)
                             .ignoresSafeArea(.all, edges: .bottom)
                         splitHeaderPill
+                            .padding(.top, (isDualCanvasSplit && settings.toolbarDock == .top) ? 54 : 0)
                         VStack(spacing: 8) {
                             Spacer()
                             splitBottomActionPill
@@ -10186,6 +10524,42 @@ private struct SecondarySplitPaneView: View {
                             }
                         }
                         .frame(width: sGeo.size.width, height: sGeo.size.height)
+
+                        if isPrimaryTextDoc && showSplitSqueezeArchMenu {
+                            PencilSqueezeArchMenu(
+                                activeTool: $activeToolBinding,
+                                styleState: $styleStateBinding,
+                                eraserMode: $eraserModeBinding,
+                                eraserRadius: $eraserRadiusBinding,
+                                palette: palette,
+                                isDarkPaper: document.paperColor.isDarkPaper,
+                                contentMatchesTheme: contentMatchesTheme,
+                                anchorPoint: splitSqueezeArchAnchor,
+                                containerSize: sGeo.size,
+                                canUndo: !undoStack.isEmpty,
+                                onUndo: { performSplitUndo() },
+                                onColorPickCustom: { swiftUIColor in
+                                    let uiColor = UIColor(swiftUIColor)
+                                    var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
+                                    uiColor.getRed(&r, green: &g, blue: &b, alpha: &a)
+                                    let picked = ColorRGBA(r: Double(r), g: Double(g), b: Double(b), a: Double(a))
+                                    switch activeToolBinding {
+                                    case .pencil: styleStateBinding.pencilColor = picked
+                                    case .highlighter: styleStateBinding.highlighterColor = ColorRGBA(r: Double(r), g: Double(g), b: Double(b), a: 0.42)
+                                    default: styleStateBinding.penColor = picked
+                                    }
+                                },
+                                onSqueezeToggle: {
+                                    toggleSplitSqueezeArchMenu(at: nil, containerSize: sGeo.size)
+                                },
+                                onDismiss: {
+                                    withAnimation(.spring(response: 0.20, dampingFraction: 0.86)) {
+                                        showSplitSqueezeArchMenu = false
+                                    }
+                                }
+                            )
+                            .zIndex(46)
+                        }
                     }
                     .frame(width: sGeo.size.width, height: sGeo.size.height)
                     .clipped()
@@ -10219,10 +10593,10 @@ private struct SecondarySplitPaneView: View {
         }
     }
 
-    private var splitCanvasLayers: some View {
+    private func splitCanvasLayers(paneSize: CGSize) -> some View {
         ZStack {
             splitBaseUnderlayView
-            splitInkCanvasRepresentable
+            splitInkCanvasRepresentable(paneSize: paneSize)
             splitAboveInkOverlaysView
         }
     }
@@ -10290,7 +10664,7 @@ private struct SecondarySplitPaneView: View {
         }
     }
 
-    private var splitInkCanvasRepresentable: some View {
+    private func splitInkCanvasRepresentable(paneSize: CGSize) -> some View {
         InkCanvasViewRepresentable(
                 document: $document,
                 spatialIndex: spatialIndex,
@@ -10334,6 +10708,8 @@ private struct SecondarySplitPaneView: View {
                     }
                     return nil
                 },
+                isActiveSplitPane: isFocusedPane,
+                shouldResignFirstResponderOnTouch: editingTextBoxID != nil,
                 onViewportChange: { viewport = $0 },
                 onCommitStroke: { stroke in
                     onFocusPane()
@@ -10550,6 +10926,20 @@ private struct SecondarySplitPaneView: View {
                     document = updated
                     didEraseMutate = true
                 },
+                onFlushEraseBatch: { removedIDs, addedStrokes in
+                    guard !removedIDs.isEmpty || !addedStrokes.isEmpty else { return }
+                    if !hasPushedEraseUndo {
+                        pushSplitUndo()
+                        hasPushedEraseUndo = true
+                    }
+                    let s = Set(removedIDs)
+                    var updated = document
+                    updated.strokes.removeAll { s.contains($0.id) }
+                    updated.strokes.append(contentsOf: addedStrokes)
+                    updated.modifiedAt = Date()
+                    document = updated
+                    didEraseMutate = true
+                },
                 onEraseShapesAndTapes: { a, b, radius, mode in
                     var updated = document
                     let hit = CanvasShapeEraserHelper.eraseShapesAndTapes(
@@ -10687,12 +11077,38 @@ private struct SecondarySplitPaneView: View {
                     onFocusPane()
                     performSplitRedo()
                 },
-                onPencilDoubleTap: {},
-                onPencilSqueezePalette: { _ in },
+                onPencilDoubleTap: {
+                    onFocusPane()
+                    onPencilDoubleTap()
+                },
+                onPencilSqueezePalette: { viewPt in
+                    onFocusPane()
+                    if isPrimaryTextDoc {
+                        toggleSplitSqueezeArchMenu(at: viewPt, containerSize: paneSize)
+                    } else {
+                        onPencilSqueezePalette(viewPt, paneSize)
+                    }
+                },
                 onMultiNoteSwitcher: {},
                 onLongPressBlankCanvas: { _ in },
                 viewportExternal: viewport
             )
+    }
+
+    private func toggleSplitSqueezeArchMenu(at viewPoint: CGPoint?, containerSize: CGSize) {
+        let now = Date()
+        guard now.timeIntervalSince(lastSplitPencilSqueezeAt) > 0.18 else { return }
+        lastSplitPencilSqueezeAt = now
+        if showSplitSqueezeArchMenu {
+            withAnimation(.spring(response: 0.22, dampingFraction: 0.86)) {
+                showSplitSqueezeArchMenu = false
+            }
+        } else {
+            splitSqueezeArchAnchor = viewPoint ?? CGPoint(x: containerSize.width * 0.5, y: containerSize.height * 0.45)
+            withAnimation(.spring(response: 0.22, dampingFraction: 0.80)) {
+                showSplitSqueezeArchMenu = true
+            }
+        }
     }
 
     @ViewBuilder

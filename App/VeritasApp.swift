@@ -174,8 +174,8 @@ public struct VeritasApp: App {
             DispatchQueue.global(qos: .utility).async { [store, id = doc.id] in
                 store.removeThumbnails(for: id)
             }
-            store.scheduleSaveManifest(manifest, debounce: 0.45)
-            backupManager.scheduleAutoSync(store: store, delay: 2.5)
+            store.scheduleSaveManifest(manifest, debounce: 0.65)
+            backupManager.scheduleAutoSync(store: store, delay: 6.0)
         }
     }
 

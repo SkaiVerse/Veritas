@@ -255,6 +255,7 @@ public protocol InkCanvasInteractionDelegate: AnyObject {
     func canvasDidCreateInteractiveShape(kind: GeometricShapeKind, rect: RectD, lineStart: Vec2?, lineEnd: Vec2?)
     func canvasDidEraseWholeStrokes(_ ids: [UUID])
     func canvasDidPartialErase(removed: [UUID], replacements: [InkStroke])
+    func canvasDidFlushStrokeEraseBatch(removedIDs: [UUID], addedStrokes: [InkStroke])
     func canvasDidBeginEraseGesture()
     func canvasDidEraseShapesAndTapes(from a: Vec2, to b: Vec2, radius: Double, mode: EraserMode)
     func canvasDidEndEraseGesture()
@@ -314,8 +315,19 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
     public var activeAudioOffsetProvider: (() -> Double?)?
     public var pageHeightProvider: ((Vec2) -> Int)?
     public var pageBoundsForPoint: ((Vec2) -> RectD?)?
+    public var isActiveSplitPane: Bool = true {
+        didSet {
+            pencilInteraction?.isEnabled = isActiveSplitPane
+        }
+    }
+    public var shouldResignFirstResponderOnTouch: Bool = false
+    public var hasErasableShapesOrTapes: Bool = true
 
     public var isActivelyDraggingLasso: Bool { isDraggingLassoSelection }
+    public var isActivelyNavigating: Bool {
+        panGesture.state == .began || panGesture.state == .changed ||
+        pinchGesture.state == .began || pinchGesture.state == .changed
+    }
 
     // Live state
     private weak var activePencilTouch: UITouch?
@@ -325,7 +337,11 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
     private var snappedRulerEdge: (start: Vec2, dir: Vec2)?
     private var snappedCompassArc: ActiveCompassGeometry?
     private var lastErasePoint: Vec2?
+    private var lastShapeErasePoint: Vec2?
     private var isErasingActive = false
+    private var eraseSessionRemovedIDs: Set<UUID> = []
+    private var eraseSessionAddedByID: [UUID: InkStroke] = [:]
+    private weak var pencilInteraction: UIPencilInteraction?
     private var lassoPoints: [Vec2] = []
     private var isDraggingLassoSelection = false
     private var lassoDragAnchor: Vec2?
@@ -515,9 +531,11 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
         addGestureRecognizer(hoverRecognizer)
 
         // Apple Pencil barrel double-tap interaction
-        let pencilInteraction = UIPencilInteraction()
-        pencilInteraction.delegate = self
-        addInteraction(pencilInteraction)
+        let interaction = UIPencilInteraction()
+        interaction.delegate = self
+        interaction.isEnabled = isActiveSplitPane
+        addInteraction(interaction)
+        self.pencilInteraction = interaction
 
         // Prevent iPadOS Scribble from hijacking Apple Pencil strokes on the canvas
         let scribble = UIScribbleInteraction(delegate: self)
@@ -564,7 +582,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
         VeritasFingerModifierTracker.shared.handleTouchesBegan(touches, event: event)
         let pencilTouches = touches.filter { $0.type == .pencil }
         if !pencilTouches.isEmpty {
-            if activeTool != .textBox {
+            if shouldResignFirstResponderOnTouch && activeTool != .textBox {
                 UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             }
             activeFingerDrawTouch = nil
@@ -766,6 +784,9 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
             let startPt = snappedRulerEdge.map { projectSample(first, onto: $0).position } ?? first.position
             if !isErasingActive {
                 isErasingActive = true
+                eraseSessionRemovedIDs.removeAll(keepingCapacity: true)
+                eraseSessionAddedByID.removeAll(keepingCapacity: true)
+                lastShapeErasePoint = nil
                 interactionDelegate?.canvasDidBeginEraseGesture()
             }
             lastErasePoint = startPt
@@ -885,9 +906,12 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
             }
 
         case .eraser:
-            for s in samples {
+            for (idx, s) in samples.enumerated() {
                 let pt = snappedRulerEdge.map { projectSample(s, onto: $0).position } ?? s.position
                 let prev = lastErasePoint ?? pt
+                if idx < samples.count - 1 && prev.distance(to: pt) < 1.5 {
+                    continue
+                }
                 performErase(from: prev, to: pt)
                 lastErasePoint = pt
             }
@@ -1084,14 +1108,19 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
             shapeCurrentPoint = nil
 
         case .eraser:
-            for s in samples {
+            for (idx, s) in samples.enumerated() {
                 let pt = snappedRulerEdge.map { projectSample(s, onto: $0).position } ?? s.position
                 let prev = lastErasePoint ?? pt
+                if idx < samples.count - 1 && prev.distance(to: pt) < 1.5 {
+                    continue
+                }
                 performErase(from: prev, to: pt)
                 lastErasePoint = pt
             }
             snappedRulerEdge = nil
             lastErasePoint = nil
+            lastShapeErasePoint = nil
+            flushPendingEraseBatch()
             if isErasingActive {
                 isErasingActive = false
                 interactionDelegate?.canvasDidEndEraseGesture()
@@ -1221,8 +1250,10 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
         tapePoints.removeAll()
         tapePreviewLayer.path = nil
         lastErasePoint = nil
+        lastShapeErasePoint = nil
         if isErasingActive {
             isErasingActive = false
+            flushPendingEraseBatch()
             interactionDelegate?.canvasDidEndEraseGesture()
         }
         mtkView.setNeedsDisplay()
@@ -1374,20 +1405,48 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
             case .whole:
                 let hit = spatialIndex.strokesIntersecting(point: b, radius: effectiveRadius, pageIndex: queryPage)
                 if !hit.isEmpty {
-                    for s in hit { renderer?.invalidateCache(for: s.id) }
-                    interactionDelegate?.canvasDidEraseWholeStrokes(hit.map { $0.id })
+                    for s in hit {
+                        spatialIndex.remove(id: s.id)
+                        renderer?.invalidateCache(for: s.id)
+                        if eraseSessionAddedByID.removeValue(forKey: s.id) == nil {
+                            eraseSessionRemovedIDs.insert(s.id)
+                        }
+                    }
                     mtkView.setNeedsDisplay()
                 }
             case .partial:
                 let res = spatialIndex.erasePartial(from: a, to: b, radius: effectiveRadius, pageIndex: queryPage)
                 if !res.removedStrokeIDs.isEmpty {
-                    for id in res.removedStrokeIDs { renderer?.invalidateCache(for: id) }
-                    interactionDelegate?.canvasDidPartialErase(removed: res.removedStrokeIDs, replacements: res.replacementStrokes)
+                    for id in res.removedStrokeIDs {
+                        spatialIndex.remove(id: id)
+                        renderer?.invalidateCache(for: id)
+                        if eraseSessionAddedByID.removeValue(forKey: id) == nil {
+                            eraseSessionRemovedIDs.insert(id)
+                        }
+                    }
+                    for rep in res.replacementStrokes {
+                        spatialIndex.insert(rep)
+                        eraseSessionAddedByID[rep.id] = rep
+                    }
                     mtkView.setNeedsDisplay()
                 }
             }
         }
-        interactionDelegate?.canvasDidEraseShapesAndTapes(from: a, to: b, radius: effectiveRadius, mode: eraserMode)
+        if hasErasableShapesOrTapes {
+            if lastShapeErasePoint == nil || lastShapeErasePoint!.distance(to: b) >= 2.0 {
+                lastShapeErasePoint = b
+                interactionDelegate?.canvasDidEraseShapesAndTapes(from: a, to: b, radius: effectiveRadius, mode: eraserMode)
+            }
+        }
+    }
+
+    private func flushPendingEraseBatch() {
+        guard !eraseSessionRemovedIDs.isEmpty || !eraseSessionAddedByID.isEmpty else { return }
+        let removed = Array(eraseSessionRemovedIDs)
+        let added = Array(eraseSessionAddedByID.values)
+        eraseSessionRemovedIDs.removeAll(keepingCapacity: true)
+        eraseSessionAddedByID.removeAll(keepingCapacity: true)
+        interactionDelegate?.canvasDidFlushStrokeEraseBatch(removedIDs: removed, addedStrokes: added)
     }
 
     private func findTappedAudioOffset(near point: Vec2?, radius: Double = 22.0) -> Double? {
@@ -1748,7 +1807,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
 
     @objc private func handleSingleFingerTap(_ gesture: UITapGestureRecognizer) {
         guard gesture.state == .ended, let renderer else { return }
-        if activeTool != .textBox {
+        if shouldResignFirstResponderOnTouch && activeTool != .textBox {
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         }
         let loc = gesture.location(in: self)
@@ -1862,7 +1921,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
     // MARK: - UIPencilInteractionDelegate
 
     public func pencilInteractionDidTap(_ interaction: UIPencilInteraction) {
-        guard settings.pencilDoubleTapTogglesEraser else { return }
+        guard isActiveSplitPane, settings.pencilDoubleTapTogglesEraser else { return }
         interactionDelegate?.canvasDidRequestPencilDoubleTapToggle()
     }
 
@@ -1871,6 +1930,7 @@ public final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilI
         _ interaction: UIPencilInteraction,
         didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze
     ) {
+        guard isActiveSplitPane else { return }
         guard squeeze.phase == .ended else { return }
         guard UIPencilInteraction.preferredSqueezeAction != .ignore else { return }
         let hoverPoint = squeeze.hoverPose?.location ?? lastHoverLocation

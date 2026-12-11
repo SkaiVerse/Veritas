@@ -27,6 +27,36 @@ public enum NotesSortOption: String, CaseIterable {
     case titleDescending = "Title (Z–A)"
 }
 
+public enum GlobalSearchCategory: String, CaseIterable, Hashable, Identifiable {
+    case handwriting = "Handwriting"
+    case textDoc = "Text & Docs"
+    case pdf = "PDFs"
+    case images = "Images"
+    case titles = "Titles"
+
+    public var id: String { rawValue }
+
+    var systemImage: String {
+        switch self {
+        case .handwriting: return "scribble.variable"
+        case .textDoc: return "doc.text"
+        case .pdf: return "doc.richtext"
+        case .images: return "photo"
+        case .titles: return "textformat"
+        }
+    }
+
+    var ocrSourceType: String? {
+        switch self {
+        case .handwriting: return "handwriting"
+        case .textDoc: return "typed"
+        case .pdf: return "pdf"
+        case .images: return "image"
+        case .titles: return nil
+        }
+    }
+}
+
 /// Complete offline Library View with collapsible Dividers,
 /// color-coded Subjects, drag-and-drop organization, global Vision/FTS5 handwriting search, and live thumbnails.
 public struct LibraryRootView: View {
@@ -67,6 +97,7 @@ public struct LibraryRootView: View {
     @State private var selectedTemplatePaperColor: PaperThemeColor = .white
     @State private var coverPickerCard: NoteCardSummary?
     @State private var libraryShareURLs: [URL]?
+    @State private var selectedSearchCategories: Set<GlobalSearchCategory> = Set(GlobalSearchCategory.allCases)
 
     @Environment(\.colorScheme) private var systemColorScheme
 
@@ -132,6 +163,9 @@ public struct LibraryRootView: View {
         // 2. Search filter on titles
         let q = globalSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         if !q.isEmpty {
+            if !selectedSearchCategories.contains(.titles) {
+                return []
+            }
             list = list.filter { $0.title.localizedCaseInsensitiveContains(q) }
         }
 
@@ -221,9 +255,10 @@ public struct LibraryRootView: View {
                 noteTitle: card.title,
                 notebookID: card.id,
                 currentCover: card.coverSpec,
+                assetDirectory: store.assetDirectory(for: card.id),
                 palette: palette
-            ) { newSpec in
-                applyNoteCover(noteID: card.id, spec: newSpec)
+            ) { newSpec, customImageData in
+                applyNoteCover(noteID: card.id, spec: newSpec, customImageData: customImageData)
             }
         }
         .sheet(isPresented: Binding(
@@ -274,10 +309,10 @@ public struct LibraryRootView: View {
             Text(importErrorAlertMessage ?? "")
         }
         .onAppear {
-            let trimmed = globalSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                globalSearchHits = ocrIndexer.search(query: trimmed)
-            }
+            runGlobalSearch()
+        }
+        .onChange(of: selectedSearchCategories) { _, _ in
+            runGlobalSearch()
         }
     }
 
@@ -312,9 +347,8 @@ public struct LibraryRootView: View {
                     .textFieldStyle(.plain)
                     .font(.system(size: 14))
                     .foregroundStyle(palette.primaryText)
-                    .onChange(of: globalSearchQuery) { _, q in
-                        let trimmed = q.trimmingCharacters(in: .whitespacesAndNewlines)
-                        globalSearchHits = trimmed.isEmpty ? [] : ocrIndexer.search(query: trimmed)
+                    .onChange(of: globalSearchQuery) { _, _ in
+                        runGlobalSearch()
                     }
                 if !globalSearchQuery.isEmpty {
                     Button {
@@ -325,6 +359,30 @@ public struct LibraryRootView: View {
                             .font(.system(size: 13))
                             .foregroundStyle(palette.secondaryText)
                     }
+                }
+                Menu {
+                    Button {
+                        selectedSearchCategories = Set(GlobalSearchCategory.allCases)
+                    } label: {
+                        Label(
+                            "All Sources",
+                            systemImage: selectedSearchCategories.count == GlobalSearchCategory.allCases.count ? "checkmark" : "line.3.horizontal.decrease"
+                        )
+                    }
+                    Divider()
+                    ForEach(GlobalSearchCategory.allCases) { cat in
+                        let isOn = selectedSearchCategories.contains(cat)
+                        Button {
+                            toggleSearchCategory(cat)
+                        } label: {
+                            Label(cat.rawValue, systemImage: isOn ? "checkmark.circle.fill" : cat.systemImage)
+                        }
+                    }
+                } label: {
+                    let isFiltered = selectedSearchCategories.count < GlobalSearchCategory.allCases.count
+                    Image(systemName: isFiltered ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                        .font(.system(size: 14))
+                        .foregroundStyle(isFiltered ? palette.accentBlue : palette.secondaryText)
                 }
             }
             .padding(.horizontal, 12)
@@ -1214,13 +1272,7 @@ public struct LibraryRootView: View {
         .onTapGesture { handleCardTap(card) }
         .contextMenu { noteContextMenu(card) }
 
-        return Group {
-            if isSelectingNotes {
-                cardContent
-            } else {
-                cardContent.draggable(card.id.uuidString)
-            }
-        }
+        return cardContent
     }
 
     private func selectionIndicator(for id: UUID) -> some View {
@@ -1316,9 +1368,88 @@ public struct LibraryRootView: View {
 
     // MARK: - Global Vision OCR + FTS5 Handwriting Search Section
 
+    private var selectedOCRSourceTypes: Set<String> {
+        Set(selectedSearchCategories.compactMap(\.ocrSourceType))
+    }
+
+    private func toggleSearchCategory(_ cat: GlobalSearchCategory) {
+        if selectedSearchCategories.contains(cat) {
+            if selectedSearchCategories.count > 1 {
+                selectedSearchCategories.remove(cat)
+            }
+        } else {
+            selectedSearchCategories.insert(cat)
+        }
+    }
+
+    private func runGlobalSearch() {
+        let trimmed = globalSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            globalSearchHits = []
+            return
+        }
+        let types = selectedOCRSourceTypes
+        globalSearchHits = types.isEmpty ? [] : ocrIndexer.search(query: trimmed, sourceTypes: types)
+    }
+
+    private func searchHitBadge(for sourceType: String) -> (icon: String, label: String) {
+        switch sourceType {
+        case "handwriting": return ("scribble.variable", "Handwriting")
+        case "pdf": return ("doc.richtext", "PDF")
+        case "image": return ("photo", "Image")
+        default: return ("text.alignleft", "Text")
+        }
+    }
+
     private var globalSearchResultsSection: some View {
         VStack(alignment: .leading, spacing: 20) {
-            if !filteredNotes.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    let allSelected = selectedSearchCategories.count == GlobalSearchCategory.allCases.count
+                    Button {
+                        selectedSearchCategories = Set(GlobalSearchCategory.allCases)
+                    } label: {
+                        Text("All Sources")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(
+                                allSelected ? palette.accentBlue : palette.cardBackground,
+                                in: Capsule()
+                            )
+                            .foregroundStyle(allSelected ? .white : palette.primaryText)
+                            .overlay(Capsule().stroke(allSelected ? palette.accentBlue : palette.cardBorder, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+
+                    ForEach(GlobalSearchCategory.allCases) { cat in
+                        let isOn = selectedSearchCategories.contains(cat)
+                        Button {
+                            toggleSearchCategory(cat)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: isOn ? "checkmark.circle.fill" : cat.systemImage)
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text(cat.rawValue)
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(
+                                isOn ? palette.accentBlue.opacity(0.16) : palette.cardBackground,
+                                in: Capsule()
+                            )
+                            .foregroundStyle(isOn ? palette.accentBlue : palette.secondaryText)
+                            .overlay(
+                                Capsule().stroke(isOn ? palette.accentBlue : palette.cardBorder, lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            if selectedSearchCategories.contains(.titles) && !filteredNotes.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Matching Titles (\(filteredNotes.count))")
                         .font(.headline)
@@ -1327,42 +1458,53 @@ public struct LibraryRootView: View {
                 }
             }
 
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Handwriting, Text & PDF Matches (\(globalSearchHits.count))")
-                    .font(.headline)
-                    .foregroundStyle(palette.primaryText)
+            if !selectedOCRSourceTypes.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Content Matches (\(globalSearchHits.count))")
+                        .font(.headline)
+                        .foregroundStyle(palette.primaryText)
 
-                if globalSearchHits.isEmpty {
-                    Text("No indexed handwriting matches found yet for \"\(globalSearchQuery)\".")
-                        .font(.subheadline)
-                        .foregroundStyle(palette.secondaryText)
-                } else {
-                    ForEach(globalSearchHits) { hit in
-                        Button {
-                            openSearchHit(hit)
-                        } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: hit.sourceType == "handwriting" ? "scribble.variable" : "text.alignleft")
-                                    .foregroundStyle(palette.accentBlue)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text("\(hit.noteTitle) • Page \(hit.pageIndex + 1)")
-                                        .font(.caption.weight(.semibold))
+                    if globalSearchHits.isEmpty {
+                        Text("No indexed matches found for \"\(globalSearchQuery)\" in selected sources.")
+                            .font(.subheadline)
+                            .foregroundStyle(palette.secondaryText)
+                    } else {
+                        ForEach(globalSearchHits) { hit in
+                            let badge = searchHitBadge(for: hit.sourceType)
+                            Button {
+                                openSearchHit(hit)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: badge.icon)
                                         .foregroundStyle(palette.accentBlue)
-                                    Text(hit.matchedText)
-                                        .font(.subheadline)
-                                        .foregroundStyle(palette.primaryText)
-                                        .lineLimit(2)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack(spacing: 6) {
+                                            Text("\(hit.noteTitle) • Page \(hit.pageIndex + 1)")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(palette.accentBlue)
+                                            Text(badge.label)
+                                                .font(.caption2.weight(.semibold))
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 1)
+                                                .background(palette.accentBlue.opacity(0.12), in: Capsule())
+                                                .foregroundStyle(palette.accentBlue)
+                                        }
+                                        Text(hit.matchedText)
+                                            .font(.subheadline)
+                                            .foregroundStyle(palette.primaryText)
+                                            .lineLimit(2)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption)
+                                        .foregroundStyle(palette.secondaryText)
                                 }
-                                Spacer()
-                                Image(systemName: "chevron.right")
-                                    .font(.caption)
-                                    .foregroundStyle(palette.secondaryText)
+                                .padding(12)
+                                .background(palette.cardBackground, in: RoundedRectangle(cornerRadius: 12))
+                                .overlay(RoundedRectangle(cornerRadius: 12).stroke(palette.cardBorder, lineWidth: 1))
                             }
-                            .padding(12)
-                            .background(palette.cardBackground, in: RoundedRectangle(cornerRadius: 12))
-                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(palette.cardBorder, lineWidth: 1))
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
                 }
             }
@@ -1623,9 +1765,33 @@ public struct LibraryRootView: View {
         }
     }
 
-    private func applyNoteCover(noteID: UUID, spec: VeritasCoverSpec?) {
+    private func applyNoteCover(noteID: UUID, spec: VeritasCoverSpec?, customImageData: Data? = nil) {
         guard var doc = try? store.loadDocument(id: noteID) else { return }
-        doc.coverSpec = spec
+        let assetDir = store.assetDirectory(for: noteID)
+        let oldFilename = doc.coverSpec?.customImageFilename
+        var updatedSpec = spec
+
+        if var s = updatedSpec, s.style == .customImage {
+            if let data = customImageData {
+                try? FileManager.default.createDirectory(at: assetDir, withIntermediateDirectories: true)
+                let newFilename = "cover_\(UUID().uuidString.prefix(8)).jpg"
+                let destURL = assetDir.appendingPathComponent(newFilename)
+                try? data.write(to: destURL, options: .atomic)
+                if let oldFilename, oldFilename != newFilename {
+                    try? FileManager.default.removeItem(at: assetDir.appendingPathComponent(oldFilename))
+                }
+                s.customImageFilename = newFilename
+            }
+            updatedSpec = s
+        } else if let oldFilename {
+            try? FileManager.default.removeItem(at: assetDir.appendingPathComponent(oldFilename))
+            if var s = updatedSpec {
+                s.customImageFilename = nil
+                updatedSpec = s
+            }
+        }
+
+        doc.coverSpec = updatedSpec
         doc.modifiedAt = Date()
         try? store.saveDocument(doc)
         if let idx = manifest.summaries.firstIndex(where: { $0.id == noteID }) {
@@ -1766,10 +1932,11 @@ private struct CachedNoteThumbnailView: View {
     let contentMatchesTheme: Bool
 
     @State private var renderedImage: UIImage?
+    @State private var loadFailed = false
 
     private var coverSignature: String {
         guard let c = card.coverSpec else { return "none" }
-        return "\(c.style.rawValue)_\(c.cloth.rawValue)_\(c.primaryInk.rawValue)_\(c.secondaryInk.rawValue)_\(c.seed)"
+        return "\(c.style.rawValue)_\(c.cloth.rawValue)_\(c.primaryInk.rawValue)_\(c.secondaryInk.rawValue)_\(c.seed)_\(c.customImageFilename ?? "")"
     }
 
     private var themeVariantTag: String {
@@ -1787,6 +1954,19 @@ private struct CachedNoteThumbnailView: View {
                 Image(uiImage: img)
                     .resizable()
                     .aspectRatio(contentMode: .fill)
+            } else if loadFailed {
+                VStack(spacing: 6) {
+                    Image(systemName: card.isWhiteboard ? "scribble.variable" : "doc.text")
+                        .font(.system(size: 22, weight: .medium))
+                        .foregroundStyle(Color(rgba: card.paperColor.patternColor).opacity(0.9))
+                    Text(card.title)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 8)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ProgressView().controlSize(.mini)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1798,6 +1978,7 @@ private struct CachedNoteThumbnailView: View {
     }
 
     private func loadOrRenderThumbnail() async {
+        loadFailed = false
         let key = cacheKey
         if let mem = ThumbnailMemoryCache.shared.image(for: key) {
             renderedImage = mem
@@ -1813,7 +1994,12 @@ private struct CachedNoteThumbnailView: View {
                let diskImg = UIImage(contentsOfFile: thumbURL.path) {
                 return diskImg
             }
-            guard let doc = try? store.loadDocument(id: card.id) else { return nil }
+            var loadedDoc = try? store.loadDocument(id: card.id)
+            if loadedDoc == nil {
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                loadedDoc = try? store.loadDocument(id: card.id)
+            }
+            guard let doc = loadedDoc else { return nil }
             let rendered = Self.renderThumbnailImage(doc: doc, store: store, contentMatchesTheme: contentMatchesTheme)
             if let png = rendered.pngData() {
                 try? png.write(to: thumbURL, options: .atomic)
@@ -1824,6 +2010,8 @@ private struct CachedNoteThumbnailView: View {
         if let img {
             ThumbnailMemoryCache.shared.store(img, for: key, noteID: card.id)
             renderedImage = img
+        } else {
+            loadFailed = true
         }
     }
 
@@ -1833,14 +2021,29 @@ private struct CachedNoteThumbnailView: View {
         contentMatchesTheme: Bool
     ) -> UIImage {
         let size = CGSize(width: 280, height: 200)
-        if let cover = doc.coverSpec, cover.style == .cloth || cover.style == .print {
-            return VeritasCoverRenderer.render(
-                spec: cover,
-                title: doc.title,
-                notebookID: doc.id,
-                size: size,
-                scale: 2.0
-            )
+        if let cover = doc.coverSpec {
+            if cover.style == .cloth || cover.style == .print {
+                return VeritasCoverRenderer.render(
+                    spec: cover,
+                    title: doc.title,
+                    notebookID: doc.id,
+                    size: size,
+                    scale: 2.0
+                )
+            } else if cover.style == .customImage {
+                let customImg: UIImage? = cover.customImageFilename.flatMap {
+                    let url = store.assetDirectory(for: doc.id).appendingPathComponent($0)
+                    return UIImage(contentsOfFile: url.path)
+                }
+                return VeritasCoverRenderer.render(
+                    spec: cover,
+                    title: doc.title,
+                    notebookID: doc.id,
+                    customCoverImage: customImg,
+                    size: size,
+                    scale: 2.0
+                )
+            }
         }
 
         let format = UIGraphicsImageRendererFormat()

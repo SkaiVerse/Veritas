@@ -1,8 +1,9 @@
 import SwiftUI
 import UIKit
+import PhotosUI
 import DocumentModel
 
-/// Procedural Book Cover Renderer & Picker Sheet (`Cloth` bookbinding, `Riso Print`, and `First Page`),
+/// Procedural Book Cover Renderer & Picker Sheet (`Cloth` bookbinding, `Riso Print`, `First Page`, and `Photo`),
 /// enabling clean covers inside the Library long-press menu ("Add note cover") and thumbnails.
 public enum VeritasCoverRenderer {
     public static func render(
@@ -11,6 +12,7 @@ public enum VeritasCoverRenderer {
         subtitle: String? = nil,
         notebookID: UUID,
         firstPageImage: CGImage? = nil,
+        customCoverImage: UIImage? = nil,
         size: CGSize = CGSize(width: 280, height: 360),
         scale: CGFloat = 2.0
     ) -> UIImage {
@@ -28,7 +30,54 @@ public enum VeritasCoverRenderer {
                 drawPrint(spec: spec, title: title, notebookID: notebookID, in: cg, bounds: bounds)
             case .firstPage:
                 drawFirstPage(spec: spec, image: firstPageImage, in: cg, bounds: bounds)
+            case .customImage:
+                drawCustomImage(image: customCoverImage, title: title, in: cg, bounds: bounds)
             }
+        }
+    }
+
+    private static func drawCustomImage(
+        image: UIImage?,
+        title: String,
+        in ctx: CGContext,
+        bounds: CGRect
+    ) {
+        UIGraphicsPushContext(ctx)
+        defer { UIGraphicsPopContext() }
+
+        UIColor(hex: "#1E222B").setFill()
+        ctx.fill(bounds)
+
+        if let img = image, img.size.width > 0, img.size.height > 0 {
+            let scale = max(bounds.width / img.size.width, bounds.height / img.size.height)
+            let drawW = img.size.width * scale
+            let drawH = img.size.height * scale
+            let drawRect = CGRect(
+                x: bounds.midX - drawW * 0.5,
+                y: bounds.midY - drawH * 0.5,
+                width: drawW,
+                height: drawH
+            )
+            img.draw(in: drawRect)
+
+            // Subtle left book spine shading so photo covers keep the notebook feel
+            let spineW = bounds.width * 0.045
+            ctx.setFillColor(UIColor.black.withAlphaComponent(0.20).cgColor)
+            ctx.fill(CGRect(x: 0, y: 0, width: spineW, height: bounds.height))
+            ctx.setFillColor(UIColor.white.withAlphaComponent(0.14).cgColor)
+            ctx.fill(CGRect(x: spineW, y: 0, width: max(1.0, bounds.width * 0.006), height: bounds.height))
+        } else {
+            let para = NSMutableParagraphStyle()
+            para.alignment = .center
+            let attr = NSAttributedString(
+                string: title.isEmpty ? "Photo Cover" : title,
+                attributes: [
+                    .font: UIFont.systemFont(ofSize: max(13, bounds.width * 0.065), weight: .semibold),
+                    .foregroundColor: UIColor.white.withAlphaComponent(0.85),
+                    .paragraphStyle: para
+                ]
+            )
+            attr.draw(in: bounds.insetBy(dx: 16, dy: bounds.height * 0.42))
         }
     }
 
@@ -212,22 +261,37 @@ public enum VeritasCoverRenderer {
 public struct NoteCoverPickerSheet: View {
     public let noteTitle: String
     public let notebookID: UUID
+    public let assetDirectory: URL?
     public let palette: VeritasThemePalette
     @State private var draftSpec: VeritasCoverSpec
-    public let onApply: (VeritasCoverSpec?) -> Void
+    @State private var selectedPhotoItem: PhotosPickerItem?
+    @State private var customImage: UIImage?
+    @State private var customImageJPEGData: Data?
+    public let onApply: (VeritasCoverSpec?, Data?) -> Void
     @Environment(\.dismiss) private var dismiss
 
     public init(
         noteTitle: String,
         notebookID: UUID,
         currentCover: VeritasCoverSpec?,
+        assetDirectory: URL? = nil,
         palette: VeritasThemePalette,
-        onApply: @escaping (VeritasCoverSpec?) -> Void
+        onApply: @escaping (VeritasCoverSpec?, Data?) -> Void
     ) {
         self.noteTitle = noteTitle
         self.notebookID = notebookID
+        self.assetDirectory = assetDirectory
         self.palette = palette
         self._draftSpec = State(initialValue: currentCover ?? VeritasCoverSpec())
+        if let dir = assetDirectory,
+           let fname = currentCover?.customImageFilename,
+           let data = try? Data(contentsOf: dir.appendingPathComponent(fname)),
+           let loaded = UIImage(data: data) {
+            self._customImage = State(initialValue: loaded)
+        } else {
+            self._customImage = State(initialValue: nil)
+        }
+        self._customImageJPEGData = State(initialValue: nil)
         self.onApply = onApply
     }
 
@@ -239,6 +303,7 @@ public struct NoteCoverPickerSheet: View {
                     title: noteTitle,
                     subtitle: "VERITAS NOTEBOOK",
                     notebookID: notebookID,
+                    customCoverImage: customImage,
                     size: CGSize(width: 180, height: 230),
                     scale: 2.0
                 )
@@ -253,11 +318,51 @@ public struct NoteCoverPickerSheet: View {
                     Text("Cloth Book").tag(VeritasCoverStyle.cloth)
                     Text("Riso Print").tag(VeritasCoverStyle.print)
                     Text("First Page").tag(VeritasCoverStyle.firstPage)
+                    Text("Photo").tag(VeritasCoverStyle.customImage)
                 }
                 .pickerStyle(.segmented)
                 .padding(.horizontal)
 
-                if draftSpec.style == .cloth || draftSpec.style == .firstPage {
+                if draftSpec.style == .customImage {
+                    VStack(spacing: 12) {
+                        PhotosPicker(
+                            selection: $selectedPhotoItem,
+                            matching: .images,
+                            photoLibrary: .shared()
+                        ) {
+                            Label(
+                                customImage == nil ? "Choose Photo for Cover" : "Change Cover Photo",
+                                systemImage: "photo.on.rectangle.angled"
+                            )
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 10)
+                            .background(palette.accentBlue, in: Capsule())
+                            .foregroundStyle(.white)
+                        }
+                        if customImage == nil && draftSpec.customImageFilename == nil {
+                            Text("Select an image from your iPad Photos library to use as this note's cover.")
+                                .font(.caption)
+                                .foregroundStyle(palette.secondaryText)
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal, 24)
+                        }
+                    }
+                    .onChange(of: selectedPhotoItem) { _, newItem in
+                        guard let newItem else { return }
+                        Task {
+                            if let data = try? await newItem.loadTransferable(type: Data.self),
+                               let uiImg = UIImage(data: data) {
+                                let resized = Self.downsampledCoverImage(uiImg, maxDimension: 1200)
+                                let jpeg = resized.jpegData(compressionQuality: 0.88)
+                                await MainActor.run {
+                                    customImage = resized
+                                    customImageJPEGData = jpeg
+                                }
+                            }
+                        }
+                    }
+                } else if draftSpec.style == .cloth || draftSpec.style == .firstPage {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 12) {
                             ForEach(VeritasClothColor.allCases, id: \.self) { cloth in
@@ -329,18 +434,32 @@ public struct NoteCoverPickerSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Remove Cover", role: .destructive) {
-                        onApply(nil)
+                        onApply(nil, nil)
                         dismiss()
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Apply") {
-                        onApply(draftSpec)
+                        onApply(draftSpec, customImageJPEGData)
                         dismiss()
                     }
+                    .disabled(draftSpec.style == .customImage && customImage == nil && draftSpec.customImageFilename == nil)
                 }
             }
         }
         .preferredColorScheme(palette.isDark ? .dark : .light)
+    }
+
+    private static func downsampledCoverImage(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
+        let w = image.size.width
+        let h = image.size.height
+        guard max(w, h) > maxDimension, w > 0, h > 0 else { return image }
+        let ratio = maxDimension / max(w, h)
+        let targetSize = CGSize(width: w * ratio, height: h * ratio)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        return UIGraphicsImageRenderer(size: targetSize, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: targetSize))
+        }
     }
 }

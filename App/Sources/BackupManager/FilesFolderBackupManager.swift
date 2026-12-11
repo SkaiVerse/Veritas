@@ -19,6 +19,8 @@ public final class FilesFolderBackupManager: ObservableObject {
     private var pendingAutoSyncWorkItem: DispatchWorkItem?
     private var activeFallbackURL: URL?
     private var activeSecurityScopedURL: URL?
+    private var isBackupInFlight = false
+    private var pendingResyncStore: VeritasLibraryStore?
 
     public init() {
         restoreSavedFolderDisplayName()
@@ -246,7 +248,7 @@ public final class FilesFolderBackupManager: ObservableObject {
             if FileManager.default.fileExists(atPath: stagingRoot.path) {
                 try FileManager.default.removeItem(at: stagingRoot)
             }
-            let count = try writeCompleteBackup(toBackupRoot: stagingRoot, store: store)
+            let count = try Self.writeCompleteBackup(toBackupRoot: stagingRoot, store: store)
             return (stagingRoot, count)
         } catch {
             statusMessage = "Backup package error: \(error.localizedDescription)"
@@ -312,7 +314,7 @@ public final class FilesFolderBackupManager: ObservableObject {
             if FileManager.default.fileExists(atPath: stagingRoot.path) {
                 try FileManager.default.removeItem(at: stagingRoot)
             }
-            let count = try writeCompleteBackup(toBackupRoot: stagingRoot, store: store)
+            let count = try Self.writeCompleteBackup(toBackupRoot: stagingRoot, store: store)
             isPresentingPicker = true
             let picker = UIDocumentPickerViewController(forExporting: [stagingRoot], asCopy: true)
             picker.modalPresentationStyle = .formSheet
@@ -349,7 +351,7 @@ public final class FilesFolderBackupManager: ObservableObject {
         }
         let target = docs.appendingPathComponent("Backups/VeritasBackup", isDirectory: true)
         do {
-            let count = try writeCompleteBackup(toBackupRoot: target, store: store)
+            let count = try Self.writeCompleteBackup(toBackupRoot: target, store: store)
             lastBackupDate = Date()
             statusMessage = "Saved \(count) notes + assets to On My iPad -> Veritas -> Backups"
             AppLogManager.shared.log(.info, category: "BACKUP", "Saved built-in Files backup (\(count) notes)")
@@ -440,25 +442,46 @@ public final class FilesFolderBackupManager: ObservableObject {
             statusMessage = "Choose a folder in Files first."
             return
         }
+        if isBackupInFlight {
+            pendingResyncStore = store
+            return
+        }
+        isBackupInFlight = true
         let alreadyActive = (activeSecurityScopedURL == url)
         let accessed = alreadyActive ? false : url.startAccessingSecurityScopedResource()
-        defer {
-            if accessed { url.stopAccessingSecurityScopedResource() }
-        }
+        let folderLabel = destinationName ?? url.lastPathComponent
+        let backupDir = url.appendingPathComponent("VeritasBackup", isDirectory: true)
 
-        do {
-            let backupDir = url.appendingPathComponent("VeritasBackup", isDirectory: true)
-            let copiedCount = try writeCompleteBackup(toBackupRoot: backupDir, store: store)
-            lastBackupDate = Date()
-            statusMessage = "Backed up \(copiedCount) notes + assets to \(destinationName ?? url.lastPathComponent)"
-            AppLogManager.shared.log(.info, category: "BACKUP", "Backed up \(copiedCount) notes & assets to \(url.lastPathComponent)")
-        } catch {
-            statusMessage = "Backup error: \(error.localizedDescription)"
-            AppLogManager.shared.log(.error, category: "BACKUP", "Backup error: \(error.localizedDescription)")
+        Task.detached(priority: .utility) { [weak self] in
+            defer {
+                if accessed { url.stopAccessingSecurityScopedResource() }
+            }
+            do {
+                let copiedCount = try Self.writeCompleteBackup(toBackupRoot: backupDir, store: store)
+                await MainActor.run {
+                    guard let self else { return }
+                    self.isBackupInFlight = false
+                    self.lastBackupDate = Date()
+                    self.statusMessage = "Backed up \(copiedCount) notes + assets to \(folderLabel)"
+                    AppLogManager.shared.log(.info, category: "BACKUP", "Backed up \(copiedCount) notes & assets to \(folderLabel)")
+                    if let queuedStore = self.pendingResyncStore {
+                        self.pendingResyncStore = nil
+                        self.backupLibrary(store: queuedStore)
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    guard let self else { return }
+                    self.isBackupInFlight = false
+                    self.pendingResyncStore = nil
+                    self.statusMessage = "Backup error: \(error.localizedDescription)"
+                    AppLogManager.shared.log(.error, category: "BACKUP", "Backup error: \(error.localizedDescription)")
+                }
+            }
         }
     }
 
-    private func writeCompleteBackup(toBackupRoot backupDir: URL, store: VeritasLibraryStore) throws -> Int {
+    nonisolated private static func writeCompleteBackup(toBackupRoot backupDir: URL, store: VeritasLibraryStore) throws -> Int {
         let fm = FileManager.default
         let notesBackup = backupDir.appendingPathComponent("Notes", isDirectory: true)
         let assetsBackup = backupDir.appendingPathComponent("Assets", isDirectory: true)

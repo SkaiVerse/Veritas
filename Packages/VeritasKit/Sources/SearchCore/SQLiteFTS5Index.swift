@@ -90,24 +90,56 @@ public final class SQLiteFTS5Index {
         try execute(sql)
     }
 
+    public func hasIndexedSourceType(noteID: UUID, pageIndex: Int, sourceType: String) -> Bool {
+        queue.sync {
+            let sql = "SELECT 1 FROM search_fts WHERE note_id = ? AND page_index = ? AND source_type = ? LIMIT 1;"
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return false }
+            defer { sqlite3_finalize(stmt) }
+            let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+            sqlite3_bind_text(stmt, 1, noteID.uuidString, -1, transient)
+            sqlite3_bind_int(stmt, 2, Int32(pageIndex))
+            sqlite3_bind_text(stmt, 3, sourceType, -1, transient)
+            return sqlite3_step(stmt) == SQLITE_ROW
+        }
+    }
+
     public func replacePageIndex(
         noteID: UUID,
         noteTitle: String,
         pageIndex: Int,
-        snippets: [RecognizedPageSnippet]
+        snippets: [RecognizedPageSnippet],
+        deletingOnlySourceTypes: Set<String>? = nil
     ) throws {
         try queue.sync {
             try execute("BEGIN IMMEDIATE TRANSACTION;")
             do {
-                let deleteSQL = "DELETE FROM search_fts WHERE note_id = ? AND page_index = ?;"
-                var delStmt: OpaquePointer?
-                guard sqlite3_prepare_v2(db, deleteSQL, -1, &delStmt, nil) == SQLITE_OK else {
-                    throw lastError()
+                let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+                if let types = deletingOnlySourceTypes, !types.isEmpty {
+                    let placeholders = Array(repeating: "?", count: types.count).joined(separator: ", ")
+                    let deleteSQL = "DELETE FROM search_fts WHERE note_id = ? AND page_index = ? AND source_type IN (\(placeholders));"
+                    var delStmt: OpaquePointer?
+                    guard sqlite3_prepare_v2(db, deleteSQL, -1, &delStmt, nil) == SQLITE_OK else {
+                        throw lastError()
+                    }
+                    defer { sqlite3_finalize(delStmt) }
+                    sqlite3_bind_text(delStmt, 1, noteID.uuidString, -1, transient)
+                    sqlite3_bind_int(delStmt, 2, Int32(pageIndex))
+                    for (offset, t) in types.sorted().enumerated() {
+                        sqlite3_bind_text(delStmt, Int32(3 + offset), t, -1, transient)
+                    }
+                    sqlite3_step(delStmt)
+                } else {
+                    let deleteSQL = "DELETE FROM search_fts WHERE note_id = ? AND page_index = ?;"
+                    var delStmt: OpaquePointer?
+                    guard sqlite3_prepare_v2(db, deleteSQL, -1, &delStmt, nil) == SQLITE_OK else {
+                        throw lastError()
+                    }
+                    defer { sqlite3_finalize(delStmt) }
+                    sqlite3_bind_text(delStmt, 1, noteID.uuidString, -1, transient)
+                    sqlite3_bind_int(delStmt, 2, Int32(pageIndex))
+                    sqlite3_step(delStmt)
                 }
-                defer { sqlite3_finalize(delStmt) }
-                sqlite3_bind_text(delStmt, 1, noteID.uuidString, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
-                sqlite3_bind_int(delStmt, 2, Int32(pageIndex))
-                sqlite3_step(delStmt)
 
                 let insertSQL = """
                 INSERT INTO search_fts (note_id, note_title, page_index, norm_x, norm_y, norm_w, norm_h, source_type, content)
@@ -155,30 +187,38 @@ public final class SQLiteFTS5Index {
         }
     }
 
-    /// Searches across titles, handwriting, typed notes, and PDFs with exact/prefix FTS5 and strict word-level typo fallback.
-    public func search(query rawQuery: String, noteIDFilter: UUID? = nil, limit: Int = 50) throws -> [HandwritingSearchHit] {
+    /// Searches across titles, handwriting, typed notes, images, and PDFs with exact/prefix FTS5 and strict word-level typo fallback.
+    public func search(
+        query rawQuery: String,
+        noteIDFilter: UUID? = nil,
+        sourceTypes: Set<String>? = nil,
+        limit: Int = 50
+    ) throws -> [HandwritingSearchHit] {
         let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
+        if let sourceTypes, sourceTypes.isEmpty { return [] }
 
         return try queue.sync {
             // 1. Primary FTS5 prefix-tokenized match
             let ftsExpr = Self.buildFTS5PrefixQuery(trimmed)
-            var hits = try runFTSQuery(matchExpr: ftsExpr, noteIDFilter: noteIDFilter, limit: limit)
+            var hits = try runFTSQuery(matchExpr: ftsExpr, noteIDFilter: noteIDFilter, sourceTypes: sourceTypes, limit: limit)
 
             // 2. Bounded word-level typo tolerance (1-2 char OCR/spelling errors; never random letter-order wildcards!)
             if hits.isEmpty {
-                hits = try runWordTypoFallbackQuery(query: trimmed, noteIDFilter: noteIDFilter, limit: limit)
+                hits = try runWordTypoFallbackQuery(query: trimmed, noteIDFilter: noteIDFilter, sourceTypes: sourceTypes, limit: limit)
             }
             return hits
         }
     }
 
-    private func runFTSQuery(matchExpr: String, noteIDFilter: UUID?, limit: Int) throws -> [HandwritingSearchHit] {
+    private func runFTSQuery(matchExpr: String, noteIDFilter: UUID?, sourceTypes: Set<String>?, limit: Int) throws -> [HandwritingSearchHit] {
+        let sortedTypes = sourceTypes?.sorted() ?? []
         let filterClause = noteIDFilter != nil ? "AND note_id = ?" : ""
+        let srcClause = sortedTypes.isEmpty ? "" : "AND source_type IN (\(Array(repeating: "?", count: sortedTypes.count).joined(separator: ", ")))"
         let sql = """
         SELECT note_id, note_title, page_index, norm_x, norm_y, norm_w, norm_h, source_type, content
         FROM search_fts
-        WHERE search_fts MATCH ? \(filterClause)
+        WHERE search_fts MATCH ? \(filterClause) \(srcClause)
         ORDER BY bm25(search_fts)
         LIMIT ?;
         """
@@ -193,16 +233,26 @@ public final class SQLiteFTS5Index {
             sqlite3_bind_text(stmt, nextIdx, noteIDFilter.uuidString, -1, transient)
             nextIdx += 1
         }
+        for src in sortedTypes {
+            sqlite3_bind_text(stmt, nextIdx, src, -1, transient)
+            nextIdx += 1
+        }
         sqlite3_bind_int(stmt, nextIdx, Int32(limit))
 
         return collectHits(from: stmt)
     }
 
-    private func runWordTypoFallbackQuery(query: String, noteIDFilter: UUID?, limit: Int) throws -> [HandwritingSearchHit] {
+    private func runWordTypoFallbackQuery(query: String, noteIDFilter: UUID?, sourceTypes: Set<String>?, limit: Int) throws -> [HandwritingSearchHit] {
         let queryTokens = Self.normalizedWordTokens(from: query)
         guard !queryTokens.isEmpty else { return [] }
 
-        let filterClause = noteIDFilter != nil ? "WHERE note_id = ?" : ""
+        let sortedTypes = sourceTypes?.sorted() ?? []
+        var whereParts: [String] = []
+        if noteIDFilter != nil { whereParts.append("note_id = ?") }
+        if !sortedTypes.isEmpty {
+            whereParts.append("source_type IN (\(Array(repeating: "?", count: sortedTypes.count).joined(separator: ", ")))")
+        }
+        let filterClause = whereParts.isEmpty ? "" : "WHERE " + whereParts.joined(separator: " AND ")
         let sql = """
         SELECT note_id, note_title, page_index, norm_x, norm_y, norm_w, norm_h, source_type, content
         FROM search_fts
@@ -214,9 +264,15 @@ public final class SQLiteFTS5Index {
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
         defer { sqlite3_finalize(stmt) }
 
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        var nextIdx: Int32 = 1
         if let noteIDFilter {
-            let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-            sqlite3_bind_text(stmt, 1, noteIDFilter.uuidString, -1, transient)
+            sqlite3_bind_text(stmt, nextIdx, noteIDFilter.uuidString, -1, transient)
+            nextIdx += 1
+        }
+        for src in sortedTypes {
+            sqlite3_bind_text(stmt, nextIdx, src, -1, transient)
+            nextIdx += 1
         }
 
         let candidates = collectHits(from: stmt)
