@@ -1514,14 +1514,18 @@ public struct LibraryRootView: View {
     }
 
     private func reloadNotesAfterRestore() {
+        manifest = store.loadManifestOrBootstrap()
         let files = (try? FileManager.default.contentsOfDirectory(at: store.notesDirectory, includingPropertiesForKeys: nil)) ?? []
         let existingIDs = Set(manifest.summaries.map(\.id))
         for file in files where file.lastPathComponent.hasSuffix(".veritas.json") {
             let rawID = file.lastPathComponent.replacingOccurrences(of: ".veritas.json", with: "")
-            if let uuid = UUID(uuidString: rawID), !existingIDs.contains(uuid),
+            if let uuid = UUID(uuidString: rawID),
                let loaded = try? store.loadDocument(id: uuid) {
-                manifest.summaries.append(NoteCardSummary(from: loaded))
+                if !existingIDs.contains(uuid) {
+                    manifest.summaries.append(NoteCardSummary(from: loaded))
+                }
                 ocrIndexer.indexEntireDocument(loaded)
+                ThumbnailMemoryCache.shared.invalidate(noteID: uuid)
             }
         }
         persistManifest()

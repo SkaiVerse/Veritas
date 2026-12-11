@@ -123,7 +123,9 @@ public struct VeritasApp: App {
                     backupManager: backupManager,
                     palette: currentPalette,
                     onSaveManifest: { try? store.saveManifest(manifest) },
-                    onRestoreCompleted: { _ in },
+                    onRestoreCompleted: { _ in
+                        manifest = store.loadManifestOrBootstrap()
+                    },
                     onRecoverDeleted: { ids in
                         let idSet = Set(ids)
                         for i in manifest.summaries.indices where idSet.contains(manifest.summaries[i].id) {
