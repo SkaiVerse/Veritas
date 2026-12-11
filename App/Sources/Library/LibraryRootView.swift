@@ -310,6 +310,7 @@ public struct LibraryRootView: View {
         }
         .onAppear {
             runGlobalSearch()
+            backfillMissingTextDocFlagsIfNeeded()
         }
         .onChange(of: selectedSearchCategories) { _, _ in
             runGlobalSearch()
@@ -1329,6 +1330,19 @@ public struct LibraryRootView: View {
         }
 
         Menu {
+            if card.isTextDocument {
+                Button {
+                    exportNoteFromLibrary(card: card, format: .rtf)
+                } label: {
+                    Label("Document (.rtf)", systemImage: "doc.text")
+                }
+                Button {
+                    exportNoteFromLibrary(card: card, format: .markdown)
+                } label: {
+                    Label("Markdown (.md)", systemImage: "doc.plaintext")
+                }
+                Divider()
+            }
             Button {
                 exportNoteFromLibrary(card: card, format: .pdf)
             } label: {
@@ -1655,6 +1669,34 @@ public struct LibraryRootView: View {
         persistManifest()
     }
 
+    private func backfillMissingTextDocFlagsIfNeeded() {
+        let candidates = manifest.summaries.filter { !$0.isWhiteboard && $0.strokeCount == 0 && !$0.isTextDocument }
+        guard !candidates.isEmpty else { return }
+        let libraryStore = store
+        Task.detached(priority: .utility) {
+            var discoveredTextIDs: [UUID] = []
+            for card in candidates {
+                if let doc = try? libraryStore.loadDocument(id: card.id), doc.layoutMode == .textDocument {
+                    discoveredTextIDs.append(card.id)
+                }
+            }
+            guard !discoveredTextIDs.isEmpty else { return }
+            let idSet = Set(discoveredTextIDs)
+            await MainActor.run {
+                var changed = false
+                for idx in manifest.summaries.indices where idSet.contains(manifest.summaries[idx].id) {
+                    if !manifest.summaries[idx].isTextDocument {
+                        manifest.summaries[idx].isTextDocument = true
+                        changed = true
+                    }
+                }
+                if changed {
+                    persistManifest()
+                }
+            }
+        }
+    }
+
     private func reloadNotesAfterRestore() {
         manifest = store.loadManifestOrBootstrap()
         let files = (try? FileManager.default.contentsOfDirectory(at: store.notesDirectory, includingPropertiesForKeys: nil)) ?? []
@@ -1803,7 +1845,7 @@ public struct LibraryRootView: View {
     }
 
     private enum LibraryExportFormat {
-        case pdf, veritas, png
+        case pdf, veritas, png, rtf, markdown
     }
 
     private func exportNoteFromLibrary(card: NoteCardSummary, format: LibraryExportFormat) {
@@ -1812,9 +1854,25 @@ public struct LibraryRootView: View {
             return
         }
         let assetDir = store.assetDirectory(for: doc.id)
-        let safeTitle = doc.title.replacingOccurrences(of: "/", with: "-")
+        let safeTitle = (doc.title.isEmpty ? "Untitled Note" : doc.title).replacingOccurrences(of: "/", with: "-")
         do {
             switch format {
+            case .rtf:
+                guard let rtf = PDFAndExportManager.exportTextDocumentRTF(document: doc) else {
+                    importErrorAlertMessage = "Could not export text document as RTF."
+                    return
+                }
+                let outURL = FileManager.default.temporaryDirectory.appendingPathComponent("\(safeTitle).rtf")
+                try rtf.write(to: outURL, options: .atomic)
+                libraryShareURLs = [outURL]
+            case .markdown:
+                guard let mdData = PDFAndExportManager.exportTextDocumentMarkdown(document: doc) else {
+                    importErrorAlertMessage = "Could not export text document as Markdown."
+                    return
+                }
+                let outURL = FileManager.default.temporaryDirectory.appendingPathComponent("\(safeTitle).md")
+                try mdData.write(to: outURL, options: .atomic)
+                libraryShareURLs = [outURL]
             case .pdf:
                 let data = PDFAndExportManager.exportVectorPDF(document: doc, assetDirectory: assetDir)
                 let outURL = FileManager.default.temporaryDirectory.appendingPathComponent("\(safeTitle).pdf")

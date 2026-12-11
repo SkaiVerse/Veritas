@@ -1668,11 +1668,7 @@ public struct TextDocumentEditorView: View {
     }
 
     private func exportDocumentRTF() {
-        let fullAttr = buildCombinedExportAttributedString()
-        guard let rtf = try? fullAttr.data(
-            from: NSRange(location: 0, length: fullAttr.length),
-            documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]
-        ) else {
+        guard let rtf = PDFAndExportManager.exportTextDocumentRTF(document: document) else {
             showToast("Document export failed")
             return
         }
@@ -1687,68 +1683,18 @@ public struct TextDocumentEditorView: View {
     }
 
     private func exportDocumentMarkdown() {
-        var md = "# \(document.title.isEmpty ? "Untitled Note" : document.title)\n\n"
-        md += document.richBodyPlainText
-            .replacingOccurrences(of: VeritasDividerAttachment.tokenString, with: "---")
-            .replacingOccurrences(of: "○ ", with: "- [ ] ")
-            .replacingOccurrences(of: "☑ ", with: "- [x] ")
-            .replacingOccurrences(of: "• ", with: "- ")
-        if !document.tables.isEmpty {
-            md += "\n\n"
-            for tbl in document.tables {
-                for r in 0..<tbl.rows {
-                    let rowCells = (0..<tbl.columns).map { tbl.cell(row: r, col: $0).text.replacingOccurrences(of: "\n", with: " ") }
-                    md += "| " + rowCells.joined(separator: " | ") + " |\n"
-                    if r == 0 {
-                        md += "| " + Array(repeating: "---", count: tbl.columns).joined(separator: " | ") + " |\n"
-                    }
-                }
-                md += "\n"
-            }
+        guard let mdData = PDFAndExportManager.exportTextDocumentMarkdown(document: document) else {
+            showToast("Markdown export failed")
+            return
         }
         let safeTitle = (document.title.isEmpty ? "Document" : document.title).replacingOccurrences(of: "/", with: "-")
         let outURL = FileManager.default.temporaryDirectory.appendingPathComponent("\(safeTitle).md")
         do {
-            try md.write(to: outURL, atomically: true, encoding: .utf8)
+            try mdData.write(to: outURL, options: .atomic)
             exportedDocShareURL = outURL
         } catch {
             showToast("Markdown export failed")
         }
-    }
-
-    private func buildCombinedExportAttributedString() -> NSAttributedString {
-        let out = NSMutableAttributedString()
-        let titleAttr = NSAttributedString(
-            string: (document.title.isEmpty ? "Untitled Note" : document.title) + "\n\n",
-            attributes: [
-                .font: UIFont.systemFont(ofSize: 24, weight: .bold),
-                .foregroundColor: UIColor.black
-            ]
-        )
-        out.append(titleAttr)
-
-        if let data = document.richBodyRTFData,
-           let body = try? NSMutableAttributedString(data: data, options: [.documentType: NSAttributedString.DocumentType.rtf], documentAttributes: nil) {
-            let marker = VeritasDividerAttachment.tokenString
-            while true {
-                let ns = body.string as NSString
-                let rng = ns.range(of: marker)
-                guard rng.location != NSNotFound else { break }
-                body.replaceCharacters(in: rng, with: "\n────────────────────────\n")
-            }
-            out.append(body)
-        } else {
-            out.append(NSAttributedString(string: document.richBodyPlainText, attributes: [.font: UIFont.systemFont(ofSize: 14), .foregroundColor: UIColor.black]))
-        }
-
-        for tbl in document.tables {
-            out.append(NSAttributedString(string: "\n\n"))
-            for r in 0..<tbl.rows {
-                let rowStr = (0..<tbl.columns).map { tbl.cell(row: r, col: $0).text }.joined(separator: "\t|\t")
-                out.append(NSAttributedString(string: rowStr + "\n", attributes: [.font: UIFont.monospacedSystemFont(ofSize: 12, weight: .regular)]))
-            }
-        }
-        return out
     }
 
     private func toggleAudioRecording() {

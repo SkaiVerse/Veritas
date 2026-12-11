@@ -1630,6 +1630,7 @@ public struct NoteCardSummary: Identifiable, Codable, Hashable, Sendable {
     public var subjectId: UUID?
     public var isFavorite: Bool
     public var isWhiteboard: Bool
+    public var isTextDocument: Bool
     public var pageCount: Int
     public var strokeCount: Int
     public var createdAt: Date
@@ -1644,6 +1645,7 @@ public struct NoteCardSummary: Identifiable, Codable, Hashable, Sendable {
         self.subjectId = doc.subjectId
         self.isFavorite = doc.isFavorite
         self.isWhiteboard = doc.layoutMode == .whiteboard
+        self.isTextDocument = doc.layoutMode == .textDocument
         self.pageCount = doc.pages.count
         self.strokeCount = doc.strokes.count
         self.createdAt = doc.createdAt
@@ -1654,7 +1656,7 @@ public struct NoteCardSummary: Identifiable, Codable, Hashable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, subjectId, isFavorite, isWhiteboard, pageCount, strokeCount, createdAt, modifiedAt, deletedAt, paperColor, coverSpec
+        case id, title, subjectId, isFavorite, isWhiteboard, isTextDocument, pageCount, strokeCount, createdAt, modifiedAt, deletedAt, paperColor, coverSpec
     }
 
     public init(from decoder: Decoder) throws {
@@ -1664,6 +1666,7 @@ public struct NoteCardSummary: Identifiable, Codable, Hashable, Sendable {
         subjectId = try c.decodeIfPresent(UUID.self, forKey: .subjectId)
         isFavorite = try c.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
         isWhiteboard = try c.decodeIfPresent(Bool.self, forKey: .isWhiteboard) ?? false
+        isTextDocument = try c.decodeIfPresent(Bool.self, forKey: .isTextDocument) ?? false
         pageCount = try c.decodeIfPresent(Int.self, forKey: .pageCount) ?? 1
         strokeCount = try c.decodeIfPresent(Int.self, forKey: .strokeCount) ?? 0
         createdAt = try c.decode(Date.self, forKey: .createdAt)

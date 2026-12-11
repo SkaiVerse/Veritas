@@ -515,36 +515,10 @@ public struct NoteEditorView: View {
                             togglePencilSqueezeArchMenu(at: CGPoint(x: pt.x + paneSize.width + 2, y: pt.y))
                         },
                         onSwapWithPrimary: {
-                            guard let currentSec = secondaryDocument else { return }
-                            let currentPri = document
-                            onSaveDocument(currentPri)
-                            try? store.saveDocument(currentSec)
-                            undoStack.removeAll()
-                            redoStack.removeAll()
-                            canSplitUndo = false
-                            canSplitRedo = false
-                            clearLassoSelection()
-                            selectedShapeID = nil
-                            selectedTextBoxID = nil
-                            selectedImageID = nil
-                            selectedStickerID = nil
-                            selectedMediaEmbedID = nil
-                            selectedWhiteboardPDFPageID = nil
-                            document = currentSec
-                            secondaryDocument = currentPri
-                            focusedSplitPaneIsSecondary = false
-                            spatialIndex.rebuild(from: document.strokes)
-                            ocrIndexer.indexEntireDocument(document)
-                            showToast("Swapped split panes")
+                            swapPrimaryAndSecondaryDocuments()
                         },
                         onClose: {
-                            if let sec = secondaryDocument {
-                                try? store.saveDocument(sec)
-                            }
-                            focusedSplitPaneIsSecondary = false
-                            canSplitUndo = false
-                            canSplitRedo = false
-                            secondaryDocument = nil
+                            closeSecondaryDocument()
                         },
                         onTapSyncedAudio: { offsetSeconds in
                             if audioManager.isRecording {
@@ -3404,6 +3378,30 @@ public struct NoteEditorView: View {
                     .frame(width: 36, height: 36)
                     .contentShape(Rectangle())
             }
+
+            if isDualCanvasSplit {
+                Divider().frame(height: 18).overlay(palette.pillBorder)
+
+                Button { swapPrimaryAndSecondaryDocuments() } label: {
+                    Image(systemName: "arrow.left.arrow.right")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(palette.accentBlue)
+                        .frame(width: 34, height: 36)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Swap split panes")
+
+                Button { closeSecondaryDocument() } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(palette.secondaryText)
+                        .frame(width: 34, height: 36)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Close split pane")
+            }
         }
         .padding(.horizontal, 6)
         .frame(height: 40)
@@ -3411,6 +3409,40 @@ public struct NoteEditorView: View {
         .overlay(Capsule().stroke(palette.pillBorder, lineWidth: 1))
         .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
         .fixedSize()
+    }
+
+    private func swapPrimaryAndSecondaryDocuments() {
+        guard let currentSec = secondaryDocument else { return }
+        let currentPri = document
+        onSaveDocument(currentPri)
+        try? store.saveDocument(currentSec)
+        undoStack.removeAll()
+        redoStack.removeAll()
+        canSplitUndo = false
+        canSplitRedo = false
+        clearLassoSelection()
+        selectedShapeID = nil
+        selectedTextBoxID = nil
+        selectedImageID = nil
+        selectedStickerID = nil
+        selectedMediaEmbedID = nil
+        selectedWhiteboardPDFPageID = nil
+        document = currentSec
+        secondaryDocument = currentPri
+        focusedSplitPaneIsSecondary = false
+        spatialIndex.rebuild(from: document.strokes)
+        ocrIndexer.indexEntireDocument(document)
+        showToast("Swapped split panes")
+    }
+
+    private func closeSecondaryDocument() {
+        if let sec = secondaryDocument {
+            try? store.saveDocument(sec)
+        }
+        focusedSplitPaneIsSecondary = false
+        canSplitUndo = false
+        canSplitRedo = false
+        secondaryDocument = nil
     }
 
     @ViewBuilder
@@ -10512,8 +10544,9 @@ private struct SecondarySplitPaneView: View {
                         splitCanvasLayers(paneSize: sGeo.size)
                             .frame(width: sGeo.size.width, height: sGeo.size.height)
                             .ignoresSafeArea(.all, edges: .bottom)
-                        splitHeaderPill
-                            .padding(.top, (isDualCanvasSplit && settings.toolbarDock == .top) ? 54 : 0)
+                        if !isDualCanvasSplit {
+                            splitHeaderPill
+                        }
                         VStack(spacing: 8) {
                             Spacer()
                             splitBottomActionPill

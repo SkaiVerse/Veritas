@@ -519,6 +519,80 @@ public enum PDFAndExportManager {
         return imagesData
     }
 
+    /// Exports a pure rich-text document (`CanvasLayoutMode.textDocument`) as Rich Text Format (`.rtf`).
+    public static func exportTextDocumentRTF(document: VeritasDocument) -> Data? {
+        let out = NSMutableAttributedString()
+        let titleAttr = NSAttributedString(
+            string: (document.title.isEmpty ? "Untitled Note" : document.title) + "\n\n",
+            attributes: [
+                .font: UIFont.systemFont(ofSize: 24, weight: .bold),
+                .foregroundColor: UIColor.black
+            ]
+        )
+        out.append(titleAttr)
+
+        if let data = document.richBodyRTFData,
+           let body = try? NSMutableAttributedString(
+               data: data,
+               options: [.documentType: NSAttributedString.DocumentType.rtf],
+               documentAttributes: nil
+           ) {
+            let marker = "[[VERITAS_DIVIDER]]"
+            while true {
+                let ns = body.string as NSString
+                let rng = ns.range(of: marker)
+                guard rng.location != NSNotFound else { break }
+                body.replaceCharacters(in: rng, with: "\n────────────────────────\n")
+            }
+            out.append(body)
+        } else {
+            out.append(NSAttributedString(
+                string: document.richBodyPlainText,
+                attributes: [.font: UIFont.systemFont(ofSize: 14), .foregroundColor: UIColor.black]
+            ))
+        }
+
+        for tbl in document.tables {
+            out.append(NSAttributedString(string: "\n\n"))
+            for r in 0..<tbl.rows {
+                let rowStr = (0..<tbl.columns).map { tbl.cell(row: r, col: $0).text }.joined(separator: "\t|\t")
+                out.append(NSAttributedString(
+                    string: rowStr + "\n",
+                    attributes: [.font: UIFont.monospacedSystemFont(ofSize: 12, weight: .regular)]
+                ))
+            }
+        }
+
+        return try? out.data(
+            from: NSRange(location: 0, length: out.length),
+            documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]
+        )
+    }
+
+    /// Exports a pure rich-text document (`CanvasLayoutMode.textDocument`) as GitHub-flavored Markdown (`.md`).
+    public static func exportTextDocumentMarkdown(document: VeritasDocument) -> Data? {
+        var md = "# \(document.title.isEmpty ? "Untitled Note" : document.title)\n\n"
+        md += document.richBodyPlainText
+            .replacingOccurrences(of: "[[VERITAS_DIVIDER]]", with: "---")
+            .replacingOccurrences(of: "○ ", with: "- [ ] ")
+            .replacingOccurrences(of: "☑ ", with: "- [x] ")
+            .replacingOccurrences(of: "• ", with: "- ")
+        if !document.tables.isEmpty {
+            md += "\n\n"
+            for tbl in document.tables {
+                for r in 0..<tbl.rows {
+                    let rowCells = (0..<tbl.columns).map { tbl.cell(row: r, col: $0).text.replacingOccurrences(of: "\n", with: " ") }
+                    md += "| " + rowCells.joined(separator: " | ") + " |\n"
+                    if r == 0 {
+                        md += "| " + Array(repeating: "---", count: tbl.columns).joined(separator: " | ") + " |\n"
+                    }
+                }
+                md += "\n"
+            }
+        }
+        return md.data(using: .utf8)
+    }
+
     private static func drawTemplatePattern(
         in cg: CGContext,
         rect: CGRect,
