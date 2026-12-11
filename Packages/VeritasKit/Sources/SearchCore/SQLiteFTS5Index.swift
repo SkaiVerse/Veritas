@@ -151,7 +151,6 @@ public final class SQLiteFTS5Index {
                 }
                 defer { sqlite3_finalize(insStmt) }
 
-                let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
                 for snippet in snippets where !snippet.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     sqlite3_reset(insStmt)
                     sqlite3_clear_bindings(insStmt)
